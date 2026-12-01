@@ -6,6 +6,7 @@ import {
 	agentFrameShape,
 	agentJobShape,
 	agentPromptShape,
+	delegateToolShape,
 	loadToolShape,
 	memoToolShape,
 	rememberToolShape,
@@ -35,6 +36,9 @@ export const rememberToolContract = createContract(rememberToolShape)
 
 /** Checks the arguments of the `switch` built-in; its schema is the parameters it advertises. */
 export const switchToolContract = createContract(switchToolShape)
+
+/** Checks the arguments of a delegate tool; its schema is the parameters it advertises. */
+export const delegateToolContract = createContract(delegateToolShape)
 
 /**
  * Pairs each built-in's argument shape, which its tool's door compiles, with its compiled contract,

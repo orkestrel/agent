@@ -1,13 +1,26 @@
-import type { AgentBuiltin, AgentCaller, AuthorityDecision, AuthorityVerdict } from './types.js'
+import type {
+	AgentBuiltin,
+	AgentCaller,
+	AgentDelegate,
+	AuthorityDecision,
+	AuthorityVerdict,
+} from './types.js'
 import {
 	arrayOf,
 	holds,
+	isBoolean,
+	isFunction,
 	isObject,
 	isRecord,
 	isString,
 	matchesExactKeys,
 	objectOf,
+	optionalOf,
 } from '@orkestrel/contract'
+import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
+import { SCOPE_FILTER_KEYS } from '../contexts/constants.js'
+import { isPositiveSafeInteger } from '../validators.js'
+import { AGENT_DELEGATE_KEYS, ARGUMENT_BLANK_PATTERN } from './constants.js'
 
 /**
  * Checks whether a value names a built-in: `load`, `unload`, `memo`, `remember`, or `switch`.
@@ -101,5 +114,82 @@ export function isAgentCaller(value: unknown): value is AgentCaller {
 			(workspace === undefined || isObject(workspace)) &&
 			(files === undefined || arrayOf(isString)(files))
 		)
+	})
+}
+
+/**
+ * Checks whether a value is a well-formed {@link AgentDelegate} declaration; total.
+ *
+ * @remarks
+ * Exact over `AGENT_DELEGATE_KEYS` and `SCOPE_FILTER_KEYS`: an undeclared member on the delegate or
+ * its `scope` returns false. Requires a nonblank, trimmed `name` that is not an
+ * {@link AgentBuiltin}, a nonblank `description`, a plain `scope` record of optional string arrays,
+ * positive safe integer `calls`, `limit`, `timeout` (up to `MAX_TIMEOUT_MS`), and `budget` when
+ * present, a conforming `provider` with a non-empty `model` when present, a string `system` when
+ * present, and a boolean or function `think` when present. An unreadable member or revoked `Proxy`
+ * returns false rather than throw.
+ *
+ * @param value - The unknown delegate candidate
+ * @returns True if the value satisfies the delegate contract; false otherwise
+ *
+ * @example
+ * ```ts
+ * isAgentDelegate({ name: 'researcher', description: 'Check facts.', scope: {} }) // true
+ * isAgentDelegate({ name: 'load', description: 'Shadow.', scope: {} }) // false
+ * ```
+ */
+export function isAgentDelegate(value: unknown): value is AgentDelegate {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const delegateKeys: readonly string[] = AGENT_DELEGATE_KEYS
+		if (!Object.keys(value).every((key) => delegateKeys.includes(key))) return false
+		const { name, description, scope, calls, provider, system, limit, timeout, budget, think } =
+			value
+		if (
+			!isString(name) ||
+			ARGUMENT_BLANK_PATTERN.test(name) ||
+			name.trim() !== name ||
+			isAgentBuiltin(name)
+		)
+			return false
+		if (!isString(description) || ARGUMENT_BLANK_PATTERN.test(description)) return false
+		if (!isRecord(scope)) return false
+		const scopeKeys: readonly string[] = SCOPE_FILTER_KEYS
+		if (!Object.keys(scope).every((key) => scopeKeys.includes(key))) return false
+		const list = optionalOf(arrayOf(isString))
+		if (
+			!list(scope.instructions) ||
+			!list(scope.skills) ||
+			!list(scope.memos) ||
+			!list(scope.tools) ||
+			!list(scope.files) ||
+			!list(scope.workspaces)
+		)
+			return false
+		if (calls !== undefined && !isPositiveSafeInteger(calls)) return false
+		if (provider !== undefined) {
+			if (!isObject(provider)) return false
+			const id = Reflect.get(provider, 'id')
+			const providerName = Reflect.get(provider, 'name')
+			const model = Reflect.get(provider, 'model')
+			const generate = Reflect.get(provider, 'generate')
+			const stream = Reflect.get(provider, 'stream')
+			if (
+				!isString(id) ||
+				!isString(providerName) ||
+				!isString(model) ||
+				model === '' ||
+				!isFunction(generate) ||
+				!isFunction(stream)
+			)
+				return false
+		}
+		if (system !== undefined && !isString(system)) return false
+		if (limit !== undefined && !isPositiveSafeInteger(limit)) return false
+		if (timeout !== undefined && (!isPositiveSafeInteger(timeout) || timeout > MAX_TIMEOUT_MS))
+			return false
+		if (budget !== undefined && !isPositiveSafeInteger(budget)) return false
+		if (think !== undefined && !isBoolean(think) && !isFunction(think)) return false
+		return true
 	})
 }

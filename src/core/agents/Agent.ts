@@ -1,6 +1,7 @@
 import type {
 	AgentBuiltin,
 	AgentChunk,
+	AgentDelegate,
 	AgentEventMap,
 	AgentInterface,
 	AgentOptions,
@@ -16,7 +17,7 @@ import type {
 	ThinkHandler,
 } from './types.js'
 import type { ProviderInterface, ProviderRequest, ProviderResult } from '../providers/index.js'
-import type { AgentContextInterface, Selection } from '../contexts/index.js'
+import type { AgentContextInterface, ScopeInterface, Selection } from '../contexts/index.js'
 import type { ConversationInterface } from '../conversations/index.js'
 import type { Message, ThinkingReplay } from '../types.js'
 import type { AbortInterface } from '@orkestrel/abort'
@@ -27,7 +28,7 @@ import type { ToolCall, ToolDefinition, ToolInterface, ToolResult } from '@orkes
 import type { SchedulerInterface } from '@orkestrel/workflow'
 import type { TimeoutInterface } from '@orkestrel/timeout'
 import { createAbort } from '@orkestrel/abort'
-import { createTokenMeter } from '@orkestrel/budget'
+import { createTokenBudget, createTokenMeter } from '@orkestrel/budget'
 import {
 	describeFaults,
 	attempt,
@@ -42,11 +43,14 @@ import {
 } from '@orkestrel/contract'
 import { createTimeout } from '@orkestrel/timeout'
 import { Emitter } from '@orkestrel/emitter'
-import { AgentContext } from '../contexts/index.js'
+import { createRunner } from '@orkestrel/workflow'
+import { AgentContext, createScope, intersectFilters } from '../contexts/index.js'
 import {
 	AGENT_OPTION_KEYS,
 	AGENT_RUN_KEYS,
+	ARGUMENT_BLANK_PATTERN,
 	AUTHORITY_NOTES,
+	BUILTIN_NOTES,
 	DEFAULT_AGENT_LIMIT,
 	SCOPE_NOTE,
 } from './constants.js'
@@ -63,6 +67,7 @@ import {
 	requireBudget,
 	requireBuiltins,
 	requireConversation,
+	requireDelegates,
 	requireLimit,
 	requireScope,
 	requireThink,
@@ -162,6 +167,8 @@ export class Agent implements AgentInterface {
 	readonly #emitter: Emitter<AgentEventMap>
 	// The built-ins each run serves itself, checked and owned at construction; empty when none is enabled.
 	readonly #builtins: readonly AgentBuiltin[]
+	// The delegates each run serves itself as tools, checked and owned at construction; empty when none is declared.
+	readonly #delegates: readonly AgentDelegate[]
 	// The workspace every run renders in place of the active one, checked at construction; a run's
 	// own option replaces it.
 	readonly #workspace: string | undefined
@@ -216,6 +223,13 @@ export class Agent implements AgentInterface {
 			throw new AgentError(
 				'AUTHORITY',
 				"builtins are set and no authority is; pass authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }) to allow every call, or rules with a deny fallback",
+			)
+		}
+		this.#delegates = requireDelegates(options?.delegates, this.#context.tools)
+		if (this.#delegates.length > 0 && options?.authority === undefined) {
+			throw new AgentError(
+				'AUTHORITY',
+				"delegates are set and no authority is; pass authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }) to allow every call, or rules with a deny fallback",
 			)
 		}
 		this.#workspace = requireWorkspace(options?.workspace)
@@ -351,7 +365,16 @@ export class Agent implements AgentInterface {
 		// anyone drains `events`. The per-run `think` / `schema` preferences ride through to
 		// `provider.stream`; `limit` / `budget` / `allowance` ride through as the effective run bounds.
 		// The run's own entity: its built-in tools, and the view its turns and builds share.
-		const run = new AgentRun(this.#context, conversation, scope, workspace, this.#builtins)
+		const run = new AgentRun(
+			this.#context,
+			conversation,
+			scope,
+			workspace,
+			this.#builtins,
+			this.#delegates,
+			(spec, call, task, runSignal) =>
+				this.#delegate(conversation, scope, budget, allowance, spec, call, task, runSignal),
+		)
 		void this.#drive(abort, run, channel, think, options?.schema, limit, budget, allowance).then(
 			(outcome) => this.#finish(abort, timeout, channel, settled, limit, outcome),
 			(error: unknown) => this.#fail(abort, timeout, channel, settled, error),
@@ -660,12 +683,14 @@ export class Agent implements AgentInterface {
 					// `position` names `calls[position]` even when a supplied tool manager returns another id.
 					replies.push(conversation.add({ role: 'tool', content, call: call.id }))
 				}
-				// Retain `settled.truncated` so exhausting `limit` on a truncated tool turn keeps its `model` stop.
+				// Retain `settled.truncated` so exhausting `limit` on a truncated tool turn keeps its
+				// `model` stop, unless a cancel or budget abort landed during dispatch.
 				turns.push({
 					...settled,
 					messages: [...base, assistant, ...replies],
 					outcome: 'tools',
 					partial: true,
+					truncated: settled.truncated && !abort.signal.aborted,
 				})
 				failures.push(outcomes.some((one) => !one.success))
 				continue
@@ -1105,21 +1130,32 @@ export class Agent implements AgentInterface {
 		const { allowed, denials } = authorization
 		const denied = new Set<number>(denials.keys())
 		const entries = [...allowed].sort(([left], [right]) => left - right)
-		const started = entries.map(([index, { call, tool }]) => {
+		const otherEntries = entries.filter(([, { call }]) => !run.delegates.has(call.name))
+		const delegateEntries = entries.filter(([, { call }]) => run.delegates.has(call.name))
+		const otherStarted = otherEntries.map(([index, { call, tool }]) => {
 			if (!this.#changed(run, call, tool, advertised)) {
-				channel.push({ category: 'call', call })
+				if (!signal.aborted) channel.push({ category: 'call', call })
 				return run.execute(call, { signal, caller: run.caller })
 			}
 			denied.add(index)
 			this.#emitter.emit('deny', call, `${call.name} changed after its decision`, undefined)
 			return denyCall(call, AUTHORITY_NOTES.denied)
 		})
-		const executed = started.length > 0 ? await Promise.all(started) : []
+		const [otherExecuted, delegateExecuted] = await Promise.all([
+			otherStarted.length > 0 ? Promise.all(otherStarted) : Promise.resolve([]),
+			delegateEntries.length > 0
+				? this.#dispatchDelegates(run, delegateEntries, signal, advertised, channel, denied)
+				: Promise.resolve([]),
+		])
 		// Denials and executed results never share an index.
 		const results = new Map<number, ToolResult>([
 			...denials,
-			...entries.flatMap(([index], offset) => {
-				const result = executed[offset]
+			...otherEntries.flatMap(([index], offset) => {
+				const result = otherExecuted[offset]
+				return result === undefined ? [] : [[index, result] as const]
+			}),
+			...delegateEntries.flatMap(([index], offset) => {
+				const result = delegateExecuted[offset]
 				return result === undefined ? [] : [[index, result] as const]
 			}),
 		])
@@ -1130,6 +1166,122 @@ export class Agent implements AgentInterface {
 			return denyCall(call, undefined)
 		})
 		return { results: mapped, denied }
+	}
+
+	// Runs one batch's delegate calls sequentially through a single-concurrency runner, emitting
+	// each call chunk and reading the live caller only as that unit starts, and destroys the runner
+	// when the batch settles.
+	async #dispatchDelegates(
+		run: AgentRun,
+		entries: ReadonlyArray<
+			readonly [number, { readonly call: ToolCall; readonly tool: ToolInterface | undefined }]
+		>,
+		signal: AbortSignal,
+		advertised: readonly ToolDefinition[],
+		channel: Channel<AgentChunk>,
+		denied: Set<number>,
+	): Promise<readonly ToolResult[]> {
+		const runner = createRunner<
+			readonly [number, { readonly call: ToolCall; readonly tool: ToolInterface | undefined }],
+			ToolResult
+		>({
+			concurrency: 1,
+			handler: (controller) => {
+				const [index, { call, tool }] = controller.input
+				if (this.#changed(run, call, tool, advertised)) {
+					denied.add(index)
+					this.#emitter.emit('deny', call, `${call.name} changed after its decision`, undefined)
+					return denyCall(call, AUTHORITY_NOTES.denied)
+				}
+				if (!signal.aborted) channel.push({ category: 'call', call })
+				return run.execute(call, { signal, caller: run.caller })
+			},
+		})
+		try {
+			return await runner.execute(entries)
+		} finally {
+			await runner.destroy()
+		}
+	}
+
+	// Runs one depth-1 child agent for a delegate call under the live intersected ceiling and
+	// evaluate-only parent authority, charging child usage to the parent run bounds and reporting
+	// the outcome on `delegate`.
+	async #delegate(
+		conversation: ConversationInterface,
+		runScope: ScopeInterface | undefined,
+		budget: BudgetInterface<TokenUsage> | undefined,
+		allowance: BudgetInterface<TokenUsage> | undefined,
+		spec: AgentDelegate,
+		call: ToolCall,
+		task: string,
+		signal: AbortSignal,
+	): Promise<string> {
+		const parentAuthority = this.#authority
+		if (parentAuthority === undefined) throw new Error(BUILTIN_NOTES.stopped)
+		const ceilingAbort = new AbortController()
+		const childSignal = AbortSignal.any([signal, ceilingAbort.signal])
+		const built = attempt(() => {
+			const childBudget =
+				spec.budget === undefined ? undefined : createTokenBudget({ max: spec.budget })
+			return new Agent(spec.provider ?? this.#provider, {
+				...(spec.system === undefined ? {} : { system: spec.system }),
+				tools: this.#context.tools,
+				instructions: this.#context.instructions,
+				skills: this.#context.skills,
+				memos: this.#context.memos,
+				workspaces: this.#context.workspaces,
+				authority: {
+					evaluate: (context) => parentAuthority.evaluate(context),
+				},
+				...(this.#builtins.length === 0 ? {} : { builtins: this.#builtins }),
+				...(spec.limit === undefined ? {} : { limit: spec.limit }),
+				...(spec.timeout === undefined ? {} : { timeout: spec.timeout }),
+				...(childBudget === undefined ? {} : { budget: childBudget }),
+				...(this.#scheduler === undefined ? {} : { scheduler: this.#scheduler }),
+				strict: this.#strict,
+				...(spec.think === undefined ? {} : { think: spec.think }),
+			})
+		})
+		if (!built.success) {
+			this.#emitter.emit('delegate', call, failure(built.error), conversation)
+			throw new Error(BUILTIN_NOTES.stopped)
+		}
+		const child = built.value
+		child.emitter.on('turn', () => {
+			const applied = attempt(() => {
+				const ceiling = intersectFilters(
+					intersectFilters(this.#context.scope, runScope),
+					spec.scope,
+				)
+				child.context.apply(createScope({ name: spec.name, ...ceiling }))
+			})
+			if (!applied.success) ceilingAbort.abort(applied.error)
+		})
+		child.emitter.on('usage', (usage) => {
+			chargeUsage(budget, usage, 0)
+			if (allowance !== budget) chargeUsage(allowance, usage, 0)
+		})
+		const settled = await child.generate({ prompt: { content: task }, signal: childSignal }).then(
+			(result) => success(result),
+			(error: unknown) => failure(error),
+		)
+		if (settled.success && settled.value.usage === undefined && settled.value.content.length > 0) {
+			const estimate = estimateTokens(settled.value.content)
+			const billed: TokenUsage = { prompt: 0, completion: estimate, total: estimate }
+			chargeUsage(budget, billed, 0)
+			if (allowance !== budget) chargeUsage(allowance, billed, 0)
+		}
+		if (ceilingAbort.signal.aborted) {
+			this.#emitter.emit('delegate', call, failure(ceilingAbort.signal.reason), conversation)
+			throw new Error(BUILTIN_NOTES.stopped)
+		}
+		this.#emitter.emit('delegate', call, settled, conversation)
+		if (!settled.success) throw new Error(BUILTIN_NOTES.stopped)
+		if (settled.value.partial || ARGUMENT_BLANK_PATTERN.test(settled.value.content)) {
+			throw new Error(BUILTIN_NOTES.stopped)
+		}
+		return settled.value.content
 	}
 
 	// Drive one provider stream turn: read the `channel` of each {@link ProviderDelta} — a `'content'`

@@ -409,3 +409,102 @@ describe('AgentRun — unload of a loaded skill (claim C.5)', () => {
 		])
 	})
 })
+
+describe('AgentRun — delegate tools, calls cap, and abort containment (K1b, Q7.6)', () => {
+	it('advertises each delegate with untrusted annotation and enforces the calls cap after argument validation', async () => {
+		const context = createAgentContext()
+		const runner = createRecorder<[string, string]>()
+		const run = new AgentRun(
+			context,
+			createConversation(),
+			undefined,
+			undefined,
+			[],
+			[{ name: 'researcher', description: 'Check facts.', scope: {}, calls: 1 }],
+			async (spec, _call, task) => {
+				runner.handler(spec.name, task)
+				return `answer:${task}`
+			},
+		)
+		run.observe()
+		const advertised = run.advertised.find((definition) => definition.name === 'researcher')
+		expect(advertised?.description).toBe('Check facts.')
+		expect(advertised?.annotations).toEqual({ untrusted: true })
+		expect(run.delegates.has('researcher')).toBe(true)
+
+		const signal = new AbortController().signal
+		const empty = await run.execute(
+			createToolCall({ id: 'd0', name: 'researcher', arguments: { task: '' } }),
+			{ signal },
+		)
+		const blank = await run.execute(
+			createToolCall({ id: 'd1', name: 'researcher', arguments: { task: '   ' } }),
+			{ signal },
+		)
+		const first = await run.execute(
+			createToolCall({ id: 'd2', name: 'researcher', arguments: { task: 'Invoice 42' } }),
+			{ signal },
+		)
+		const second = await run.execute(
+			createToolCall({ id: 'd3', name: 'researcher', arguments: { task: 'Invoice 43' } }),
+			{ signal },
+		)
+
+		expect([empty.success, blank.success]).toEqual([false, false])
+		expect(first).toEqual({
+			id: 'd2',
+			name: 'researcher',
+			success: true,
+			value: 'answer:Invoice 42',
+		})
+		expect(second).toEqual({
+			id: 'd3',
+			name: 'researcher',
+			success: false,
+			error: BUILTIN_NOTES.spent,
+		})
+		expect(runner.calls).toEqual([['researcher', 'Invoice 42']])
+	})
+
+	it('turns a delegate throw into a failed result and enters no handler on an aborted signal (K1b)', async () => {
+		const context = createAgentContext()
+		const entered = createRecorder<[string]>()
+		const run = new AgentRun(
+			context,
+			createConversation(),
+			undefined,
+			undefined,
+			[],
+			[{ name: 'worker', description: 'Run a task.', scope: {}, calls: 2 }],
+			async (_spec, _call, task) => {
+				entered.handler(task)
+				throw new Error(BUILTIN_NOTES.stopped)
+			},
+		)
+		const live = new AbortController()
+		const failed = await run.execute(
+			createToolCall({ id: 'w1', name: 'worker', arguments: { task: 'Fail once.' } }),
+			{ signal: live.signal },
+		)
+		const aborted = new AbortController()
+		aborted.abort('cancelled')
+		const skipped = await run.execute(
+			createToolCall({ id: 'w2', name: 'worker', arguments: { task: 'Never run.' } }),
+			{ signal: aborted.signal },
+		)
+
+		expect(failed).toEqual({
+			id: 'w1',
+			name: 'worker',
+			success: false,
+			error: BUILTIN_NOTES.stopped,
+		})
+		expect(skipped).toEqual({
+			id: 'w2',
+			name: 'worker',
+			success: false,
+			error: 'cancelled',
+		})
+		expect(entered.calls).toEqual([['Fail once.']])
+	})
+})

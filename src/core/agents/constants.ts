@@ -1,5 +1,6 @@
 import type {
 	AgentBuiltin,
+	AgentDelegate,
 	AgentOptions,
 	AgentQueueOptions,
 	AgentRegistryOptions,
@@ -44,35 +45,42 @@ export const AUTHORITY_NOTES: AuthorityNote = Object.freeze({
 })
 
 /**
- * Holds the texts the built-ins return on success — `loaded`, `unloaded`, `remembered`, and
- * `switched` — frozen.
+ * Holds the texts the built-ins and delegates return — `loaded`, `unloaded`, `remembered`,
+ * `switched`, `stopped`, and `spent` — frozen.
  *
  * @remarks
  * `loaded`, `unloaded`, and `switched` are the texts the conversation's stored tool messages are
  * matched against to derive what a run shows, so each is one fixed constant. A stored message
- * counts only under a call to a built-in the run enables.
+ * counts only under a call to a built-in the run enables. `stopped` is the fixed refusal a
+ * delegate returns when its child stops partial, blank, or rejected, and `spent` is the fixed
+ * refusal returned when a run reaches a delegate's `calls` cap.
  */
 export const BUILTIN_NOTES: BuiltinNote = Object.freeze({
 	loaded: 'The skill is loaded. Its instructions and tools are yours from your next step.',
 	unloaded: 'The skill is unloaded. Its instructions and tools leave from your next step.',
 	remembered: 'The memo is saved. Continue with what you were doing.',
 	switched: 'The workspace is selected. Its files are yours from your next step.',
+	stopped: 'The delegate stopped without an answer. Continue with what you have.',
+	spent:
+		'The delegate has reached its call limit for this run. Do not call it again; continue with what you have.',
 })
 
 /**
- * Caps each built-in argument in code points, as the built-in argument shapes count them — a `name`
- * (a skill name, a memo name, or a workspace id), a memo `description`, and a memo `content` — and
- * the `candidates` one refusal lists, frozen.
+ * Caps each built-in and delegate argument in code points, as the argument shapes count them — a
+ * `name` (a skill name, a memo name, or a workspace id), a memo `description`, a memo `content`,
+ * and a delegate `task` — and the `candidates` one refusal lists, frozen.
  */
 export const BUILTIN_LIMITS: Readonly<{
 	name: number
 	description: number
 	content: number
+	task: number
 	candidates: number
 }> = Object.freeze({
 	name: 128,
 	description: 200,
 	content: 4000,
+	task: 4000,
 	candidates: 20,
 })
 
@@ -184,9 +192,24 @@ export const AGENT_OPTION_KEYS = Object.freeze([
 	'strict',
 	'select',
 	'builtins',
+	'delegates',
 	'workspace',
 	'think',
 ] as const) satisfies ReadonlyArray<keyof AgentOptions>
+
+/** Lists the members `AgentDelegate` declares, frozen — the keys `Agent` admits on each delegate. */
+export const AGENT_DELEGATE_KEYS = Object.freeze([
+	'name',
+	'description',
+	'scope',
+	'calls',
+	'provider',
+	'system',
+	'limit',
+	'timeout',
+	'budget',
+	'think',
+] as const) satisfies ReadonlyArray<keyof AgentDelegate>
 
 /**
  * Lists the members `AgentRunOptions` declares, frozen — the keys the `stream` and `generate`

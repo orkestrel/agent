@@ -1,4 +1,4 @@
-import type { AgentBuiltin, AgentCaller } from './types.js'
+import type { AgentBuiltin, AgentCaller, AgentDelegate } from './types.js'
 import type {
 	AgentContextInterface,
 	AgentDisclosure,
@@ -17,14 +17,14 @@ import type {
 } from '@orkestrel/tool'
 import type { FileInterface, WorkspaceInterface } from '@orkestrel/workspace'
 import { isString } from '@orkestrel/contract'
-import { createToolManager, ToolError } from '@orkestrel/tool'
+import { createTool, createToolManager, ToolError } from '@orkestrel/tool'
 import {
 	createScope,
 	intersectFilters,
 	intersectKeys,
 	resolveWorkspace,
 } from '../contexts/index.js'
-import { BUILTIN_NOTES } from './constants.js'
+import { ARGUMENT_BLANK_PATTERN, BUILTIN_NOTES } from './constants.js'
 import { createBuiltinTool } from './factories.js'
 import {
 	collectDisclosure,
@@ -35,6 +35,7 @@ import {
 	matchesPlainLine,
 	resolveDisclosure,
 } from './helpers.js'
+import { delegateToolShape } from './shapers.js'
 import { filterAllowList } from '../helpers.js'
 
 /**
@@ -57,6 +58,12 @@ export class AgentRun {
 	readonly #workspace: string | undefined
 	readonly #enabled: readonly AgentBuiltin[]
 	readonly #builtins: ReadonlySet<string>
+	readonly #delegates: ReadonlySet<string>
+	readonly #counts = new Map<string, number>()
+	readonly #calls = new Map<ToolContext, ToolCall>()
+	readonly #runner:
+		| ((spec: AgentDelegate, call: ToolCall, task: string, signal: AbortSignal) => Promise<string>)
+		| undefined
 	readonly #tools: ToolManagerInterface
 	// The view the last `observe` resolved, read by the turn and by every build until the next one.
 	#ceiling: ScopeFilter = {}
@@ -83,13 +90,15 @@ export class AgentRun {
 		| undefined
 
 	/**
-	 * Creates the run's own tools for the enabled built-ins.
+	 * Creates the run's own tools for the enabled built-ins and declared delegates.
 	 *
 	 * @param context - The agent's context
 	 * @param conversation - The conversation the run is bound to
 	 * @param scope - The run scope, or `undefined`
 	 * @param workspace - The workspace the run renders in place of the active one, already checked, or `undefined`
 	 * @param builtins - The enabled built-ins, already checked
+	 * @param delegates - The declared delegates, already checked and owned
+	 * @param runner - Runs one delegate call on the owning agent
 	 */
 	constructor(
 		context: AgentContextInterface,
@@ -97,6 +106,13 @@ export class AgentRun {
 		scope: ScopeInterface | undefined,
 		workspace: string | undefined,
 		builtins: readonly AgentBuiltin[],
+		delegates: readonly AgentDelegate[] = [],
+		runner?: (
+			spec: AgentDelegate,
+			call: ToolCall,
+			task: string,
+			signal: AbortSignal,
+		) => Promise<string>,
 	) {
 		this.#id = crypto.randomUUID()
 		this.#context = context
@@ -105,9 +121,22 @@ export class AgentRun {
 		this.#workspace = workspace
 		this.#enabled = builtins
 		this.#builtins = new Set(builtins)
+		this.#delegates = new Set(delegates.map((spec) => spec.name))
+		this.#runner = runner
 		this.#tools = createToolManager()
 		this.#tools.add(
 			builtins.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
+		)
+		this.#tools.add(
+			delegates.map((spec) =>
+				createTool({
+					name: spec.name,
+					description: spec.description,
+					annotations: Object.freeze({ untrusted: true }),
+					contract: delegateToolShape,
+					execute: (args, toolContext) => this.#delegate(spec, args, toolContext),
+				}),
+			),
 		)
 	}
 
@@ -224,6 +253,15 @@ export class AgentRun {
 	}
 
 	/**
+	 * Returns the declared delegate tool names this run serves.
+	 *
+	 * @returns The delegate names
+	 */
+	get delegates(): ReadonlySet<string> {
+		return this.#delegates
+	}
+
+	/**
 	 * Returns the length of the array the working head was built as.
 	 *
 	 * @returns The length, 0 before the first build
@@ -317,35 +355,63 @@ export class AgentRun {
 	}
 
 	/**
-	 * Finds the tool a call names: the run's own for a built-in's name, the host's for any other.
+	 * Finds the tool a call names: the run's own for a built-in or delegate name, the host's for any other.
 	 *
 	 * @param name - The tool name
 	 * @returns The tool, or undefined when none is registered under the name
 	 */
 	tool(name: string): ToolInterface | undefined {
-		return this.#builtins.has(name) ? this.#tools.tool(name) : this.#context.tools.tool(name)
+		return this.#builtins.has(name) || this.#delegates.has(name)
+			? this.#tools.tool(name)
+			: this.#context.tools.tool(name)
 	}
 
 	/**
-	 * Executes one call through the run's manager for a built-in's name, and the host's for any other.
+	 * Executes one call through the run's manager for a built-in or delegate name, and the host's for any other.
 	 *
 	 * @param call - The call to execute
 	 * @param context - The execution context
 	 * @returns The correlated result
 	 */
-	execute(call: ToolCall, context: ToolContext): Promise<ToolResult> {
-		return this.#builtins.has(call.name)
-			? this.#tools.execute(call, context)
-			: this.#context.tools.execute(call, context)
+	async execute(call: ToolCall, context: ToolContext): Promise<ToolResult> {
+		if (this.#builtins.has(call.name)) return this.#tools.execute(call, context)
+		if (this.#delegates.has(call.name)) {
+			this.#calls.set(context, call)
+			try {
+				return await this.#tools.execute(call, context)
+			} finally {
+				this.#calls.delete(context)
+			}
+		}
+		return this.#context.tools.execute(call, context)
 	}
 
-	// The turn's candidates: the host's definitions without a built-in's name, then the run's own,
-	// without `remember` or `switch` while the ceiling's list for it names no key.
+	// The turn's candidates: the host's definitions without a built-in or delegate name, then the
+	// run's own, without `remember` or `switch` while the ceiling's list for it names no key.
 	#candidates(ceiling: ScopeFilter): readonly ToolDefinition[] {
 		return [
-			...this.#context.tools.definitions().filter((one) => !this.#builtins.has(one.name)),
+			...this.#context.tools
+				.definitions()
+				.filter((one) => !this.#builtins.has(one.name) && !this.#delegates.has(one.name)),
 			...filterBuiltinCandidates(this.#tools.definitions(), ceiling),
 		]
+	}
+
+	// Checks the task and the per-run call cap, then delegates execution to the owning agent.
+	async #delegate(
+		spec: AgentDelegate,
+		args: Readonly<Record<string, unknown>>,
+		context: ToolContext,
+	): Promise<string> {
+		if (!isString(args.task) || ARGUMENT_BLANK_PATTERN.test(args.task)) {
+			throw new ToolError('ARGUMENTS', 'Send a non-blank task.')
+		}
+		const used = this.#counts.get(spec.name) ?? 0
+		if (used >= (spec.calls ?? 1)) throw new Error(BUILTIN_NOTES.spent)
+		this.#counts.set(spec.name, used + 1)
+		const call = this.#calls.get(context)
+		if (call === undefined || this.#runner === undefined) throw new Error(BUILTIN_NOTES.stopped)
+		return this.#runner(spec, call, args.task, context.signal)
 	}
 
 	// The ceiling at this moment: a narrowing made after the turn's decision refuses the call.

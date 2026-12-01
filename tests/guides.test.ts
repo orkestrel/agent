@@ -6,6 +6,7 @@ import type {
 	AgentEventMap,
 	AgentInterface,
 	AgentJobInput,
+	AgentResult,
 	ApproverInterface,
 	ConversationManagerInterface,
 	ConversationSnapshot,
@@ -924,9 +925,10 @@ await new GuideCommand({
 				| 'fault'
 				| 'select'
 				| 'request'
+				| 'delegate'
 			>()
 			expect(guideText).toContain(
-				'`AgentEventMap` (`start`, `turn`, `tool`, `usage`, `allow`, `ask`, `deny`, `finish`, `error`, `abort`, `exhaust`, `fault`, `select`, `request`)',
+				'`AgentEventMap` (`start`, `turn`, `tool`, `usage`, `allow`, `ask`, `deny`, `finish`, `error`, `abort`, `exhaust`, `fault`, `select`, `request`, `delegate`)',
 			)
 		})
 
@@ -985,7 +987,110 @@ await new GuideCommand({
 				'A `request` listener is host code: it reads the request and never writes to it.',
 			)
 			expect(guideText).toContain(
-				'Forward no `error`, `fault`, `select`, or `request` value, because `error` and `fault` carry provider error text, `select` carries the request copy, and `request` carries the whole request a turn dispatches, the system message and the tool definitions included.',
+				"Forward no `error`, `fault`, `select`, `request`, or `delegate` value, because `error` and `fault` carry provider error text, `select` carries the request copy, `request` carries the whole request a turn dispatches, the system message and the tool definitions included, and `delegate` carries the child's raw result or error.",
+			)
+		})
+
+		it('runs a bounded researcher delegate with evaluate-only authority, default calls cap, parent budget charging, and delegate observation (claim 4.12)', async () => {
+			const askCalls: string[] = []
+			const tools = createToolManager()
+			tools.add([
+				createTool({ name: 'lookup', execute: () => 'Order 42 is paid.' }),
+				createTool({
+					name: 'write',
+					annotations: { consequential: true },
+					execute: () => 'written',
+				}),
+			])
+			const parentBudget = createTokenBudget({ max: 1000 })
+			const outcomes: Array<string | undefined> = []
+			const parentProvider = createScriptedProvider(
+				[
+					{
+						content: '',
+						tools: [
+							{ id: 'd1', name: 'researcher', arguments: { task: 'Check order 42.' } },
+							{ id: 'd2', name: 'researcher', arguments: { task: 'Check order 42 again.' } },
+						],
+						usage: { prompt: 10, completion: 5, total: 15 },
+					},
+					{
+						content: 'Order 42 is paid.',
+						usage: { prompt: 12, completion: 8, total: 20 },
+					},
+				],
+				{ recorded: true, repeat: false },
+			)
+			const childProvider = createScriptedProvider(
+				[
+					{
+						content: '',
+						tools: [
+							{ id: 'c1', name: 'lookup', arguments: {} },
+							{ id: 'c2', name: 'write', arguments: {} },
+						],
+						usage: { prompt: 6, completion: 4, total: 10 },
+					},
+					{
+						content: 'Order 42 is paid.',
+						usage: { prompt: 8, completion: 7, total: 15 },
+					},
+				],
+				{ recorded: true, repeat: false },
+			)
+			const agent = createAgent(parentProvider, {
+				tools,
+				budget: parentBudget,
+				authority: barrel.createAuthority({
+					rules: [
+						{ match: (c) => c.call.name === 'lookup', zone: 'read', verdict: 'allow' },
+						{ match: (c) => c.call.name === 'researcher', zone: 'delegate', verdict: 'allow' },
+					],
+					fallback: { zone: 'default', verdict: 'ask' },
+					ask: async (context) => {
+						askCalls.push(context.call.name)
+						return true
+					},
+				}),
+				scope: createScope({ name: 'desk', tools: ['lookup', 'write', 'researcher'] }),
+				delegates: [
+					{
+						name: 'researcher',
+						description: 'Check order facts without modifying records.',
+						provider: childProvider,
+						scope: { tools: ['lookup', 'write'] },
+						budget: 400,
+						think: false,
+					},
+				],
+				on: {
+					delegate: (_call, outcome) => {
+						outcomes.push(
+							outcome.success ? (outcome.value satisfies AgentResult).content : undefined,
+						)
+					},
+				},
+			})
+			const result = await agent.generate({ prompt: { content: 'Check order 42.' } })
+
+			expect(outcomes).toEqual(['Order 42 is paid.'])
+			expect(askCalls).toEqual([])
+			expect(result.usage).toEqual({ prompt: 22, completion: 13, total: 35 })
+			expect(parentBudget.consumed).toBe(24)
+			expect(parentProvider.calls[1]?.messages.slice(-2).map(({ content }) => content)).toEqual([
+				'Order 42 is paid.',
+				barrel.BUILTIN_NOTES.spent,
+			])
+			expect(childProvider.calls[1]?.messages.slice(-2).map(({ content }) => content)).toEqual([
+				'Order 42 is paid.',
+				`"write" did not run: ${barrel.AUTHORITY_NOTES.unanswered}`,
+			])
+			expect(guideText).toContain('### Delegating work to a bounded child')
+			expect(guideText).toContain(
+				"outcomes // ['Order 42 is paid.'] — second researcher call hit the default calls cap (1)",
+			)
+			expect(guideText).toContain(
+				'result.usage // excludes child usage, while parentBudget.consumed includes it',
 			)
 		})
 

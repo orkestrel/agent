@@ -205,3 +205,20 @@ export const switchToolShape = objectShape({
 		description: 'A workspace id from the workspaces index',
 	}),
 }) satisfies ContractShape
+
+/**
+ * Describes the arguments of a delegate tool — one `task` string, non-empty and at most
+ * `BUILTIN_LIMITS.task` code points.
+ *
+ * @remarks
+ * The tool's door refuses a missing, empty, over-long, or extra member before the handler runs,
+ * and repairs a value that converts to a string without loss, such as a number. A value of white
+ * space alone passes the door; the handler refuses it before counting the call or building a child.
+ */
+export const delegateToolShape = objectShape({
+	task: stringShape({
+		min: 1,
+		max: BUILTIN_LIMITS.task,
+		description: 'The task for the delegate to complete',
+	}),
+}) satisfies ContractShape

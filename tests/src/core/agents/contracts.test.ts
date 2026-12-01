@@ -18,6 +18,8 @@ import {
 	agentPromptContract,
 	agentJobContract,
 	builtinToolContracts,
+	BUILTIN_LIMITS,
+	delegateToolContract,
 } from '@src/core'
 
 // The agent wire contracts: every frame arm accepted, every off-wire member refused, and the
@@ -148,4 +150,12 @@ describe('builtinToolContracts', () => {
 			for (const entry of entries) expect(entry.contract.is(value)).toBe(admitted)
 		},
 	)
+
+	it('validates delegate arguments through delegateToolContract', () => {
+		expect(delegateToolContract.is({ task: 'Check status.' })).toBe(true)
+		expect(delegateToolContract.is({ task: 'x'.repeat(BUILTIN_LIMITS.task) })).toBe(true)
+		expect(delegateToolContract.is({ task: '' })).toBe(false)
+		expect(delegateToolContract.is({ task: 'x'.repeat(BUILTIN_LIMITS.task + 1) })).toBe(false)
+		expect(delegateToolContract.is({ task: 'Check status.', extra: 1 })).toBe(false)
+	})
 })

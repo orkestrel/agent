@@ -3,6 +3,8 @@ import type { TokenUsage } from '@orkestrel/budget'
 import type { ProviderRequest, ProviderResult } from '@src/core'
 import type { ToolCall, ToolContext, ToolDefinition } from '@orkestrel/tool'
 import type {
+	AGENT_DELEGATE_KEYS,
+	AgentDelegate,
 	AgentErrorCode,
 	AgentEventMap,
 	AgentFrame,
@@ -10,6 +12,7 @@ import type {
 	AgentStreamInterface,
 	AuthorityContext,
 	AuthorityDecision,
+	Message,
 	MessageInput,
 	ProviderDelta,
 	ProviderIncrement,
@@ -49,7 +52,7 @@ import {
 	onToolChunk,
 } from '../../../setup.js'
 import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest'
-import { createScheduler } from '@orkestrel/workflow'
+import { createRunner, createScheduler } from '@orkestrel/workflow'
 import {
 	attempt,
 	isArray,
@@ -63,7 +66,7 @@ import {
 } from '@orkestrel/contract'
 import { createBudget, createTokenBudget, isBudgetError } from '@orkestrel/budget'
 import { CLOSED_PARAMETERS, createTool, createToolManager } from '@orkestrel/tool'
-import { createBinaryContent, createFile } from '@orkestrel/workspace'
+import { createBinaryContent, createFile, createWorkspaceManager } from '@orkestrel/workspace'
 import {
 	agentChunkToFrame,
 	agentResultToJSON,
@@ -81,6 +84,7 @@ import {
 	createSkillManager,
 	denyCall,
 	estimateRequest,
+	estimateTokens,
 	isAgentError,
 	isConversationError,
 	isProviderAbortError,
@@ -10629,7 +10633,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, builtins, workspace, think',
+			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, builtins, delegates, workspace, think',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['sytem'],
@@ -11669,5 +11673,1013 @@ describe('Agent — authority context identity and advertised definition', () =>
 		expect(asked.calls[0]?.[0]?.conversation).toBe('thread-approver')
 		expect(executed.calls).toEqual([[{ id: 7 }]])
 		expect(frames.at(-1)).toEqual({ category: 'finish', content: 'done', partial: false })
+	})
+})
+
+describe('Agent — built-in delegates (phase 4, claims 4.1-4.14, K1a-K5, Q2, Q3, Q7)', () => {
+	it('runs runner units one at a time in input order and destroys cleanly (K1a)', async () => {
+		const order = createRecorder<[string]>()
+		const runner = createRunner<string, string>({
+			concurrency: 1,
+			handler: async (controller) => {
+				order.handler(`start:${controller.input}`)
+				await waitForDelay(5)
+				order.handler(`end:${controller.input}`)
+				return `done:${controller.input}`
+			},
+		})
+		const results = await runner.execute(['first', 'second', 'third'])
+		await runner.destroy()
+
+		expect(results).toEqual(['done:first', 'done:second', 'done:third'])
+		expect(order.calls.map(([entry]) => entry)).toEqual([
+			'start:first',
+			'end:first',
+			'start:second',
+			'end:second',
+			'start:third',
+			'end:third',
+		])
+	})
+
+	it('leaves dispatched requests unchanged when delegates are absent (claim 4.1)', async () => {
+		const tools = createToolManager()
+		tools.add(createRecordedTool('search', createRecorder<[Readonly<Record<string, unknown>>]>()))
+		const plain = createScriptedProvider([{ content: 'Answer.' }], AGENT_SCRIPT_OPTIONS)
+		const empty = createScriptedProvider([{ content: 'Answer.' }], AGENT_SCRIPT_OPTIONS)
+		const first = createAgent(plain, { system: 'Help.', tools, authority: AGENT_AUTHORITY })
+		const second = createAgent(empty, {
+			system: 'Help.',
+			tools,
+			authority: AGENT_AUTHORITY,
+			delegates: [],
+		})
+		await first.generate({ prompt: { content: 'Check invoice 42.' } })
+		await second.generate({ prompt: { content: 'Check invoice 42.' } })
+
+		expect(plain.calls[0]?.tools).toEqual(empty.calls[0]?.tools)
+		expect(plain.calls[0]?.messages.map(({ role, content }) => [role, content])).toEqual(
+			empty.calls[0]?.messages.map(({ role, content }) => [role, content]),
+		)
+	})
+
+	it('intersects context, run, and delegate scopes across all six lists, narrows live, and fails closed on scope read throw (claim 4.2, K4)', async () => {
+		const tools = createToolManager()
+		tools.add([
+			createRecordedTool('alpha', createRecorder<[Readonly<Record<string, unknown>>]>(), 'a'),
+			createRecordedTool('beta', createRecorder<[Readonly<Record<string, unknown>>]>(), 'b'),
+			createRecordedTool('gamma', createRecorder<[Readonly<Record<string, unknown>>]>(), 'g'),
+		])
+		const instructions = createInstructionManager()
+		instructions.add([
+			{ name: 'keep', content: 'Keep this rule.' },
+			{ name: 'drop', content: 'Drop this rule.' },
+		])
+		const skills = createSkillManager()
+		skills.add([
+			{ name: 'billing', description: 'Billing.', content: 'Billing guide.' },
+			{ name: 'ops', description: 'Ops.', content: 'Ops guide.' },
+		])
+		const memos = createMemoManager()
+		memos.add([
+			{ name: 'tone', description: 'Tone.', content: 'Brief.' },
+			{ name: 'secret', description: 'Secret.', content: 'Hidden.' },
+		])
+		const workspaces = createWorkspaceManager()
+		const north = workspaces.add({ id: 'north' })
+		north.write('public.md', 'Public file.')
+		north.write('private.md', 'Private file.')
+		workspaces.add({ id: 'south' }).write('south.md', 'South file.')
+		workspaces.switch('north')
+
+		const parentSelect = createRecorder<[string]>()
+		const childProvider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall({ id: 'c-a', name: 'alpha' })] } },
+				{ result: { content: 'Child answer.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({
+								id: 'd1',
+								name: 'researcher',
+								arguments: { task: 'Inspect records.' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Parent finished.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			tools,
+			instructions,
+			skills,
+			memos,
+			workspaces,
+			authority: AGENT_AUTHORITY,
+			select: async (conversation) => {
+				parentSelect.handler(conversation.id)
+				return { messages: conversation.messages(), judgments: [] }
+			},
+			scope: createScope({
+				name: 'context',
+				instructions: ['keep', 'drop'],
+				skills: ['billing', 'ops'],
+				memos: ['tone', 'secret'],
+				tools: ['alpha', 'beta', 'researcher'],
+				files: ['public.md', 'private.md'],
+				workspaces: ['north', 'south'],
+			}),
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Inspect records.',
+					provider: childProvider,
+					scope: {
+						instructions: ['keep'],
+						skills: ['billing', 'ops'],
+						memos: ['tone', 'secret'],
+						tools: ['alpha', 'beta'],
+						files: ['public.md', 'private.md'],
+						workspaces: ['north', 'south'],
+					},
+				},
+			],
+		})
+		const runScope = createScope({
+			name: 'run',
+			instructions: ['keep', 'drop'],
+			skills: ['billing'],
+			memos: ['tone'],
+			tools: ['alpha', 'researcher'],
+			files: ['public.md'],
+			workspaces: ['north'],
+		})
+		await agent.generate({ scope: runScope, prompt: { content: 'Delegate now.' } })
+
+		expect(parentSelect.count).toBe(1)
+		expect(childProvider.calls[0]?.tools?.map(({ name }) => name)).toEqual(['alpha'])
+		const childSystem = childProvider.calls[0]?.messages.find((m) => m.role === 'system')?.content
+		const childContext = childProvider.calls[0]?.messages.find(
+			(m) => m.role === 'user' && m.content.includes('## Memos'),
+		)?.content
+		expect(childSystem).toContain('Keep this rule.')
+		expect(childSystem).not.toContain('Drop this rule.')
+		expect(childSystem).toContain('- billing: Billing.')
+		expect(childSystem).not.toContain('- ops: Ops.')
+		expect(childContext).toContain('- tone: Tone.')
+		expect(childContext).not.toContain('- secret: Secret.')
+		expect(childContext).toContain('Public file.')
+		expect(childContext).not.toContain('Private file.')
+		expect(childContext).not.toContain('South file.')
+
+		// Prove live narrowing between child turn 0 and child turn 1 using a tool handler that narrows parent context scope.
+		const narrowingTools = createToolManager()
+		narrowingTools.add(
+			createRecordedTool('hidden', createRecorder<[Readonly<Record<string, unknown>>]>(), 'h'),
+		)
+		const narrowChildProvider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall({ id: 's1', name: 'step' })] } },
+				{ result: { content: 'Narrowed answer.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const narrowParentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({
+								id: 'dn1',
+								name: 'researcher',
+								arguments: { task: 'Step then finish.' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Narrowed parent.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const narrowedAgent = createAgent(narrowParentProvider, {
+			tools: narrowingTools,
+			authority: AGENT_AUTHORITY,
+			scope: createScope({ name: 'open', tools: ['step', 'hidden', 'researcher'] }),
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Run steps.',
+					provider: narrowChildProvider,
+					scope: { tools: ['step', 'hidden'] },
+				},
+			],
+		})
+		narrowedAgent.context.tools.add(
+			createTool({
+				name: 'step',
+				execute: () => {
+					narrowedAgent.context.apply(createScope({ name: 'tight', tools: ['step', 'researcher'] }))
+					return 'stepped'
+				},
+			}),
+		)
+		await narrowedAgent.generate({ prompt: { content: 'Go.' } })
+
+		expect(narrowChildProvider.calls[0]?.tools?.map(({ name }) => name)).toEqual(['hidden', 'step'])
+		expect(narrowChildProvider.calls[1]?.tools?.map(({ name }) => name)).toEqual(['step'])
+
+		// Prove failing scope getter aborts child before that turn's snapshot, returning `stopped` and emitting failure on `delegate`.
+		const threw = createRecorder<[]>()
+		const scopeBoom = new Error('scope read exploded')
+		const baseScope = createScope({ name: 'flaky', tools: ['step', 'researcher'] })
+		const flakyChildProvider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall({ id: 'fs1', name: 'step' })] } },
+				{ result: { content: 'Must never run.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const flakyParentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({
+								id: 'fd1',
+								name: 'researcher',
+								arguments: { task: 'Read flaky scope.' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Recovered.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const flakyEvents = createRecorder<AgentEventMap['delegate']>()
+		const flakyAgent = createAgent(flakyParentProvider, {
+			tools: narrowingTools,
+			authority: AGENT_AUTHORITY,
+			scope: {
+				id: baseScope.id,
+				name: baseScope.name,
+				narrow: baseScope.narrow.bind(baseScope),
+				get tools() {
+					if (flakyChildProvider.calls.length === 1 && threw.count === 0) {
+						threw.handler()
+						throw scopeBoom
+					}
+					return ['step', 'researcher']
+				},
+			},
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Read flaky scope.',
+					provider: flakyChildProvider,
+					scope: { tools: ['step'] },
+				},
+			],
+			on: { delegate: flakyEvents.handler },
+		})
+		await flakyAgent.generate({ prompt: { content: 'Try flaky.' } })
+
+		expect(flakyChildProvider.calls).toHaveLength(1)
+		expect(flakyParentProvider.calls[1]?.messages.at(-1)?.content).toBe(BUILTIN_NOTES.stopped)
+		expect(flakyEvents.calls[0]?.[1]).toEqual({ success: false, error: scopeBoom })
+	})
+
+	it('evaluates child calls on the parent authority instance with no ask and denies consequential calls immediately (claim 4.3, K2)', async () => {
+		const approver = createApprover()
+		const askedCalls = createRecorder<[AuthorityContext]>()
+		const allowedRun = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const deniedRun = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const consequentialRun = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const tools = createToolManager()
+		tools.add([
+			createRecordedTool('read', allowedRun, 'ok-read'),
+			createRecordedTool('drop', deniedRun, 'bad-drop'),
+			createTool({
+				name: 'write',
+				annotations: { consequential: true },
+				execute: (args) => {
+					consequentialRun.handler(args)
+					return 'bad-write'
+				},
+			}),
+		])
+		const authority = createAuthority({
+			rules: [
+				{
+					match: (c) => c.call.name === 'drop',
+					zone: 'blocked',
+					verdict: 'deny',
+					reason: 'no drop',
+				},
+				{ match: (c) => c.call.name === 'read', zone: 'safe', verdict: 'allow' },
+				{ match: (c) => c.call.name === 'researcher', zone: 'delegate', verdict: 'allow' },
+			],
+			fallback: { zone: 'default', verdict: 'ask' },
+			ask: (context, decision, signal) => {
+				askedCalls.handler(context)
+				return approver.ask(context, decision, signal)
+			},
+		})
+		const childProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'c1', name: 'read' }),
+							createToolCall({ id: 'c2', name: 'drop' }),
+							createToolCall({ id: 'c3', name: 'write' }),
+							createToolCall({
+								id: 'c4',
+								name: 'remember',
+								arguments: { name: 'tone', description: 'Tone', content: 'Brief' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Child done.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({
+								id: 'p1',
+								name: 'researcher',
+								arguments: { task: 'Try tools.' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Parent done.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			tools,
+			authority,
+			builtins: ['remember'],
+			scope: createScope({ name: 'all', memos: ['tone'] }),
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Try tools.',
+					provider: childProvider,
+					scope: { memos: ['tone'] },
+				},
+			],
+		})
+		const result = await agent.generate({ prompt: { content: 'Run child.' }, timeout: 2_000 })
+
+		expect(result.content).toBe('Parent done.')
+		expect(allowedRun.count).toBe(1)
+		expect(deniedRun.count).toBe(0)
+		expect(consequentialRun.count).toBe(0)
+		expect(askedCalls.count).toBe(0)
+		expect(agent.context.memos.count).toBe(0)
+		const toolMessages = childProvider.calls[1]?.messages.filter((m) => m.role === 'tool') ?? []
+		expect(toolMessages.map((m) => m.content)).toEqual([
+			'ok-read',
+			'"drop" did not run: no drop',
+			`"write" did not run: ${AUTHORITY_NOTES.unanswered}`,
+			`"remember" did not run: ${AUTHORITY_NOTES.unanswered}`,
+		])
+	})
+
+	it('shares parent tool instances and advertises no delegates inside a child (claim 4.4)', async () => {
+		const ran = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const tools = createToolManager()
+		tools.add(createRecordedTool('lookup', ran, 'found'))
+		const childProvider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall({ id: 'l1', name: 'lookup' })] } },
+				{ result: { content: 'Found it.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({
+								id: 'd1',
+								name: 'helper',
+								arguments: { task: 'Look it up.' },
+							}),
+						],
+					},
+				},
+				{ result: { content: 'Answered.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			tools,
+			authority: AGENT_AUTHORITY,
+			delegates: [
+				{ name: 'helper', description: 'Help.', provider: childProvider, scope: {} },
+				{ name: 'sibling', description: 'Sibling.', provider: childProvider, scope: {} },
+			],
+		})
+		await agent.generate({ prompt: { content: 'Delegate.' } })
+
+		expect(ran.count).toBe(1)
+		expect(childProvider.calls[0]?.tools?.map(({ name }) => name)).toEqual(['lookup'])
+	})
+
+	it('aborts child runs on parent abort, skips queued delegates, and returns stopped on limit, timeout, and budget stops (claim 4.5)', async () => {
+		const gate = Promise.withResolvers<void>()
+		const entered = Promise.withResolvers<void>()
+		const childStarts = createRecorder<[string]>()
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'd1', name: 'worker', arguments: { task: 'First.' } }),
+							createToolCall({ id: 'd2', name: 'worker', arguments: { task: 'Second.' } }),
+						],
+					},
+				},
+				{ result: { content: 'Unreached.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			authority: AGENT_AUTHORITY,
+			delegates: [
+				{
+					name: 'worker',
+					description: 'Work.',
+					provider: {
+						id: 'gated-child',
+						name: 'gated-child',
+						model: 'scripted',
+						generate: async () => ({ content: '' }),
+						stream: async function* (messages: readonly Message[], signal: AbortSignal) {
+							childStarts.handler(messages.at(-1)?.content ?? '')
+							entered.resolve()
+							yield { channel: 'content', text: 'partial' }
+							await Promise.race([gate.promise, waitForAbort(signal)])
+							return { content: 'partial-before-abort' }
+						},
+					},
+					scope: {},
+					calls: 2,
+				},
+			],
+		})
+		const stream = agent.stream({ prompt: { content: 'Run two.' } })
+		const eventsPromise = collect(stream.events)
+		await entered.promise
+		stream.abort('stop-parent')
+		gate.resolve()
+		const [abortedResult, abortedEvents] = await Promise.all([stream.result, eventsPromise])
+
+		expect(abortedResult.partial).toBe(true)
+		expect(childStarts.calls).toEqual([['First.']])
+		expect(
+			abortedEvents.filter((chunk) => chunk.category === 'call').map((chunk) => chunk.call.id),
+		).toEqual(['d1'])
+
+		// Child stopped by its own `limit` and `budget` and `timeout` returns `BUILTIN_NOTES.stopped` with no partial text.
+		const tools = createToolManager()
+		tools.add(createLoopTool())
+		const limitChild = createScriptedProvider(
+			[
+				{
+					result: {
+						content: 'secret partial',
+						tools: [createToolCall({ id: 'l1', name: 'loop' })],
+					},
+				},
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const budgetChild = createScriptedProvider(
+			[
+				{
+					result: {
+						content: 'too long partial text',
+						usage: { prompt: 1, completion: 50, total: 51 },
+					},
+				},
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const boundsParent = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'b1', name: 'limited', arguments: { task: 'Hit limit.' } }),
+							createToolCall({ id: 'b2', name: 'budgeted', arguments: { task: 'Hit budget.' } }),
+							createToolCall({ id: 'b3', name: 'timed', arguments: { task: 'Hit timeout.' } }),
+						],
+					},
+				},
+				{ result: { content: 'All stopped handled.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const boundedAgent = createAgent(boundsParent, {
+			tools,
+			authority: AGENT_AUTHORITY,
+			delegates: [
+				{ name: 'limited', description: 'Limited.', provider: limitChild, scope: {}, limit: 1 },
+				{ name: 'budgeted', description: 'Budgeted.', provider: budgetChild, scope: {}, budget: 5 },
+				{
+					name: 'timed',
+					description: 'Timed.',
+					provider: {
+						id: 'timed-child',
+						name: 'timed-child',
+						model: 'scripted',
+						generate: async () => ({ content: '' }),
+						stream: async function* (_messages: readonly Message[], signal: AbortSignal) {
+							yield { channel: 'content', text: 'timed-partial' }
+							await waitForAbort(signal)
+							throw new ProviderAbortError({ content: 'timed-partial' })
+						},
+					},
+					scope: {},
+					timeout: 15,
+				},
+			],
+		})
+		await boundedAgent.generate({ prompt: { content: 'Test bounds.' } })
+
+		const replies = boundsParent.calls[1]?.messages.filter((m) => m.role === 'tool') ?? []
+		expect(replies.map((m) => m.content)).toEqual([
+			BUILTIN_NOTES.stopped,
+			BUILTIN_NOTES.stopped,
+			BUILTIN_NOTES.stopped,
+		])
+	})
+
+	it('places child answers only in tool role, emits delegate without fault on error or blank, keeps child conversations unregistered, and excludes child usage from parent usage (claims 4.6 and 4.9)', async () => {
+		const okChild = createScriptedProvider(
+			[{ result: { content: 'Child fact 42.', usage: { prompt: 10, completion: 5, total: 15 } } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const blankChild = createScriptedProvider(
+			[{ result: { content: '   ' } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const failingChild = createThrowingProvider('child-secret-failure-detail')
+		const okCall = createToolCall({ id: 'd1', name: 'good', arguments: { task: 'Good.' } })
+		const blankCall = createToolCall({ id: 'd2', name: 'blank', arguments: { task: 'Blank.' } })
+		const failCall = createToolCall({ id: 'd3', name: 'bad', arguments: { task: 'Bad.' } })
+		const parentUsage = { prompt: 4, completion: 2, total: 6 }
+		const parentProvider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [okCall, blankCall, failCall], usage: parentUsage } },
+				{ result: { content: 'Summary.', usage: parentUsage } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const delegated = createRecorder<AgentEventMap['delegate']>()
+		const faults = createRecorder<AgentEventMap['fault']>()
+		const usages = createRecorder<AgentEventMap['usage']>()
+		const agent = createAgent(parentProvider, {
+			authority: AGENT_AUTHORITY,
+			delegates: [
+				{ name: 'good', description: 'Good.', provider: okChild, scope: {} },
+				{ name: 'blank', description: 'Blank.', provider: blankChild, scope: {} },
+				{ name: 'bad', description: 'Bad.', provider: failingChild, scope: {} },
+			],
+			on: { delegate: delegated.handler, fault: faults.handler, usage: usages.handler },
+		})
+		const conversation = agent.context.messages
+		const countBefore = agent.context.conversations.count
+		const result = await agent.generate({ conversation, prompt: { content: 'Run three.' } })
+
+		expect(agent.context.conversations.count).toBe(countBefore)
+		expect(faults.calls).toEqual([])
+		expect(usages.calls.map(([u]) => u)).toEqual([parentUsage, parentUsage])
+		expect(result.usage).toEqual({ prompt: 8, completion: 4, total: 12 })
+
+		const secondTurn = parentProvider.calls[1]?.messages ?? []
+		expect(
+			secondTurn
+				.filter((m) => m.role === 'system')
+				.map((m) => m.content)
+				.join('\n'),
+		).not.toContain('Child fact 42.')
+		expect(secondTurn.filter((m) => m.role === 'tool').map((m) => m.content)).toEqual([
+			'Child fact 42.',
+			BUILTIN_NOTES.stopped,
+			BUILTIN_NOTES.stopped,
+		])
+		expect(secondTurn.map((m) => m.content).join('\n')).not.toContain('child-secret-failure-detail')
+		expect(delegated.calls).toEqual([
+			[
+				okCall,
+				{
+					success: true,
+					value: {
+						content: 'Child fact 42.',
+						usage: { prompt: 10, completion: 5, total: 15 },
+						partial: false,
+					},
+				},
+				conversation,
+			],
+			[blankCall, { success: true, value: { content: '   ', partial: false } }, conversation],
+			[failCall, { success: false, error: new Error('child-secret-failure-detail') }, conversation],
+		])
+	})
+
+	it('charges child reported usage and unreported estimates to parent budget without restarting it, and stops both on exhaustion even on a truncated last turn (claim 4.7, K5, Q7.5)', async () => {
+		const reportedChild = createScriptedProvider(
+			[{ result: { content: 'Reported.', usage: { prompt: 20, completion: 10, total: 30 } } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const silentChild = createScriptedProvider(
+			[{ result: { content: '123456789012' } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const budget = createTokenBudget({ id: 'parent-cost', max: 500, scope: 'total' })
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'u1', name: 'reported', arguments: { task: 'Report.' } }),
+							createToolCall({ id: 'u2', name: 'silent', arguments: { task: 'Silent.' } }),
+						],
+						usage: { prompt: 5, completion: 5, total: 10 },
+					},
+				},
+				{ result: { content: 'All billed.', usage: { prompt: 5, completion: 5, total: 10 } } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			authority: AGENT_AUTHORITY,
+			budget,
+			allowance: budget,
+			delegates: [
+				{ name: 'reported', description: 'Reported.', provider: reportedChild, scope: {} },
+				{ name: 'silent', description: 'Silent.', provider: silentChild, scope: {} },
+			],
+		})
+		const signals = createRecorder<[AbortSignal]>()
+		agent.emitter.on('start', () => signals.handler(budget.signal))
+		agent.emitter.on('finish', () => signals.handler(budget.signal))
+		await agent.generate({ prompt: { content: 'Charge both.' } })
+
+		expect(signals.calls[0]?.[0]).toBe(signals.calls[1]?.[0])
+		expect(budget.consumed).toBe(10 + 30 + estimateTokens('123456789012') + 10)
+
+		// Exhaust parent budget inside child on the parent's last allowed truncated tool turn (K5 + Q7.5).
+		const tightBudget = createTokenBudget({ id: 'tight', max: 25, scope: 'total' })
+		const exhaustingChild = createScriptedProvider(
+			[
+				{
+					result: {
+						content: 'Expensive child.',
+						usage: { prompt: 15, completion: 15, total: 30 },
+					},
+				},
+				{ result: { content: 'Must not run.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const truncatedParent = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						truncated: true,
+						tools: [createToolCall({ id: 'e1', name: 'spender', arguments: { task: 'Spend.' } })],
+						usage: { prompt: 5, completion: 5, total: 10 },
+					},
+				},
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const delegated = createRecorder<AgentEventMap['delegate']>()
+		const tightAgent = createAgent(truncatedParent, {
+			authority: AGENT_AUTHORITY,
+			budget: tightBudget,
+			limit: 1,
+			delegates: [{ name: 'spender', description: 'Spend.', provider: exhaustingChild, scope: {} }],
+			on: { delegate: delegated.handler },
+		})
+		const outcome = await tightAgent.generate({ prompt: { content: 'Exhaust.' } })
+
+		expect(outcome.partial).toBe(true)
+		expect(outcome.stop).toMatchObject({ layer: 'budget', id: 'tight', max: 25 })
+		expect(exhaustingChild.calls).toHaveLength(1)
+		expect(delegated.calls[0]?.[1]).toMatchObject({
+			success: true,
+			value: { partial: true },
+		})
+	})
+
+	it('dispatches batch delegates sequentially, isolates child chunks, and emits call frames only as each delegate starts (claim 4.8, Q3)', async () => {
+		const order = createRecorder<[string]>()
+		const firstGate = Promise.withResolvers<void>()
+		const firstEntered = Promise.withResolvers<void>()
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'd1', name: 'worker', arguments: { task: 'one' } }),
+							createToolCall({ id: 'd2', name: 'worker', arguments: { task: 'two' } }),
+							createToolCall({ id: 'd3', name: 'worker', arguments: { task: 'three' } }),
+							createToolCall({ id: 'd4', name: 'blocked', arguments: { task: 'denied' } }),
+						],
+					},
+				},
+				{ result: { content: 'Batch done.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const authority = createAuthority({
+			rules: [
+				{ match: (c) => c.call.name === 'blocked', zone: 'deny', verdict: 'deny', reason: 'nope' },
+			],
+			fallback: { zone: 'default', verdict: 'allow' },
+		})
+		const agent = createAgent(parentProvider, {
+			authority,
+			delegates: [
+				{
+					name: 'worker',
+					description: 'Work.',
+					provider: {
+						id: 'seq-child',
+						name: 'seq-child',
+						model: 'scripted',
+						generate: async () => ({ content: '' }),
+						stream: async function* (messages: readonly Message[]) {
+							const task = messages.at(-1)?.content ?? ''
+							order.handler(`start:${task}`)
+							yield { channel: 'content', text: `delta:${task}` }
+							if (task === 'one') {
+								firstEntered.resolve()
+								await firstGate.promise
+							}
+							order.handler(`end:${task}`)
+							if (task === 'two') throw new Error('middle child failed')
+							return { content: `reply:${task}` }
+						},
+					},
+					scope: {},
+					calls: 3,
+				},
+				{ name: 'blocked', description: 'Blocked.', scope: {} },
+			],
+		})
+		const stream = agent.stream({ prompt: { content: 'Run batch.' } })
+		const frames = agentStreamToFrames(stream, undefined)
+		const turnZero = (await frames.next()).value
+		const firstCallFrame = (await frames.next()).value
+		await firstEntered.promise
+		// While delegate 1 is still running, delegate 2 has neither started nor emitted its call frame.
+		expect(order.calls).toEqual([['start:one']])
+		expect([turnZero, firstCallFrame]).toEqual([
+			{ category: 'turn', index: 0 },
+			{ category: 'call', id: 'd1', name: 'worker' },
+		])
+		// Bounded delay: no event signals that `d2`'s `call` frame was not pushed ahead of its runner unit.
+		const nextFrame = frames.next()
+		const pending = await Promise.race([
+			nextFrame.then(() => 'emitted'),
+			waitForDelay(10).then(() => 'pending'),
+		])
+		expect(pending).toBe('pending')
+		firstGate.resolve()
+		expect(await nextFrame).toEqual({
+			done: false,
+			value: { category: 'call', id: 'd2', name: 'worker' },
+		})
+		const rest = await collect(frames)
+
+		expect(order.calls.map(([e]) => e)).toEqual([
+			'start:one',
+			'end:one',
+			'start:two',
+			'end:two',
+			'start:three',
+			'end:three',
+		])
+		// Child content deltas (`delta:one`, `delta:two`, `delta:three`) never leak into parent frames.
+		expect(
+			rest.filter((frame) => frame.category === 'token' && frame.content.includes('delta:')),
+		).toEqual([])
+		expect(rest).toEqual([
+			{ category: 'call', id: 'd3', name: 'worker' },
+			{ category: 'tool', id: 'd1', name: 'worker', success: true },
+			{ category: 'tool', id: 'd2', name: 'worker', success: false },
+			{ category: 'tool', id: 'd3', name: 'worker', success: true },
+			{ category: 'tool', success: false },
+			{ category: 'turn', index: 1 },
+			{ category: 'token', content: 'Batch done.' },
+			{ category: 'finish', content: 'Batch done.', partial: false },
+		])
+		expect(
+			parentProvider.calls[1]?.messages.filter((m) => m.role === 'tool').map((m) => m.content),
+		).toEqual(['reply:one', BUILTIN_NOTES.stopped, 'reply:three', '"blocked" did not run: nope'])
+	})
+
+	it('enforces construction refusals and owns a frozen copy of delegate declarations (claim 4.10, Q7.2)', async () => {
+		const provider = createScriptedProvider([{ content: 'ok' }], AGENT_SCRIPT_OPTIONS)
+		const noAuthority = captureError(() =>
+			createAgent(provider, {
+				delegates: [{ name: 'researcher', description: 'Check.', scope: {} }],
+			}),
+		)
+		const strayKey = captureError(() =>
+			invokeUnchecked(undefined, createAgent, [
+				provider,
+				{
+					authority: AGENT_AUTHORITY,
+					delegates: [{ name: 'researcher', description: 'Check.', scope: {}, window: 100 }],
+				},
+			]),
+		)
+		expect(isAgentError(noAuthority) && noAuthority.code === 'AUTHORITY').toBe(true)
+		expect(isContractError(strayKey) && strayKey.code === 'structure').toBe(true)
+		expectTypeOf<
+			Exclude<keyof AgentDelegate, (typeof AGENT_DELEGATE_KEYS)[number]>
+		>().toEqualTypeOf<never>()
+
+		const tools = createToolManager()
+		tools.add([
+			createRecordedTool('alpha', createRecorder<[Readonly<Record<string, unknown>>]>()),
+			createRecordedTool('beta', createRecorder<[Readonly<Record<string, unknown>>]>()),
+		])
+		const toolList = ['alpha']
+		const hostDelegate = {
+			name: 'researcher',
+			description: 'Original description.',
+			scope: { tools: toolList },
+			system: 'Original system.',
+		}
+		const childProvider = createScriptedProvider([{ content: 'Done.' }], AGENT_SCRIPT_OPTIONS)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'd1', name: 'researcher', arguments: { task: 'Check.' } }),
+						],
+					},
+				},
+				{ result: { content: 'Finished.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			tools,
+			authority: AGENT_AUTHORITY,
+			delegates: [{ ...hostDelegate, provider: childProvider }],
+		})
+		toolList.push('beta')
+		await agent.generate({ prompt: { content: 'Go.' } })
+
+		expect(childProvider.calls[0]?.tools?.map(({ name }) => name)).toEqual(['alpha'])
+	})
+
+	it('enforces delegate calls cap across turns and within a batch without burning calls on argument refusals (claim 4.14, Q7.6)', async () => {
+		const childProvider = createScriptedProvider(
+			[{ result: { content: 'First answer.' } }, { result: { content: 'Second answer.' } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'bad1', name: 'worker', arguments: { task: '' } }),
+							createToolCall({ id: 'bad2', name: 'worker', arguments: { task: '   ' } }),
+							createToolCall({ id: 'ok1', name: 'worker', arguments: { task: 'Task 1.' } }),
+							createToolCall({ id: 'ok2', name: 'worker', arguments: { task: 'Task 2.' } }),
+							createToolCall({ id: 'over1', name: 'worker', arguments: { task: 'Task 3.' } }),
+						],
+					},
+				},
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'over2', name: 'worker', arguments: { task: 'Task 4.' } }),
+						],
+					},
+				},
+				{ result: { content: 'Capped.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			authority: AGENT_AUTHORITY,
+			delegates: [
+				{ name: 'worker', description: 'Work.', provider: childProvider, scope: {}, calls: 2 },
+			],
+		})
+		await agent.generate({ prompt: { content: 'Cap test.' } })
+
+		expect(childProvider.calls).toHaveLength(2)
+		const firstBatchReplies =
+			parentProvider.calls[1]?.messages.filter((m) => m.role === 'tool').map((m) => m.content) ?? []
+		expect(firstBatchReplies.slice(2)).toEqual([
+			'First answer.',
+			'Second answer.',
+			BUILTIN_NOTES.spent,
+		])
+		expect(parentProvider.calls[2]?.messages.at(-1)?.content).toBe(BUILTIN_NOTES.spent)
+	})
+
+	it('keeps delegate think independent of parent think and supports both boolean and ThinkHandler (Q2)', async () => {
+		const defaultChild = createScriptedProvider([{ content: 'Default.' }], AGENT_SCRIPT_OPTIONS)
+		const falseChild = createScriptedProvider([{ content: 'No think.' }], AGENT_SCRIPT_OPTIONS)
+		const handlerChild = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall({ id: 't1', name: 'ping' })] } },
+				{ result: { content: 'Handled.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const tools = createToolManager()
+		tools.add(
+			createRecordedTool('ping', createRecorder<[Readonly<Record<string, unknown>>]>(), 'pong'),
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'd1', name: 'inherited', arguments: { task: 'One.' } }),
+							createToolCall({ id: 'd2', name: 'muted', arguments: { task: 'Two.' } }),
+							createToolCall({ id: 'd3', name: 'dynamic', arguments: { task: 'Three.' } }),
+						],
+					},
+				},
+				{ result: { content: 'All think tested.' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(parentProvider, {
+			tools,
+			authority: AGENT_AUTHORITY,
+			think: true,
+			delegates: [
+				{ name: 'inherited', description: 'Default think.', provider: defaultChild, scope: {} },
+				{
+					name: 'muted',
+					description: 'Muted think.',
+					provider: falseChild,
+					scope: {},
+					think: false,
+				},
+				{
+					name: 'dynamic',
+					description: 'Dynamic think.',
+					provider: handlerChild,
+					scope: { tools: ['ping'] },
+					think: (context) => context.index === 0,
+				},
+			],
+		})
+		await agent.generate({ prompt: { content: 'Think isolation.' } })
+
+		expect(parentProvider.calls[0]?.options).toEqual({ think: true })
+		expect(defaultChild.calls[0]?.options).toBeUndefined()
+		expect(falseChild.calls[0]?.options).toEqual({ think: false })
+		expect(handlerChild.calls[0]?.options).toEqual({ think: true })
+		expect(handlerChild.calls[1]?.options).toEqual({ think: false })
 	})
 })

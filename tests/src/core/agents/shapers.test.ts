@@ -4,12 +4,19 @@ import type {
 	AgentFrame,
 	AgentPrompt,
 	MemoInput,
+	delegateToolShape,
 	loadToolShape,
 	memoToolShape,
 	rememberToolShape,
 	switchToolShape,
 } from '@src/core'
-import { agentAnswerShape, agentFrameShape, agentPromptShape } from '@src/core'
+import {
+	agentAnswerShape,
+	agentFrameShape,
+	agentPromptShape,
+	BUILTIN_LIMITS,
+	delegateToolShape as delegateShapeValue,
+} from '@src/core'
 import { createContract } from '@orkestrel/contract'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { BUILTIN_ARGUMENT_CASES } from '../../../setup.js'
@@ -42,6 +49,18 @@ describe('built-in argument shapes', () => {
 		expectTypeOf<Omit<MemoInput, 'origin'>>().toExtend<Infer<typeof rememberToolShape>>()
 		expectTypeOf<Infer<typeof switchToolShape>>().toExtend<{ readonly workspace: string }>()
 		expectTypeOf<{ readonly workspace: string }>().toExtend<Infer<typeof switchToolShape>>()
+		expectTypeOf<Infer<typeof delegateToolShape>>().toExtend<{ readonly task: string }>()
+		expectTypeOf<{ readonly task: string }>().toExtend<Infer<typeof delegateToolShape>>()
+	})
+
+	it('validates delegate task bounds and exact keys', () => {
+		const contract = createContract(delegateShapeValue)
+		expect(contract.is({ task: 'Find invoice 42.' })).toBe(true)
+		expect(contract.is({ task: 'x'.repeat(BUILTIN_LIMITS.task) })).toBe(true)
+		expect(contract.is({ task: '' })).toBe(false)
+		expect(contract.is({ task: 'x'.repeat(BUILTIN_LIMITS.task + 1) })).toBe(false)
+		expect(contract.is({})).toBe(false)
+		expect(contract.is({ task: 'ok', extra: true })).toBe(false)
 	})
 
 	it.each(BUILTIN_ARGUMENT_CASES)(

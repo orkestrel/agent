@@ -16,6 +16,7 @@ import type {
 import type { Message, MessageInput, MessageRole } from '../types.js'
 import type { ProviderInterface, ProviderRequest } from '../providers/index.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
+import type { Result } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { QueueStoreInterface } from '@orkestrel/queue'
 import type {
@@ -44,6 +45,48 @@ export type AgentStatus = 'idle' | 'running' | 'done' | 'error'
  * agent's authority as any tool does.
  */
 export type AgentBuiltin = 'load' | 'unload' | 'memo' | 'remember' | 'switch'
+
+/**
+ * Declares one delegate a run can hand a task to — the loop serves it as a tool named `name`
+ * carrying `description`, runs a depth-1 child agent bounded by `scope`, and returns the child's
+ * final answer as that call's tool message.
+ *
+ * @remarks
+ * Every member is checked and copied at agent construction, so mutating the host's object later
+ * changes no child. `name` must be nonblank and trimmed, distinct across `delegates`, not an
+ * {@link AgentBuiltin} name, and not already held by the tool manager. `scope` narrows the calling
+ * run's ceiling (`{}` narrows nothing); a child reads no `select`. `calls` caps how many times one
+ * run invokes this delegate (Default: `1`; calls past the cap return `BUILTIN_NOTES.spent` without
+ * building a child). `provider` receives the child's whole prompt, including instructions, skills,
+ * memos, and workspace files its ceiling admits (Default: the parent's provider). `system` is host
+ * text for the child's system message (Default: none). `limit`, `timeout`, and `budget` bound each
+ * child call independently (`budget` builds a fresh completion-scoped token budget per call; with
+ * no `budget` and no provider cap, a child can return an answer of any size). `think` sets the
+ * child's reasoning preference independently and never inherits the parent's `think` (Default:
+ * provider default).
+ */
+export interface AgentDelegate {
+	/** Names the tool the model calls. */
+	readonly name: string
+	/** Holds the host text the tool advertises. */
+	readonly description: string
+	/** Narrows the calling run's ceiling into the child's; `{}` narrows nothing. */
+	readonly scope: ScopeFilter
+	/** Caps the calls one run makes to this delegate as a positive safe integer. Default: `1`. */
+	readonly calls?: number
+	/** Holds the provider the child runs against, which receives the child's whole prompt. Default: the parent's. */
+	readonly provider?: ProviderInterface
+	/** Holds the child's system prompt, host text. Default: none. */
+	readonly system?: string
+	/** Caps the child's turns as a positive safe integer. Default: `DEFAULT_AGENT_LIMIT`. */
+	readonly limit?: number
+	/** Sets the child's deadline in milliseconds as a positive safe integer. Default: none. */
+	readonly timeout?: number
+	/** Sets the child's completion token ceiling as a positive safe integer, rebuilt per call. Default: none. */
+	readonly budget?: number
+	/** Sets the child's reasoning preference independently of the parent's. Default: provider default. */
+	readonly think?: boolean | ThinkHandler
+}
 
 /**
  * Carries what an agent run hands each tool call as `ToolContext.caller`: the workspace the run acts
@@ -374,6 +417,16 @@ export type AgentEventMap = {
 	readonly request: readonly [
 		index: number,
 		request: ProviderRequest,
+		conversation: ConversationInterface,
+	]
+	/**
+	 * Reports a delegated child run ending — the parent's delegate {@link ToolCall}, the child's
+	 * settled {@link AgentResult} or thrown error as a {@link Result}, and the parent run's
+	 * conversation.
+	 */
+	readonly delegate: readonly [
+		call: ToolCall,
+		outcome: Result<AgentResult, unknown>,
 		conversation: ConversationInterface,
 	]
 }
@@ -738,6 +791,8 @@ export interface AgentOptions {
 	readonly select?: SelectionHandler
 	/** Lists the built-in tools each run serves itself, each subject to the ceiling and the authority. Default: none. */
 	readonly builtins?: readonly AgentBuiltin[]
+	/** Lists the delegates each run serves itself as tools, each subject to the ceiling and the authority. Default: none. */
+	readonly delegates?: readonly AgentDelegate[]
 	/** Names the workspace every run renders in place of the active one, until the thread's own `switch`. Default: the active workspace. */
 	readonly workspace?: string
 	/** Sets the default reasoning preference: a fixed boolean or a per-turn {@link ThinkHandler}. Omitted ⇒ provider default. */
@@ -1078,12 +1133,14 @@ export interface AuthorityNote {
 	readonly unanswered: string
 }
 
-/** Holds the model-facing texts the built-ins return on success. */
+/** Holds the model-facing texts the built-ins and delegates return. */
 export interface BuiltinNote {
 	readonly loaded: string
 	readonly unloaded: string
 	readonly remembered: string
 	readonly switched: string
+	readonly stopped: string
+	readonly spent: string
 }
 
 /**

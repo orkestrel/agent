@@ -492,6 +492,7 @@ export const AGENT_EVENTS = Object.freeze([
 	'error',
 	'abort',
 	'fault',
+	'delegate',
 ] as const)
 /** Names one observed agent lifecycle event. */
 export type AgentEventName = (typeof AGENT_EVENTS)[number]
@@ -17704,6 +17705,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		strict: true,
 		select: async (conversation) => ({ messages: conversation.messages(), judgments: [] }),
 		builtins: ['memo'],
+		delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
 		workspace: 'north',
 		think: false,
 	}

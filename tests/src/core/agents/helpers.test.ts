@@ -87,11 +87,13 @@ import {
 	matchesHeadLists,
 	matchesPlainLine,
 	requireBuiltins,
+	requireDelegates,
 	resolveDisclosure,
 	collectDisclosure,
 } from '@src/core'
 import { createTokenBudget } from '@orkestrel/budget'
 import { attempt, isContractError, isRecord, parseJSONValue } from '@orkestrel/contract'
+import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import {
 	captureError,
 	collect,
@@ -2415,12 +2417,200 @@ describe('requireThink', () => {
 			[{ think: true }, 'object'],
 		] as const) {
 			const error = captureError(() => invokeUnchecked(undefined, requireThink, [value]))
-			if (!isContractError(error)) throw new Error('expected a ContractError')
-			expect([error.code, error.message, error.context]).toEqual([
+			expect(isContractError(error) ? [error.code, error.message, error.context] : error).toEqual([
 				'placement',
 				'Agent: think must be a boolean or ThinkHandler',
 				{ path: ['options', 'think'], limit: 'boolean | ThinkHandler', received },
 			])
 		}
+		const custom = captureError(() =>
+			invokeUnchecked(undefined, requireThink, ['auto', ['options', 'delegates', '0', 'think']]),
+		)
+		expect(isContractError(custom) ? custom.context?.path : custom).toEqual([
+			'options',
+			'delegates',
+			'0',
+			'think',
+		])
+	})
+})
+
+describe('collectBuiltinDefinitions — delegates', () => {
+	it('appends one untrusted definition per valid delegate after built-ins and ignores malformed entries', () => {
+		const definitions = collectBuiltinDefinitions({
+			builtins: ['load'],
+			delegates: [
+				{ name: 'researcher', description: 'Check facts.', scope: {} },
+				{ name: 'analyst', description: 'Compare figures.', scope: { tools: ['calc'] } },
+			],
+		})
+		expect(definitions.map((definition) => definition.name)).toEqual([
+			'load',
+			'researcher',
+			'analyst',
+		])
+		expect(definitions[1]).toMatchObject({
+			name: 'researcher',
+			description: 'Check facts.',
+			annotations: { untrusted: true },
+			parameters: {
+				type: 'object',
+				properties: { task: { type: 'string', minLength: 1, maxLength: BUILTIN_LIMITS.task } },
+				required: ['task'],
+				additionalProperties: false,
+			},
+		})
+		expect(definitions[1]?.annotations?.consequential).toBeUndefined()
+		expect(
+			invokeUnchecked(undefined, collectBuiltinDefinitions, [
+				{ delegates: [{ name: 'load', description: 'Bad.', scope: {} }] },
+			]),
+		).toEqual([])
+	})
+})
+
+describe('requireDelegates', () => {
+	it('returns an owned frozen copy whose scope lists resist later host mutation', () => {
+		const toolList = ['search']
+		const scope = { tools: toolList }
+		const input = [{ name: 'researcher', description: 'Check facts.', scope }]
+		const owned = requireDelegates(input, createToolManager())
+		toolList.push('delete')
+		input.push({ name: 'other', description: 'Other.', scope: { tools: [] } })
+
+		expect(owned).toHaveLength(1)
+		expect(owned[0]?.scope.tools).toEqual(['search'])
+		expect(Object.isFrozen(owned)).toBe(true)
+		expect(Object.isFrozen(owned[0])).toBe(true)
+		expect(Object.isFrozen(owned[0]?.scope)).toBe(true)
+		expect(Object.isFrozen(owned[0]?.scope.tools)).toBe(true)
+		expect(requireDelegates(undefined, createToolManager())).toEqual([])
+	})
+
+	it('refuses undeclared delegate and scope keys with structure errors and sparse holes with BUILTIN', () => {
+		const valid = { name: 'researcher', description: 'Check facts.', scope: {} }
+		const strayDelegate = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [
+				[{ ...valid, window: 500 }],
+				createToolManager(),
+			]),
+		)
+		const strayScope = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [
+				[{ ...valid, scope: { unknown: ['a'] } }],
+				createToolManager(),
+			]),
+		)
+		const sparse: unknown[] = []
+		sparse[1] = valid
+		const holeError = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [sparse, createToolManager()]),
+		)
+		expect(isContractError(strayDelegate) && strayDelegate.code === 'structure').toBe(true)
+		expect(isContractError(strayScope) && strayScope.code === 'structure').toBe(true)
+		expect(isAgentError(holeError) && holeError.code === 'BUILTIN').toBe(true)
+	})
+
+	it('refuses invalid names, bounds, duplicates, tool collisions, providers, and think options', () => {
+		const valid = { name: 'researcher', description: 'Check facts.', scope: {} }
+		const tools = createToolManager()
+		tools.add(createRecordedTool('taken', createRecorder<[Readonly<Record<string, unknown>>]>()))
+
+		const builtinCases: readonly unknown[] = [
+			'not-an-array',
+			[{ ...valid, name: '' }],
+			[{ ...valid, name: '   ' }],
+			[{ ...valid, name: ' researcher' }],
+			[{ ...valid, name: 'load' }],
+			[{ ...valid, description: '   ' }],
+			[{ ...valid, scope: 'bad' }],
+			[{ ...valid, scope: { tools: [1] } }],
+			[{ ...valid, calls: 0 }],
+			[{ ...valid, timeout: 0 }],
+			[{ ...valid, timeout: MAX_TIMEOUT_MS + 1 }],
+			[{ ...valid, budget: 0 }],
+			[{ ...valid, system: 123 }],
+			[valid, valid],
+			[{ ...valid, name: 'taken' }],
+		]
+		for (const candidate of builtinCases) {
+			const error = captureError(() =>
+				invokeUnchecked(undefined, requireDelegates, [candidate, tools]),
+			)
+			expect(isAgentError(error) && error.code === 'BUILTIN').toBe(true)
+		}
+
+		const badLimit = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [[{ ...valid, limit: 0 }], tools]),
+		)
+		const badThink = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [[{ ...valid, think: 'auto' }], tools]),
+		)
+		const badProvider = captureError(() =>
+			invokeUnchecked(undefined, requireDelegates, [
+				[{ ...valid, provider: { id: 'p', name: 'p', model: '' } }],
+				tools,
+			]),
+		)
+		expect(isAgentError(badLimit) && badLimit.code === 'LIMIT').toBe(true)
+		expect(isContractError(badThink) && badThink.code === 'placement').toBe(true)
+		expect(isContractError(badThink) ? badThink.context?.path : undefined).toEqual([
+			'options',
+			'delegates',
+			'0',
+			'think',
+		])
+		expect(isContractError(badProvider) && badProvider.code === 'placement').toBe(true)
+	})
+})
+
+describe('inferStop — post-dispatch abort on a truncated tool turn (Q7.5)', () => {
+	it('reports budget or cancel ahead of model when a truncated tool turn aborted after provider return', () => {
+		const budget = createTokenBudget({ id: 'parent', max: 10, scope: 'total' })
+		budget.start()
+		budget.consume({ prompt: 5, completion: 6, total: 11 })
+		const truncatedToolTurn = {
+			content: '',
+			thinking: undefined,
+			usage: { prompt: 5, completion: 2, total: 7 },
+			messages: [],
+			outcome: 'tools' as const,
+			partial: true,
+			estimate: 0,
+			interrupted: false,
+			truncated: true,
+		}
+		const truncatedAnswerTurn = {
+			...truncatedToolTurn,
+			outcome: 'answer' as const,
+		}
+
+		expect(inferStop(budget.signal.reason, undefined, budget, 'ollama', truncatedToolTurn)).toEqual(
+			{
+				layer: 'budget',
+				id: 'parent',
+				max: 10,
+				consumed: 11,
+				estimate: 0,
+				usage: { prompt: 5, completion: 2, total: 7 },
+			},
+		)
+		expect(
+			inferStop(new Error('cancelled'), undefined, budget, 'ollama', truncatedToolTurn),
+		).toBeUndefined()
+		expect(inferStop(undefined, undefined, budget, 'ollama', truncatedToolTurn)).toEqual({
+			layer: 'model',
+			id: 'ollama',
+			estimate: 0,
+			usage: { prompt: 5, completion: 2, total: 7 },
+		})
+		expect(
+			inferStop(budget.signal.reason, undefined, budget, 'ollama', truncatedAnswerTurn),
+		).toEqual({
+			layer: 'model',
+			id: 'ollama',
+			estimate: 0,
+			usage: { prompt: 5, completion: 2, total: 7 },
+		})
 	})
 })

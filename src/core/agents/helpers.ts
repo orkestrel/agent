@@ -11,6 +11,7 @@ import type {
 import type {
 	AgentBuiltin,
 	AgentChunk,
+	AgentDelegate,
 	AgentFrame,
 	AgentInterface,
 	AgentJobInput,
@@ -35,6 +36,7 @@ import type { QueueContext, QueueOptions } from '@orkestrel/queue'
 import type { ToolCall, ToolDefinition, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
 import { isBudget, isBudgetAmount, isBudgetError } from '@orkestrel/budget'
 import {
+	arrayOf,
 	repairValue,
 	describeFaults,
 	attempt,
@@ -45,16 +47,21 @@ import {
 	isArray,
 	isBoolean,
 	isFiniteNumber,
+	isFunction,
 	isObject,
+	isRecord,
 	isString,
 	objectOf,
 	parseJSON,
 	parseJSONValue,
 	preview,
+	refuseOptionKeys,
 	schemaToParameters,
 	schemaToShape,
 } from '@orkestrel/contract'
+import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import {
+	AGENT_DELEGATE_KEYS,
 	AUTHORITY_NOTES,
 	BUILTIN_LIMITS,
 	BUILTIN_NOTES,
@@ -66,11 +73,17 @@ import {
 	JOB_REFUSAL_PREFIX,
 	MESSAGE_TOKEN_OVERHEAD,
 } from './constants.js'
-import { agentJobContract, builtinToolContracts } from './contracts.js'
+import { agentJobContract, builtinToolContracts, delegateToolContract } from './contracts.js'
 import { AgentError, AgentJobError } from './errors.js'
 import { isConversation } from '../conversations/index.js'
-import { isScope } from '../contexts/index.js'
-import { isAgentBuiltin, isAuthorityDecision, isAuthorityVerdict } from './validators.js'
+import { isScope, SCOPE_FILTER_KEYS } from '../contexts/index.js'
+import { requireProviderModel } from '../providers/index.js'
+import {
+	isAgentBuiltin,
+	isAgentDelegate,
+	isAuthorityDecision,
+	isAuthorityVerdict,
+} from './validators.js'
 import {
 	collectToolGroups,
 	estimateTokens,
@@ -351,7 +364,9 @@ export async function* agentStreamToFrames(
  * @remarks
  * The layer that stopped the final provider call first wins. A model-truncated final answer whose
  * call returned unaborted is a `model` stop, even when that call's reconciled usage then exhausted a
- * budget or a cancel then landed before the run settled. Otherwise a `BudgetError` reason is a
+ * budget or a cancel then landed before the run settled. A truncated tool turn whose run aborted
+ * after provider return (for example during tool dispatch on the last allowed turn) yields to that
+ * abort reason instead of reporting `model`. Otherwise a `BudgetError` reason is a
  * `meter` stop when the allowance is exhausted, the reason is the allowance signal's own reason, its
  * context carries the allowance's `id` and `max`, and either the allowance is a separate instance or
  * the run had aborted when the call returned; any other `BudgetError` is a `budget` stop. The
@@ -390,7 +405,12 @@ export function inferStop(
 		...(turn?.usage === undefined ? {} : { usage: turn.usage }),
 	}
 	const interrupted = turn?.interrupted === true
-	if (!interrupted && turn?.truncated === true) return { layer: 'model', id: provider, ...measured }
+	if (
+		!interrupted &&
+		turn?.truncated === true &&
+		(turn.outcome !== 'tools' || reason === undefined)
+	)
+		return { layer: 'model', id: provider, ...measured }
 	if (!isBudgetError(reason)) return undefined
 	const metered =
 		allowance !== undefined &&
@@ -1255,14 +1275,15 @@ export function extractQueueOptions(
  * Collects the definitions of the tools an agent serves itself, as a run advertises them.
  *
  * @remarks
- * Each definition carries the name, description, and annotations `BUILTIN_TOOLS` declares and the
- * parameters of the built-in's compiled contract in `builtinToolContracts`, in the order `builtins` lists them, so
- * it equals the definition of the tool `createBuiltinTool` creates. A relay server lists these
- * among its declared definitions to forward a page's built-ins. A name that is no built-in
- * contributes nothing.
+ * Built-ins come first, in the order `builtins` lists them, each carrying the name, description,
+ * and annotations `BUILTIN_TOOLS` declares and the parameters of its compiled contract in
+ * `builtinToolContracts`. Delegates follow, in the order `delegates` lists them, each carrying its
+ * `name`, `description`, the parameters of `delegateToolContract`, and `annotations: { untrusted: true }`.
+ * A relay server lists these among its declared definitions to forward a page's built-ins and
+ * delegates. An unrecognized built-in or malformed delegate contributes nothing.
  *
- * @param options - The agent options whose `builtins` to project
- * @returns The definitions, empty when `builtins` is absent
+ * @param options - The agent options whose `builtins` and `delegates` to project
+ * @returns The definitions, empty when neither `builtins` nor `delegates` is present
  *
  * @example
  * ```ts
@@ -1270,9 +1291,9 @@ export function extractQueueOptions(
  * ```
  */
 export function collectBuiltinDefinitions(
-	options: Pick<AgentOptions, 'builtins'>,
+	options: Pick<AgentOptions, 'builtins' | 'delegates'>,
 ): readonly ToolDefinition[] {
-	return (options.builtins ?? []).filter(isAgentBuiltin).map((name) => {
+	const builtins = (options.builtins ?? []).filter(isAgentBuiltin).map((name) => {
 		const declared = BUILTIN_TOOLS[name]
 		const parameters = schemaToParameters(builtinToolContracts[name].contract.schema)
 		return {
@@ -1282,6 +1303,14 @@ export function collectBuiltinDefinitions(
 			...(declared.annotations === undefined ? {} : { annotations: declared.annotations }),
 		}
 	})
+	const delegateParameters = schemaToParameters(delegateToolContract.schema)
+	const delegates = (options.delegates ?? []).filter(isAgentDelegate).map((delegate) => ({
+		name: delegate.name,
+		description: delegate.description,
+		...(delegateParameters === undefined ? {} : { parameters: delegateParameters }),
+		annotations: Object.freeze({ untrusted: true }),
+	}))
+	return [...builtins, ...delegates]
 }
 
 /**
@@ -1342,6 +1371,186 @@ export function requireBuiltins(
 }
 
 /**
+ * Returns an agent's `delegates` option as an owned, frozen list of frozen declarations, or throws
+ * a coded error before the agent is built.
+ *
+ * @remarks
+ * `undefined` returns an empty list. Every entry and its `scope` pass `refuseOptionKeys` so an
+ * undeclared member refuses with `ContractError` coded `'structure'`. `limit` refuses through
+ * `requireLimit` (`AgentError` `'LIMIT'`), `think` refuses through `requireThink` and `provider`
+ * refuses with `ContractError` `'placement'`, and a malformed array, sparse hole, blank or
+ * untrimmed or built-in-colliding or duplicate `name`, blank `description`, malformed `scope`,
+ * non-positive-safe-integer `calls`, `timeout`, or `budget`, non-string `system`, or tool-manager
+ * name collision refuses with `AgentError` `'BUILTIN'`. Every scope list is copied and frozen so
+ * later host mutations change no child.
+ *
+ * @param value - The `delegates` option
+ * @param tools - The host's tool manager
+ * @returns The owned, frozen delegate declarations, in the order given
+ * @throws {AgentError} Thrown when a declaration fails a delegate rule (`'BUILTIN'`) or `limit` rule (`'LIMIT'`)
+ * @throws {ContractError} Thrown when a declaration or its scope carries an undeclared key (`'structure'`) or `provider` / `think` fails placement (`'placement'`)
+ *
+ * @example
+ * ```ts
+ * requireDelegates([{ name: 'researcher', description: 'Check facts.', scope: {} }], createToolManager()).length // 1
+ * ```
+ */
+export function requireDelegates(
+	value: readonly AgentDelegate[] | undefined,
+	tools: Pick<ToolManagerInterface, 'tool'>,
+): readonly AgentDelegate[] {
+	if (value === undefined) return Object.freeze([])
+	if (!isArray(value)) {
+		throw new AgentError('BUILTIN', `delegates must be an array; received ${preview(value)}`)
+	}
+	const owned = Array.from(value).map((entry, index): AgentDelegate => {
+		if (!isRecord(entry)) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegates[${index}] must be an AgentDelegate record; received ${preview(entry)}`,
+				{ context: { index } },
+			)
+		}
+		refuseOptionKeys(entry, AGENT_DELEGATE_KEYS, 'Agent', 'AgentDelegate')
+		const { name, description, scope, calls, provider, system, limit, timeout, budget, think } =
+			entry
+		if (
+			!isString(name) ||
+			ARGUMENT_BLANK_PATTERN.test(name) ||
+			name.trim() !== name ||
+			isAgentBuiltin(name)
+		) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegates[${index}].name must be a nonblank, trimmed string that is not a built-in name; received ${preview(name)}`,
+				{ context: { index, path: 'name' } },
+			)
+		}
+		if (!isString(description) || ARGUMENT_BLANK_PATTERN.test(description)) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegate ${preview(name)} description must be a nonblank string`,
+				{ context: { delegate: name, path: 'description' } },
+			)
+		}
+		if (!isRecord(scope)) {
+			throw new AgentError('BUILTIN', `delegate ${preview(name)} scope must be a plain record`, {
+				context: { delegate: name, path: 'scope' },
+			})
+		}
+		refuseOptionKeys(scope, SCOPE_FILTER_KEYS, 'Agent', 'ScopeFilter')
+		const listGuard = arrayOf(isString)
+		const instructions = scope.instructions
+		const skills = scope.skills
+		const memos = scope.memos
+		const scopeTools = scope.tools
+		const files = scope.files
+		const workspaces = scope.workspaces
+		for (const [key, list] of [
+			['instructions', instructions],
+			['skills', skills],
+			['memos', memos],
+			['tools', scopeTools],
+			['files', files],
+			['workspaces', workspaces],
+		] as const) {
+			if (list !== undefined && !listGuard(list)) {
+				throw new AgentError(
+					'BUILTIN',
+					`delegate ${preview(name)} scope.${key} must be an array of strings`,
+					{ context: { delegate: name, path: `scope.${key}` } },
+				)
+			}
+		}
+		if (calls !== undefined && !isPositiveSafeInteger(calls)) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegate ${preview(name)} calls must be a positive safe integer`,
+				{ context: { delegate: name, path: 'calls', value: calls } },
+			)
+		}
+		if (provider !== undefined) {
+			const validProvider =
+				isObject(provider) &&
+				isString(Reflect.get(provider, 'id')) &&
+				isString(Reflect.get(provider, 'name')) &&
+				isFunction(Reflect.get(provider, 'generate')) &&
+				isFunction(Reflect.get(provider, 'stream'))
+			if (!validProvider) {
+				throw new ContractError(
+					`Agent: delegate ${preview(name)} provider must implement ProviderInterface`,
+					{
+						code: 'placement',
+						context: {
+							path: ['options', 'delegates', String(index), 'provider'],
+							limit: 'ProviderInterface',
+							received: preview(provider),
+						},
+					},
+				)
+			}
+			requireProviderModel(provider, 'Agent')
+		}
+		if (system !== undefined && !isString(system)) {
+			throw new AgentError('BUILTIN', `delegate ${preview(name)} system must be a string`, {
+				context: { delegate: name, path: 'system' },
+			})
+		}
+		if (limit !== undefined) requireLimit(limit)
+		if (timeout !== undefined && (!isPositiveSafeInteger(timeout) || timeout > MAX_TIMEOUT_MS)) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegate ${preview(name)} timeout must be a positive safe integer up to ${MAX_TIMEOUT_MS}`,
+				{ context: { delegate: name, path: 'timeout', value: timeout } },
+			)
+		}
+		if (budget !== undefined && !isPositiveSafeInteger(budget)) {
+			throw new AgentError(
+				'BUILTIN',
+				`delegate ${preview(name)} budget must be a positive safe integer`,
+				{ context: { delegate: name, path: 'budget', value: budget } },
+			)
+		}
+		requireThink(think, ['options', 'delegates', String(index), 'think'])
+		const clonedScope: ScopeFilter = Object.freeze({
+			...(listGuard(instructions) ? { instructions: Object.freeze([...instructions]) } : {}),
+			...(listGuard(skills) ? { skills: Object.freeze([...skills]) } : {}),
+			...(listGuard(memos) ? { memos: Object.freeze([...memos]) } : {}),
+			...(listGuard(scopeTools) ? { tools: Object.freeze([...scopeTools]) } : {}),
+			...(listGuard(files) ? { files: Object.freeze([...files]) } : {}),
+			...(listGuard(workspaces) ? { workspaces: Object.freeze([...workspaces]) } : {}),
+		})
+		return Object.freeze({
+			name,
+			description,
+			scope: clonedScope,
+			...(calls === undefined ? {} : { calls }),
+			...(provider === undefined ? {} : { provider }),
+			...(system === undefined ? {} : { system }),
+			...(limit === undefined ? {} : { limit }),
+			...(timeout === undefined ? {} : { timeout }),
+			...(budget === undefined ? {} : { budget }),
+			...(think === undefined ? {} : { think }),
+		})
+	})
+	const names = owned.map((delegate) => delegate.name)
+	if (new Set(names).size !== names.length) {
+		throw new AgentError('BUILTIN', 'delegates lists a name more than once', {
+			context: { delegates: names },
+		})
+	}
+	const taken = names.filter((name) => tools.tool(name) !== undefined)
+	if (taken.length > 0) {
+		throw new AgentError(
+			'BUILTIN',
+			`the tool manager holds a tool under the delegate name ${taken.map((name) => `'${name}'`).join(', ')}; rename that tool or the delegate`,
+			{ context: { delegates: names, taken } },
+		)
+	}
+	return Object.freeze(owned)
+}
+
+/**
  * Returns a `workspace` option unchanged, or throws a `ContractError` coded `'placement'`;
  * `undefined` passes through.
  *
@@ -1373,12 +1582,13 @@ export function requireWorkspace(value: unknown): string | undefined {
  * {@link ThinkHandler} function, or throws a `ContractError` coded `'placement'`.
  *
  * @remarks
- * Synchronous placement check for `AgentOptions.think`, `AgentRunOptions.think`, and
- * `LedgerOptions.think`. A handler's return value is checked separately when called per turn. The
- * error's `context` carries the option path `['options', 'think']`, the limit
- * `'boolean | ThinkHandler'`, and a preview of the refused value.
+ * Synchronous placement check for `AgentOptions.think`, `AgentRunOptions.think`,
+ * `AgentDelegate.think`, and `LedgerOptions.think`. A handler's return value is checked separately
+ * when called per turn. The error's `context` carries `path` (Default: `['options', 'think']`), the
+ * limit `'boolean | ThinkHandler'`, and a preview of the refused value.
  *
- * @param value - The `think` option of an agent, a run, or a ledger, or `undefined`
+ * @param value - The `think` option of an agent, a run, a delegate, or a ledger, or `undefined`
+ * @param path - The option path named in the refusal context. Default: `['options', 'think']`
  * @returns The value unchanged
  * @throws {ContractError} Thrown when `value` is defined and neither a boolean nor a function (code `'placement'`)
  *
@@ -1390,12 +1600,13 @@ export function requireWorkspace(value: unknown): string | undefined {
  */
 export function requireThink(
 	value: boolean | ThinkHandler | undefined,
+	path: readonly string[] = ['options', 'think'],
 ): boolean | ThinkHandler | undefined {
 	if (value === undefined || isBoolean(value) || typeof value === 'function') return value
 	throw new ContractError('Agent: think must be a boolean or ThinkHandler', {
 		code: 'placement',
 		context: {
-			path: ['options', 'think'],
+			path,
 			limit: 'boolean | ThinkHandler',
 			received: preview(value),
 		},

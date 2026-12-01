@@ -1,8 +1,9 @@
+import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import { describe, expect, it } from 'vitest'
 import { createWorkspaceManager } from '@orkestrel/workspace'
-import { isAgentBuiltin, isAgentCaller, isAuthorityDecision } from '@src/core'
+import { isAgentBuiltin, isAgentCaller, isAgentDelegate, isAuthorityDecision } from '@src/core'
 import { createHostileValues } from '@orkestrel/test'
-import { BUILTIN_NAMES, buildAgentCallerCases } from '../../../setup.js'
+import { BUILTIN_NAMES, buildAgentCallerCases, createScriptedProvider } from '../../../setup.js'
 
 describe('isAuthorityDecision', () => {
 	it.each(['allow', 'ask', 'deny'] as const)(
@@ -117,6 +118,82 @@ describe('isAgentCaller (claims A.6 and F.3)', () => {
 		for (const [index, value] of createHostileValues().entries()) {
 			expect(() => isAgentCaller(value), `hostile value ${index}`).not.toThrow()
 			expect(isAgentCaller(value), `hostile value ${index}`).toBe(false)
+		}
+	})
+})
+
+describe('isAgentDelegate', () => {
+	it('accepts minimal and fully populated delegate declarations', () => {
+		const provider = createScriptedProvider([{ content: 'ok' }])
+		expect(
+			isAgentDelegate({
+				name: 'researcher',
+				description: 'Gather facts.',
+				scope: {},
+			}),
+		).toBe(true)
+		expect(
+			isAgentDelegate({
+				name: 'analyst',
+				description: 'Analyze records.',
+				scope: {
+					instructions: ['tone'],
+					skills: ['billing'],
+					memos: ['pref'],
+					tools: ['search'],
+					files: ['notes.md'],
+					workspaces: ['north'],
+				},
+				calls: 2,
+				provider,
+				system: 'Be concise.',
+				limit: 3,
+				timeout: 5_000,
+				budget: 200,
+				think: (context: { readonly index: number }) => context.index === 0,
+			}),
+		).toBe(true)
+		expect(
+			isAgentDelegate({
+				name: 'plain',
+				description: 'Plain delegate.',
+				scope: {},
+				think: false,
+			}),
+		).toBe(true)
+	})
+
+	it('refuses malformed, undeclared, and out-of-range delegate declarations', () => {
+		const valid = { name: 'researcher', description: 'Gather facts.', scope: {} }
+		const cases: readonly unknown[] = [
+			{ ...valid, name: '' },
+			{ ...valid, name: '   ' },
+			{ ...valid, name: ' researcher' },
+			{ ...valid, name: 'load' },
+			{ ...valid, description: '' },
+			{ ...valid, description: '   ' },
+			{ ...valid, scope: null },
+			{ ...valid, scope: { tools: [1] } },
+			{ ...valid, scope: { unknownList: ['a'] } },
+			{ ...valid, window: 100 },
+			{ ...valid, extra: true },
+			{ ...valid, calls: 0 },
+			{ ...valid, calls: 1.5 },
+			{ ...valid, limit: 0 },
+			{ ...valid, timeout: 0 },
+			{ ...valid, timeout: MAX_TIMEOUT_MS + 1 },
+			{ ...valid, budget: -1 },
+			{ ...valid, system: 42 },
+			{ ...valid, think: 'auto' },
+			{ ...valid, provider: { id: 'p', name: 'p', model: '' } },
+		]
+		for (const candidate of cases) expect(isAgentDelegate(candidate)).toBe(false)
+	})
+
+	it('refuses every hostile value without throwing', () => {
+		for (const [index, value] of createHostileValues().entries()) {
+			expect(() => isAgentDelegate(value), `hostile value ${index}`).not.toThrow()
+			expect(isAgentDelegate(value), `hostile value ${index}`).toBe(false)
 		}
 	})
 })
