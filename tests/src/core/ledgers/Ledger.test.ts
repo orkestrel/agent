@@ -10582,7 +10582,7 @@ describe('Ledger — the option doors refuse a member their type does not declar
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, scheduler, instructions, skills, memos, workspaces, authority, builtins, workspace',
+			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, scheduler, instructions, skills, memos, workspaces, authority, builtins, delegates, workspace',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['timout'],
@@ -14518,5 +14518,817 @@ describe('Ledger — authority context forwarding and request attribution', () =
 		expect(result.content).toBe('Answered cleanly.')
 		expect(result.partial).toBe(false)
 		expect(result.passes).toHaveLength(1)
+	})
+})
+
+describe('Ledger — built-in delegates (phase 5, ROADMAP 9)', () => {
+	it('requires agent.authority when agent.delegates is non-empty and refuses invalid or colliding declarations', () => {
+		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
+		const missingAuthority = captureError(() =>
+			createLedger(
+				provider,
+				buildLedgerOptions({
+					agent: {
+						delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
+					},
+				}),
+			),
+		)
+		const emptyDelegates = createLedger(provider, buildLedgerOptions({ agent: { delegates: [] } }))
+		const recallCollision = captureError(() =>
+			createLedger(
+				provider,
+				buildLedgerOptions({
+					agent: {
+						authority: AGENT_AUTHORITY,
+						delegates: [{ name: 'recall', description: 'Shadow recall.', scope: {} }],
+					},
+				}),
+			),
+		)
+		const lookupCollision = captureError(() =>
+			createLedger(
+				provider,
+				buildLedgerOptions({
+					agent: {
+						authority: AGENT_AUTHORITY,
+						delegates: [{ name: 'lookup', description: 'Shadow lookup.', scope: {} }],
+					},
+				}),
+			),
+		)
+		const builtinCollision = captureError(() =>
+			createLedger(
+				provider,
+				buildLedgerOptions({
+					agent: {
+						authority: AGENT_AUTHORITY,
+						delegates: [{ name: 'load', description: 'Shadow load.', scope: {} }],
+					},
+				}),
+			),
+		)
+		const undeclaredKey = captureError(() =>
+			invokeUnchecked(undefined, createLedger, [
+				provider,
+				buildLedgerOptions({
+					agent: {
+						authority: AGENT_AUTHORITY,
+						delegates: [
+							invokeUnchecked(undefined, Object.assign, [
+								{ name: 'researcher', description: 'Check facts.', scope: {} },
+								{ window: 100 },
+							]),
+						],
+					},
+				}),
+			]),
+		)
+
+		expect(isAgentError(missingAuthority) ? missingAuthority.code : undefined).toBe('AUTHORITY')
+		expect(emptyDelegates.conversation.messages()).toEqual([])
+		expect(isAgentError(recallCollision) ? recallCollision.code : undefined).toBe('BUILTIN')
+		expect(isAgentError(lookupCollision) ? lookupCollision.code : undefined).toBe('BUILTIN')
+		expect(isAgentError(builtinCollision) ? builtinCollision.code : undefined).toBe('BUILTIN')
+		expect(isContractError(undeclaredKey) ? undeclaredKey.code : undefined).toBe('structure')
+	})
+
+	it('isolates child lookups from the parent repeat stop across concurrent batches and replaced selectors while keeping parent and direct host calls bound', async () => {
+		const lookupCalls = createRecorder<[string]>()
+		const childProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'c1', name: 'lookup', arguments: { id: 'OR-2' } }],
+				},
+				{ content: 'Child checked OR-2.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						{ id: 'p1', name: 'lookup', arguments: { id: 'OR-1' } },
+						{ id: 'd1', name: 'researcher', arguments: { task: 'Check OR-2.' } },
+					],
+				},
+				{
+					content: '',
+					tools: [
+						// Child ran OR-2, so parent calling OR-2 must succeed without repeat stop.
+						{ id: 'p2', name: 'lookup', arguments: { id: 'OR-2' } },
+						// Parent already ran OR-1 in turn 0, so retrying OR-1 hits repeat stop.
+						{ id: 'p3', name: 'lookup', arguments: { id: 'OR-1' } },
+					],
+				},
+				{ content: 'Recovered final answer.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			parentProvider,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: (args) => {
+								const id = String(args.id)
+								lookupCalls.handler(id)
+								return `Order ${id}: shipped.`
+							},
+						}),
+						read: (args: Readonly<Record<string, unknown>>) => {
+							const id = String(args.id)
+							return { ids: [id], owners: [{ id, names: [] }] }
+						},
+					},
+				],
+				agent: {
+					authority: AGENT_AUTHORITY,
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check order facts.',
+							provider: childProvider,
+							scope: {},
+							think: false,
+						},
+					],
+				},
+			}),
+		)
+		const result = await ledger.respond('Check OR-1 and OR-2.')
+
+		expect(result.content).toBe('Recovered final answer.')
+		expect(lookupCalls.calls).toEqual([['OR-1'], ['OR-2'], ['OR-2']])
+		const turnTwoMessages = parentProvider.calls[1]?.messages ?? []
+		expect(turnTwoMessages.slice(-2).map(({ content }) => content)).toEqual([
+			'Order OR-1: shipped.',
+			'Child checked OR-2.',
+		])
+		const stored = ledger.conversation.messages().filter((m) => m.role === 'tool')
+		expect(stored.map((m) => m.content)).toEqual([
+			'Order OR-1: shipped.',
+			'Child checked OR-2.',
+			'Order OR-2: shipped.',
+			LEDGER_NOTES.repeat,
+		])
+
+		// Replaced scope.select still binds parent lookups and isolates child lookups, and direct host calls still bind.
+		const replacedChild = createScriptedProvider(
+			[
+				{ content: '', tools: [{ id: 'rc1', name: 'lookup', arguments: { id: 'OR-9' } }] },
+				{ content: 'Child checked OR-9.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const replacedParent = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'rd1', name: 'researcher', arguments: { task: 'Check OR-9.' } }],
+				},
+				{
+					content: '',
+					tools: [{ id: 'rp1', name: 'lookup', arguments: { id: 'OR-9' } }],
+				},
+				{
+					content: '',
+					tools: [{ id: 'rp2', name: 'lookup', arguments: { id: 'OR-9' } }],
+				},
+				{ content: 'Replaced selector finished.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const replacedCalls = createRecorder<[string]>()
+		const replacedLedger = createLedger(
+			replacedParent,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: (args) => {
+								const id = String(args.id)
+								replacedCalls.handler(id)
+								return `Order ${id}: open.`
+							},
+						}),
+						read: (args: Readonly<Record<string, unknown>>) => {
+							const id = String(args.id)
+							return { ids: [id], owners: [{ id, names: [] }] }
+						},
+					},
+				],
+				agent: {
+					authority: AGENT_AUTHORITY,
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check facts.',
+							provider: replacedChild,
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		const directResults = createRecorder<[boolean, string | undefined]>()
+		replacedLedger.agent.context.apply(
+			createScope({
+				name: 'custom-select',
+				select: async (conversation) => ({
+					messages: conversation.messages(),
+					judgments: [],
+				}),
+			}),
+		)
+		replacedLedger.agent.emitter.once('turn', () => {
+			void replacedLedger.agent.context.tools
+				.execute(
+					{ id: 'host-1', name: 'lookup', arguments: { id: 'HOST-1' } },
+					{ signal: new AbortController().signal },
+				)
+				.then((first) => {
+					directResults.handler(first.success, first.success ? undefined : first.error)
+					return replacedLedger.agent.context.tools.execute(
+						{ id: 'host-2', name: 'lookup', arguments: { id: 'HOST-1' } },
+						{ signal: new AbortController().signal },
+					)
+				})
+				.then((second) => {
+					directResults.handler(second.success, second.success ? undefined : second.error)
+				})
+		})
+		const replacedResult = await replacedLedger.respond('Check OR-9.')
+
+		expect(replacedResult.content).toBe('Replaced selector finished.')
+		expect(replacedCalls.calls).toEqual([['HOST-1'], ['OR-9'], ['OR-9']])
+		expect(directResults.calls).toEqual([
+			[true, undefined],
+			[false, LEDGER_NOTES.repeat],
+		])
+	})
+
+	it('isolates an inherited-provider delegate signal from parent signal tracking so child lookups bypass the parent repeat stop', async () => {
+		const lookupCalls = createRecorder<[string]>()
+		const sharedProvider = createScriptedProvider(
+			[
+				// Parent turn 0: invoke delegate inheriting the ledger's wrapped provider.
+				{
+					content: '',
+					tools: [{ id: 'd1', name: 'researcher', arguments: { task: 'Check OR-7.' } }],
+				},
+				// Child turn 0 (through wrapped provider): run lookup OR-7.
+				{
+					content: '',
+					tools: [{ id: 'c1', name: 'lookup', arguments: { id: 'OR-7' } }],
+				},
+				// Child turn 1 (through wrapped provider): answer parent.
+				{ content: 'Child checked OR-7.' },
+				// Parent turn 1: parent runs OR-7 — must NOT hit repeat stop.
+				{
+					content: '',
+					tools: [{ id: 'p1', name: 'lookup', arguments: { id: 'OR-7' } }],
+				},
+				// Parent turn 2: parent retries OR-7 — must hit repeat stop.
+				{
+					content: '',
+					tools: [{ id: 'p2', name: 'lookup', arguments: { id: 'OR-7' } }],
+				},
+				// Parent Pass 2 recovery answer.
+				{ content: 'Finished OR-7.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			sharedProvider,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: (args) => {
+								const id = String(args.id)
+								lookupCalls.handler(id)
+								return `Order ${id}: shipped.`
+							},
+						}),
+						read: (args: Readonly<Record<string, unknown>>) => {
+							const id = String(args.id)
+							return { ids: [id], owners: [{ id, names: [] }] }
+						},
+					},
+				],
+				agent: {
+					authority: AGENT_AUTHORITY,
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check facts using the inherited provider.',
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		const result = await ledger.respond('Check OR-7.')
+
+		expect(result.content).toBe('Finished OR-7.')
+		expect(lookupCalls.calls).toEqual([['OR-7'], ['OR-7']])
+		expect(
+			ledger.conversation
+				.messages()
+				.filter((message) => message.role === 'tool')
+				.map((message) => message.content),
+		).toEqual(['Child checked OR-7.', 'Order OR-7: shipped.', LEDGER_NOTES.repeat])
+	})
+
+	it('excludes recall from every child scope while the parent advertises recall and fails closed if recall is reached by a delegated caller', async () => {
+		const childWithEmptyScope = createScriptedProvider(
+			[
+				{ content: '', tools: [{ id: 'cr1', name: 'recall', arguments: { key: 'rules' } }] },
+				{ content: 'Answered without recall.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const childWithExplicitRecall = createScriptedProvider(
+			[{ content: 'Explicit scope checked.' }],
+			{ recorded: true, repeat: false },
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						{ id: 'd1', name: 'empty_scope', arguments: { task: 'Try recall.' } },
+						{ id: 'd2', name: 'explicit_scope', arguments: { task: 'Inspect tools.' } },
+					],
+				},
+				{ content: 'Done.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			parentProvider,
+			buildLedgerOptions({
+				agent: {
+					authority: AGENT_AUTHORITY,
+					delegates: [
+						{
+							name: 'empty_scope',
+							description: 'Empty scope.',
+							provider: childWithEmptyScope,
+							scope: {},
+						},
+						{
+							name: 'explicit_scope',
+							description: 'Explicit scope naming recall.',
+							provider: childWithExplicitRecall,
+							scope: { tools: ['lookup', 'recall'] },
+						},
+					],
+				},
+			}),
+		)
+		// Seed archived history so the parent turn actively advertises `recall` instead of narrowing it out.
+		seedLedgerRecall(ledger)
+		await ledger.respond('Check recall isolation.')
+
+		expect(parentProvider.calls[0]?.tools?.map(({ name }) => name)).toContain('recall')
+		expect(childWithEmptyScope.calls[0]?.tools?.map(({ name }) => name)).toEqual(['lookup'])
+		expect(childWithExplicitRecall.calls[0]?.tools?.map(({ name }) => name)).toEqual(['lookup'])
+		expect(childWithEmptyScope.calls[1]?.messages.at(-1)?.content).toBe(
+			`"recall" did not run: ${SCOPE_NOTE}`,
+		)
+
+		// Direct fail-closed proof at the tool door when a foreign signal + AgentCaller calls recall.
+		const foreignRecall = await ledger.agent.context.tools.execute(
+			{ id: 'fr1', name: 'recall', arguments: { key: 'rules' } },
+			{
+				signal: new AbortController().signal,
+				caller: { workspace: undefined, files: undefined },
+			},
+		)
+		expect(foreignRecall.success).toBe(false)
+		expect(foreignRecall.success ? undefined : foreignRecall.error).toBe(
+			'recall is unavailable in a delegated run',
+		)
+	})
+
+	it('denies consequential ledger writes inside a child without asking or polluting parent denials so the parent can still execute the write', async () => {
+		const askCalls = createRecorder<[string]>()
+		const writeCalls = createRecorder<[string]>()
+		const childProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						{
+							id: 'cw1',
+							name: 'update_contact',
+							arguments: { id: 'C-1', email: 'new@example.test' },
+						},
+					],
+				},
+				{ content: 'Approval needed for update_contact.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'd1', name: 'researcher', arguments: { task: 'Update C-1.' } }],
+				},
+				{
+					content: '',
+					tools: [
+						{
+							id: 'pw1',
+							name: 'update_contact',
+							arguments: { id: 'C-1', email: 'new@example.test' },
+						},
+					],
+				},
+				{ content: 'Updated C-1.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const hostAuthority = createAuthority({
+			fallback: { zone: 'default', verdict: 'allow' },
+			ask: async (context) => {
+				askCalls.handler(context.call.name)
+				return true
+			},
+		})
+		const ledger = createLedger(
+			parentProvider,
+			buildLedgerOptions({
+				writes: [
+					{
+						tool: createTool({
+							name: 'update_contact',
+							description: 'Update a contact email.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' }, email: { type: 'string' } },
+								required: ['id', 'email'],
+							},
+							annotations: { consequential: true },
+							execute: (args) => {
+								writeCalls.handler(String(args.id))
+								return `Updated ${String(args.id)}.`
+							},
+						}),
+						read: (args) => ({
+							ids: [String(args.id)],
+							owners: [],
+							targets: [String(args.id)],
+						}),
+					},
+				],
+				agent: {
+					authority: hostAuthority,
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check and propose updates.',
+							provider: childProvider,
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		const result = await ledger.respond('Update contact C-1.')
+
+		expect(result.content).toBe('Updated C-1.')
+		expect(childProvider.calls[1]?.messages.at(-1)?.content).toBe(
+			`"update_contact" did not run: ${AUTHORITY_NOTES.unanswered}`,
+		)
+		expect(askCalls.calls).toEqual([['update_contact']])
+		expect(writeCalls.calls).toEqual([['C-1']])
+	})
+
+	it('isolates child skill loads, child usage, and child stream chunks from the parent request and gauge', async () => {
+		const skills = createSkillManager()
+		skills.add({
+			name: 'billing',
+			description: 'Billing rules.',
+			content: 'Always verify invoice numbers before issuing refunds.',
+		})
+		const childProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'cl1', name: 'load', arguments: { skill: 'billing' } }],
+					usage: { prompt: 50_000, completion: 100, total: 50_100 },
+				},
+				{
+					content: 'Child loaded billing and checked.',
+					usage: { prompt: 60_000, completion: 200, total: 60_200 },
+				},
+			],
+			{ recorded: true, repeat: false },
+		)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'd1', name: 'researcher', arguments: { task: 'Load billing.' } }],
+					usage: { prompt: 200, completion: 20, total: 220 },
+				},
+				{
+					content: '',
+					// Parent loading the same skill must succeed (child load did not admit or commit on parent).
+					tools: [{ id: 'pl1', name: 'load', arguments: { skill: 'billing' } }],
+					usage: { prompt: 230, completion: 15, total: 245 },
+				},
+				{
+					content: 'Billing verified.',
+					usage: { prompt: 260, completion: 10, total: 270 },
+				},
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			parentProvider,
+			buildLedgerOptions({
+				capacity: 4000,
+				predict: 200,
+				gauge: { scale: 1, overhead: 100 },
+				agent: {
+					authority: AGENT_AUTHORITY,
+					skills,
+					builtins: ['load'],
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check billing rules.',
+							provider: childProvider,
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		const handle = ledger.stream('Verify billing.')
+		const chunks = await collect(handle.events)
+		const result = await handle.result
+
+		expect(result.content).toBe('Billing verified.')
+		expect(result.usage).toEqual({ prompt: 690, completion: 45, total: 735 })
+		expect(parentProvider.calls[2]?.messages.at(-1)?.content).toBe(BUILTIN_NOTES.loaded)
+		expect(chunks.filter((c) => c.category === 'call').map((c) => c.call.name)).toEqual([
+			'researcher',
+			'load',
+		])
+		expect(chunks.filter((c) => c.category === 'token').map((c) => c.content)).not.toContain(
+			'Child loaded billing and checked.',
+		)
+		// Gauge scale must remain uncorrupted by child's 50k/60k prompt usage.
+		expect(ledger.gauge?.scale).toBeLessThan(10)
+	})
+
+	it('prices delegates in calibration, digest, and budget, keeps them across recall narrowing, stops denied retries, and preserves answers in the Pass-2 recovery digest (Q4e, Q7 #3/#7)', async () => {
+		const plainProvider = createScriptedProvider([{ content: 'Plain.' }], { recorded: true })
+		const plainLedger = createLedger(
+			plainProvider,
+			buildLedgerOptions({
+				gauge: { scale: 1, overhead: 100 },
+				agent: { authority: AGENT_AUTHORITY },
+			}),
+		)
+		const childProvider = createScriptedProvider(
+			[{ content: 'Delegate finding: order 42 shipped.' }],
+			{ recorded: true, repeat: true },
+		)
+		const hostEvaluates = createRecorder<[string]>()
+		const hostAuthority = createAuthority({
+			rules: [
+				{ match: (c) => c.call.name === 'blocked', zone: 'deny', verdict: 'deny', reason: 'no' },
+			],
+			fallback: { zone: 'default', verdict: 'allow' },
+		})
+		const delegateProvider = createScriptedProvider(
+			[
+				// Calibration calls: with definitions, without definitions
+				{ content: 'ok', usage: { prompt: 180, completion: 1, total: 181 } },
+				{ content: 'ok', usage: { prompt: 100, completion: 1, total: 101 } },
+				// Pass 1 turn 0: call researcher (succeeds) and blocked (denied by host)
+				{
+					content: '',
+					tools: [
+						{ id: 'd1', name: 'researcher', arguments: { task: 'Check 42.' } },
+						{ id: 'b1', name: 'blocked', arguments: { task: 'Try blocked.' } },
+					],
+					usage: { prompt: 200, completion: 20, total: 220 },
+				},
+				// Pass 1 turn 1: retry blocked identically -> hits repeat stop, closing Pass 1 -> triggers Pass 2 digest
+				{
+					content: '',
+					tools: [{ id: 'b2', name: 'blocked', arguments: { task: 'Try blocked.' } }],
+					usage: { prompt: 230, completion: 15, total: 245 },
+				},
+				// Pass 2 answer pass: reads LEDGER_NOTES.results preserving the delegate finding
+				{
+					content: 'Order 42 shipped.',
+					usage: { prompt: 210, completion: 12, total: 222 },
+				},
+			],
+			{ recorded: true, repeat: false },
+		)
+		const { gauge: _dropped, ...uncalibratedOptions } = buildLedgerOptions({
+			agent: {
+				authority: {
+					evaluate: (context) => {
+						hostEvaluates.handler(context.call.name)
+						return hostAuthority.evaluate(context)
+					},
+				},
+				delegates: [
+					{
+						name: 'researcher',
+						description: 'Check order status.',
+						provider: childProvider,
+						scope: {},
+					},
+					{
+						name: 'blocked',
+						description: 'Blocked delegate.',
+						provider: childProvider,
+						scope: {},
+					},
+				],
+			},
+		})
+		const ledger = createLedger(delegateProvider, uncalibratedOptions)
+		const result = await ledger.respond('Check order 42.')
+
+		// Calibration call 0 included both delegates; snapshot digest differs from a delegate-free ledger.
+		expect(delegateProvider.calls[0]?.tools?.map(({ name }) => name)).toEqual([
+			'lookup',
+			'recall',
+			'researcher',
+			'blocked',
+		])
+		expect(ledger.snapshot().gauge?.digest).not.toBe(plainLedger.snapshot().gauge?.digest)
+		expect(ledger.budget()?.overhead).toBe(80)
+		// Request 1 narrowed `recall` out while keeping both delegates advertised.
+		expect(delegateProvider.calls[2]?.tools?.map(({ name }) => name)).toEqual([
+			'lookup',
+			'researcher',
+			'blocked',
+		])
+		// Retry of denied `blocked` delegate stopped as a repeat without calling host.evaluate a second time.
+		expect(hostEvaluates.calls).toEqual([['researcher'], ['blocked']])
+		// Pass-2 recovery digest preserved the succeeded delegate answer verbatim.
+		expect(result.passes).toHaveLength(2)
+		expect(result.content).toBe('Order 42 shipped.')
+		const passTwoUserMessages =
+			delegateProvider.calls[4]?.messages.filter((m) => m.role === 'user').map((m) => m.content) ??
+			[]
+		expect(
+			passTwoUserMessages.some(
+				(text) =>
+					text.includes(LEDGER_NOTES.results) &&
+					text.includes('Delegate finding: order 42 shipped.'),
+			),
+		).toBe(true)
+	})
+
+	it('commits a cleared parent delegate result price against same-batch built-in room checks', async () => {
+		const skills = createSkillManager()
+		skills.add({
+			name: 'heavy',
+			description: 'Heavy skill.',
+			content: 'Rule details. '.repeat(35),
+		})
+		const childProvider = createScriptedProvider([{ content: 'Short.' }], {
+			recorded: true,
+			repeat: true,
+		})
+		// Omit turn-0 usage so gauge scale stays 1; room (~310) fits `heavy` (~130) + one result (~94)
+		// alone (~237), but overflows (~337) once a cleared same-batch delegate commits its result price.
+		const baseline = createLedger(
+			createScriptedProvider(
+				[
+					{
+						content: '',
+						tools: [{ id: 'l1', name: 'load', arguments: { skill: 'heavy' } }],
+					},
+					{ content: 'Loaded alone.' },
+				],
+				{ recorded: true, repeat: false },
+			),
+			buildLedgerOptions({
+				capacity: 550,
+				predict: 100,
+				gauge: { scale: 1, overhead: 100 },
+				agent: {
+					authority: AGENT_AUTHORITY,
+					skills,
+					builtins: ['load'],
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check.',
+							provider: childProvider,
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		// Seed a prior tool message of 360 chars (~94 estimate units) so `#priceResult` is ~94 tokens.
+		baseline.conversation.add({ role: 'user', content: 'Seed.' })
+		baseline.conversation.add({
+			role: 'assistant',
+			content: '',
+			calls: [{ id: 'seed-1', name: 'lookup', arguments: { id: 'S-1' } }],
+		})
+		baseline.conversation.add({ role: 'tool', content: 'x'.repeat(360), call: 'seed-1' })
+		baseline.conversation.add({ role: 'assistant', content: 'Seeded.' })
+
+		const pairedProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						{ id: 'd1', name: 'researcher', arguments: { task: 'Check.' } },
+						{ id: 'l1', name: 'load', arguments: { skill: 'heavy' } },
+					],
+				},
+				{ content: 'Answered without load.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const paired = createLedger(
+			pairedProvider,
+			buildLedgerOptions({
+				capacity: 550,
+				predict: 100,
+				gauge: { scale: 1, overhead: 100 },
+				agent: {
+					authority: AGENT_AUTHORITY,
+					skills,
+					builtins: ['load'],
+					delegates: [
+						{
+							name: 'researcher',
+							description: 'Check.',
+							provider: childProvider,
+							scope: {},
+						},
+					],
+				},
+			}),
+		)
+		paired.conversation.add({ role: 'user', content: 'Seed.' })
+		paired.conversation.add({
+			role: 'assistant',
+			content: '',
+			calls: [{ id: 'seed-1', name: 'lookup', arguments: { id: 'S-1' } }],
+		})
+		paired.conversation.add({ role: 'tool', content: 'x'.repeat(360), call: 'seed-1' })
+		paired.conversation.add({ role: 'assistant', content: 'Seeded.' })
+
+		const baseRes = await baseline.respond('Load heavy alone.')
+		const pairRes = await paired.respond('Delegate and load heavy.')
+
+		expect(baseRes.content).toBe('Loaded alone.')
+		expect(
+			baseline.conversation
+				.messages()
+				.some((m) => m.role === 'tool' && m.content === BUILTIN_NOTES.loaded),
+		).toBe(true)
+		expect(pairRes.content).toBe('Answered without load.')
+		expect(
+			paired.conversation
+				.messages()
+				.some((m) => m.role === 'tool' && m.content.includes(LEDGER_NOTES.overflow)),
+		).toBe(true)
 	})
 })

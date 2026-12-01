@@ -1,6 +1,7 @@
 import type {
 	AgentBuiltin,
 	AgentChunk,
+	AgentDelegate,
 	AgentInterface,
 	AgentResult,
 	AgentRunOptions,
@@ -43,6 +44,7 @@ import type {
 	LedgerShare,
 	LedgerSnapshot,
 	LedgerSurvey,
+	LedgerWrite,
 } from './types.js'
 import type { AbortInterface } from '@orkestrel/abort'
 import type { TokenUsage } from '@orkestrel/budget'
@@ -73,13 +75,16 @@ import {
 	estimateMessages,
 	filterAdvertisedTools,
 	filterBuiltinCandidates,
+	renderToolValue,
 	requireBuiltins,
+	requireDelegates,
 	requireScope,
 	requireThink,
 	requireWorkspace,
 	resolveDisclosure,
 	settleToolResult,
 } from '../agents/helpers.js'
+import { isAgentCaller } from '../agents/validators.js'
 import { createScope } from '../contexts/factories.js'
 import {
 	intersectFilters,
@@ -188,10 +193,14 @@ export class Ledger implements LedgerInterface {
 	readonly #conversation: ConversationInterface
 	readonly #agent: AgentInterface
 	readonly #record: LedgerAgentInterface
-	// The built-ins the agent enables, and the workspace every run renders, checked at construction.
+	// The built-ins and delegates the agent enables, and the workspace every run renders, checked at construction.
 	readonly #builtins: readonly AgentBuiltin[]
+	readonly #delegates: readonly AgentDelegate[]
 	readonly #given: string | undefined
 	readonly #classifier: Classifier
+	// Run signals captured from gated parent dispatches on `#conversation`, used to bind parent tool calls.
+	readonly #signals = new WeakSet<AbortSignal>()
+	#dispatched: readonly Message[] | undefined
 	readonly #requests = new Set<string>()
 	readonly #annotations = new Set<string>()
 	readonly #results = new Map<string, ToolResult>()
@@ -343,7 +352,7 @@ export class Ledger implements LedgerInterface {
 							'One key from the Earlier list, keys joined with commas, or words to match',
 					}),
 				}),
-				execute: (args) => this.#recall(args),
+				execute: (args, context) => this.#recall(args, context),
 			}),
 		)
 		this.#builtins = requireBuiltins(options.agent?.builtins, tools)
@@ -352,10 +361,22 @@ export class Ledger implements LedgerInterface {
 				'AUTHORITY',
 				"agent.builtins are set and no agent.authority is; pass authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }) to allow every call, or rules with a deny fallback",
 			)
+		this.#delegates = requireDelegates(options.agent?.delegates, tools)
+		if (this.#delegates.length > 0 && host === undefined)
+			throw new AgentError(
+				'AUTHORITY',
+				"agent.delegates are set and no agent.authority is; pass authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }) to allow every call, or rules with a deny fallback",
+			)
 		this.#given = requireWorkspace(options.agent?.workspace)
+		// Children never receive `recall` under any delegate scope, including an empty `{}` filter.
+		const childTools = [...names.filter((name) => name !== 'recall'), ...this.#builtins]
+		const delegates = this.#delegates.map((delegate) => ({
+			...delegate,
+			scope: intersectFilters(delegate.scope, { tools: childTools }),
+		}))
 		// The ledger allows exactly the names it advertises, so a tool a host adds to the agent's manager
 		// later is denied instead of inheriting those names' trust. With a host authority, the ledger keeps
-		// that deny and its own allow for recall, and every lookup, write, and built-in answers to the host.
+		// that deny and its own allow for recall, and every lookup, write, built-in, and delegate answers to the host.
 		const advertised = new Authority({
 			rules: [
 				{
@@ -366,27 +387,50 @@ export class Ledger implements LedgerInterface {
 			],
 			fallback: { zone: 'ledger', verdict: 'deny', reason: 'the ledger advertises no such tool' },
 		})
-		this.#agent = createAgent(provider, {
-			...options.agent,
-			// A selection fault rejects the request it belongs to; a held question is a recovery, never a fault.
-			strict: true,
-			conversations,
-			system: options.system,
-			tools,
-			authority: {
-				evaluate: (context) => this.#evaluate(context, host, advertised, names),
-				// A host without an approver leaves each asked call unanswered, as the ledger's own does. A
-				// batch twin of a call whose ask was declined or left unanswered is refused unasked.
-				ask: (context, decision, signal) =>
-					this.#current()?.denied(context.call.name, context.call.arguments) === true
-						? Promise.resolve(false)
-						: host?.ask === undefined
-							? advertised.ask(context, decision, signal)
-							: host.ask(context, decision, signal),
+		const replay = provider.replay
+		this.#agent = createAgent(
+			{
+				id: provider.id,
+				name: provider.name,
+				model: this.#model,
+				...(replay === undefined ? {} : { replay }),
+				generate: (messages, signal, toolDefinitions, streamOptions) =>
+					provider.generate(messages, signal, toolDefinitions, streamOptions),
+				stream: (messages, signal, toolDefinitions, streamOptions) => {
+					if (messages === this.#dispatched) {
+						this.#signals.add(signal)
+						this.#dispatched = undefined
+					}
+					return provider.stream(messages, signal, toolDefinitions, streamOptions)
+				},
 			},
-			limit: options.agent?.limit ?? DEFAULT_LEDGER_LIMIT,
-			select: (conversation, request, signal) => this.#select(conversation, request, signal),
-		})
+			{
+				...options.agent,
+				...(delegates.length === 0 ? {} : { delegates }),
+				// A selection fault rejects the request it belongs to; a held question is a recovery, never a fault.
+				strict: true,
+				conversations,
+				system: options.system,
+				tools,
+				authority: {
+					evaluate: (context) => this.#evaluate(context, host, advertised, names),
+					// A host without an approver leaves each asked call unanswered, as the ledger's own does. A
+					// batch twin of a call whose ask was declined or left unanswered is refused unasked.
+					ask: (context, decision, signal) => {
+						const owned =
+							context.conversation === undefined || context.conversation === this.#conversation.id
+						return owned &&
+							this.#current()?.denied(context.call.name, context.call.arguments) === true
+							? Promise.resolve(false)
+							: host?.ask === undefined
+								? advertised.ask(context, decision, signal)
+								: host.ask(context, decision, signal)
+					},
+				},
+				limit: options.agent?.limit ?? DEFAULT_LEDGER_LIMIT,
+				select: (conversation, request, signal) => this.#select(conversation, request, signal),
+			},
+		)
 		// A stored gauge holds only for the calibrated definitions its digest names and the model it was
 		// measured on, so a hydrate with other definitions or under another provider model calibrates
 		// before its first pass. A supplied gauge prices the definitions it holds.
@@ -406,14 +450,14 @@ export class Ledger implements LedgerInterface {
 			})
 			this.#measured = calibrated
 		}
-		// A lookup, write, or built-in call the authority denies, or whose ask is declined or left
-		// unanswered, stays denied for the rest of the request; a call denied for room does not.
+		// A lookup, write, built-in, or delegate call the authority denies, or whose ask is declined or
+		// left unanswered, stays denied for the rest of the request; a call denied for room does not.
 		this.#agent.emitter.on('deny', (call, _reason, decision) => {
 			if (
 				decision !== undefined &&
 				decision.reason !== LEDGER_NOTES.overflow &&
 				call.name !== 'recall' &&
-				(names.includes(call.name) || this.#enables(call.name))
+				(names.includes(call.name) || this.#enables(call.name) || this.#delegatesTo(call.name))
 			)
 				this.#current()?.deny(call.name, call.arguments)
 		})
@@ -446,7 +490,10 @@ export class Ledger implements LedgerInterface {
 		// recorded as dispatched, so a scope a later listener changed counts as the provider receives
 		// it. Events emitted for another conversation are ignored.
 		this.#agent.emitter.on('request', (index, sent, conversation) => {
-			if (conversation === this.#conversation && this.#gate(index, sent)) this.#observeRequest(sent)
+			if (conversation === this.#conversation && this.#gate(index, sent)) {
+				this.#dispatched = sent.messages
+				this.#observeRequest(sent)
+			}
 		})
 		this.#agent.emitter.on('usage', (usage) => this.#current()?.spend(usage))
 		// A removed message takes its marks at the removal.
@@ -850,11 +897,15 @@ export class Ledger implements LedgerInterface {
 			...(think === undefined ? {} : { think }),
 			...(scope === undefined ? {} : { scope }),
 		}
-		if (sink === undefined) return await this.#agent.generate(options)
-		// A pass with a sink reads the run's chunks as they arrive; the run settles the same result.
-		const run = this.#agent.stream(options)
-		for await (const chunk of run.events) sink.push(chunk)
-		return await run.result
+		try {
+			if (sink === undefined) return await this.#agent.generate(options)
+			// A pass with a sink reads the run's chunks as they arrive; the run settles the same result.
+			const run = this.#agent.stream(options)
+			for await (const chunk of run.events) sink.push(chunk)
+			return await run.result
+		} finally {
+			this.#dispatched = undefined
+		}
 	}
 
 	// An aborted pass's last turn advertised no tools and still made a call, which the agent stored with
@@ -927,25 +978,30 @@ export class Ledger implements LedgerInterface {
 	// Decides one call before the host's authority reads it. In one request, the identical retry of a
 	// denied call and the identical second call of a built-in stop as repeats, and a load, a remember,
 	// or a switch the room cannot hold is denied for room. An admitted built-in commits what its room
-	// test priced, and a lookup or a write cleared here commits one result.
+	// test priced, and a lookup, write, or delegate cleared here commits one result. A call from a
+	// child delegate's conversation bypasses parent request state and is refused for `recall`.
 	#evaluate(
 		context: AuthorityContext,
 		host: AuthorityInterface | undefined,
 		advertised: Authority,
 		names: readonly string[],
 	): AuthorityDecision {
-		const request = this.#current()
+		const owned =
+			context.conversation === undefined || context.conversation === this.#conversation.id
+		const request = owned ? this.#current() : undefined
 		const { name, arguments: args } = context.call
+		if (!owned && name === 'recall')
+			return { zone: 'ledger', verdict: 'deny', reason: 'the ledger advertises no such tool' }
 		if (request?.denied(name, args) === true)
 			return { zone: 'ledger', verdict: 'deny', reason: LEDGER_NOTES.repeat }
 		if (this.#enables(name)) {
-			const admitted = attempt(() => request?.admit(name, args))
-			if (!admitted.success) {
-				if (isError(admitted.error) && admitted.error.message === LEDGER_NOTES.repeat)
-					return { zone: 'ledger', verdict: 'deny', reason: LEDGER_NOTES.repeat }
-				throw admitted.error
-			}
 			if (request !== undefined) {
+				const admitted = attempt(() => request.admit(name, args))
+				if (!admitted.success) {
+					if (isError(admitted.error) && admitted.error.message === LEDGER_NOTES.repeat)
+						return { zone: 'ledger', verdict: 'deny', reason: LEDGER_NOTES.repeat }
+					throw admitted.error
+				}
 				const commitment = this.#room(request, name, args)
 				if (commitment === undefined)
 					return { zone: 'ledger', verdict: 'deny', reason: LEDGER_NOTES.overflow }
@@ -954,16 +1010,12 @@ export class Ledger implements LedgerInterface {
 			// Construction refuses built-ins without a host authority.
 			return host === undefined ? advertised.evaluate(context) : host.evaluate(context)
 		}
+		const known = names.includes(name) || this.#delegatesTo(name)
 		const decision =
-			host === undefined || name === 'recall' || !names.includes(name)
+			host === undefined || name === 'recall' || !known
 				? advertised.evaluate(context)
 				: host.evaluate(context)
-		if (
-			request !== undefined &&
-			decision.verdict !== 'deny' &&
-			name !== 'recall' &&
-			names.includes(name)
-		)
+		if (request !== undefined && decision.verdict !== 'deny' && name !== 'recall' && known)
 			request.commit(this.#priceResult(request.calls))
 		return decision
 	}
@@ -2292,9 +2344,30 @@ export class Ledger implements LedgerInterface {
 		const request = this.#current()
 		const write = this.#options.writes?.find((one) => one.tool.name === call.name)
 		if (request === undefined || write === undefined || !result.success) return
-		const text = settleToolResult(result).content
+		this.#releaseWrite(request, write, call.id, call.arguments, settleToolResult(result).content)
+	}
+
+	// Releases parent lookup admissions retired by a write without admitting that write into the parent request.
+	#releaseForeignWrite(
+		write: LedgerWrite,
+		args: Readonly<Record<string, unknown>>,
+		value: unknown,
+	): void {
+		const request = this.#current()
+		const text = renderToolValue(value)
+		if (request === undefined || text === undefined) return
+		this.#releaseWrite(request, write, crypto.randomUUID(), args, text)
+	}
+
+	#releaseWrite(
+		request: LedgerRequest,
+		write: LedgerWrite,
+		callId: string,
+		args: Readonly<Record<string, unknown>>,
+		text: string,
+	): void {
 		const read = attempt(() => {
-			const change = write.read(call.arguments, text)
+			const change = write.read(args, text)
 			return change === undefined ? [] : [...change.targets]
 		})
 		if (!read.success || read.value.length === 0) return
@@ -2302,13 +2375,13 @@ export class Ledger implements LedgerInterface {
 		const findings = this.#readLookups(messages)
 		const id = crypto.randomUUID()
 		const edges = collectWriteSupersessions(
-			[...messages, { id, role: 'tool', content: text, call: call.id }],
+			[...messages, { id, role: 'tool', content: text, call: callId }],
 			[
 				...findings,
 				{
 					id,
-					name: call.name,
-					arguments: call.arguments,
+					name: write.tool.name,
+					arguments: args,
 					text,
 					result: undefined,
 					targets: read.value,
@@ -2358,12 +2431,19 @@ export class Ledger implements LedgerInterface {
 		return this.#builtins.some((one) => one === name)
 	}
 
-	// Every definition a turn can advertise: the manager's, without an enabled built-in's name, then
-	// the built-ins', as the agent's run lists its candidates.
+	// Whether the agent declares a delegate of this name.
+	#delegatesTo(name: string): boolean {
+		return this.#delegates.some((one) => one.name === name)
+	}
+
+	// Every definition a turn can advertise: the manager's, without an enabled built-in's or
+	// delegate's name, then the built-ins' and delegates', as the agent's run lists its candidates.
 	#definitions(): readonly ToolDefinition[] {
 		return [
-			...this.#agent.context.tools.definitions().filter((tool) => !this.#enables(tool.name)),
-			...collectBuiltinDefinitions({ builtins: this.#builtins }),
+			...this.#agent.context.tools
+				.definitions()
+				.filter((tool) => !this.#enables(tool.name) && !this.#delegatesTo(tool.name)),
+			...collectBuiltinDefinitions({ builtins: this.#builtins, delegates: this.#delegates }),
 		]
 	}
 
@@ -2483,19 +2563,27 @@ export class Ledger implements LedgerInterface {
 	}
 
 	#lookup(name: string, args: Readonly<Record<string, unknown>>, context: ToolContext): unknown {
-		const request = this.#current()
+		const owned = !isAgentCaller(context.caller) || this.#signals.has(context.signal)
+		const request = owned ? this.#current() : undefined
 		request?.admit(name, args)
-		const entry =
-			this.#options.lookups?.find((one) => one.tool.name === name) ??
-			this.#options.writes?.find((one) => one.tool.name === name)
+		const lookup = this.#options.lookups?.find((one) => one.tool.name === name)
+		const write =
+			lookup === undefined ? this.#options.writes?.find((one) => one.tool.name === name) : undefined
+		const entry = lookup ?? write
 		if (entry === undefined) throw new Error(`unknown lookup or write ${name}`)
 		const ran = attempt(() => entry.tool.execute(args, context))
 		if (!ran.success) return this.#reject(request, name, args, ran.error)
-		return isPromiseLike(ran.value)
-			? Promise.resolve(ran.value).catch((error: unknown) =>
-					this.#reject(request, name, args, error),
-				)
-			: ran.value
+		if (isPromiseLike(ran.value)) {
+			return Promise.resolve(ran.value).then(
+				(value) => {
+					if (!owned && write !== undefined) this.#releaseForeignWrite(write, args, value)
+					return value
+				},
+				(error: unknown) => this.#reject(request, name, args, error),
+			)
+		}
+		if (!owned && write !== undefined) this.#releaseForeignWrite(write, args, ran.value)
+		return ran.value
 	}
 
 	// A call its tool refuses for its arguments, from the tool's door or its handler, or through
@@ -2523,7 +2611,9 @@ export class Ledger implements LedgerInterface {
 		return this.#matchesArgumentRefusal(next.value, new Set([...seen, error]), depth + 1)
 	}
 
-	#recall(args: Readonly<Record<string, unknown>>): string {
+	#recall(args: Readonly<Record<string, unknown>>, context: ToolContext): string {
+		const owned = !isAgentCaller(context.caller) || this.#signals.has(context.signal)
+		if (!owned) throw new Error('recall is unavailable in a delegated run')
 		const request = this.#current()
 		request?.think(this.#conversation.messages())
 		const key = isString(args.key) ? args.key.trim() : ''

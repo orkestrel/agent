@@ -376,11 +376,15 @@ export interface LedgerGaugeSnapshot extends LedgerGauge {
  * unanswered as a repeat, before its `evaluate` method and with no ask, and its `ask` refuses the
  * identical twin in the same batch of a declined or unanswered ask without calling this authority's
  * `ask`, so a person is asked about such a call once per request. The agent still reports that
- * twin's `ask` event. `builtins` enables the built-in tools and `workspace` names the workspace
- * every request renders, as `AgentOptions` describes them. A ledger with `builtins` requires `authority`:
+ * twin's `ask` event. `builtins` enables the built-in tools, `delegates` declares depth-1 child
+ * agents served as tools, and `workspace` names the workspace every request renders, as
+ * `AgentOptions` describes them. A ledger with `builtins` or `delegates` requires `authority`:
  * construction throws `AgentError` with code `'AUTHORITY'` without it. The ledger tests each
- * built-in call for a repeat and for room before this authority reads it, and every call it admits
- * reaches this authority's `evaluate` and, when asked, its `ask`. While `builtins` enables `load`,
+ * parent built-in call for a repeat and for room before this authority reads it, prices each
+ * declared delegate in calibration and prompt planning, excludes `recall` from every child
+ * delegate's ceiling, isolates child tool calls and authority checks from the parent request's
+ * repeat stop, recall cap, room commitments, and gauge usage, and forwards every admitted call to
+ * this authority's `evaluate` and, for parent calls, its `ask`. While `builtins` enables `load`,
  * calibration measures every definition but the tools a registered skill holds back.
  */
 export type LedgerAgentOptions = Pick<
@@ -395,6 +399,7 @@ export type LedgerAgentOptions = Pick<
 	| 'workspaces'
 	| 'authority'
 	| 'builtins'
+	| 'delegates'
 	| 'workspace'
 >
 

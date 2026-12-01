@@ -17750,6 +17750,7 @@ export function buildRequiredLedgerAgentOptions(): Required<LedgerAgentOptions> 
 		workspaces: createWorkspaceManager(),
 		authority: AGENT_AUTHORITY,
 		builtins: ['memo'],
+		delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
 		workspace: 'north',
 	}
 }

@@ -312,6 +312,7 @@ export const LEDGER_AGENT_KEYS = Object.freeze([
 	'workspaces',
 	'authority',
 	'builtins',
+	'delegates',
 	'workspace',
 ] as const) satisfies ReadonlyArray<keyof LedgerAgentOptions>
 

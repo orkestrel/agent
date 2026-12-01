@@ -1092,6 +1092,9 @@ await new GuideCommand({
 			expect(guideText).toContain(
 				'result.usage // excludes child usage, while parentBudget.consumed includes it',
 			)
+			expect(guideText).toContain(
+				'The `delegates` option of `AgentOptions` and `LedgerAgentOptions` declares child agents that a run serves as tools.',
+			)
 		})
 
 		it('mints, lists, and drops scopes as the removal fence shows', () => {
