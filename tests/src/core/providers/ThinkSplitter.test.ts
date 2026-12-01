@@ -1,3 +1,5 @@
+import { seededRandom } from '@orkestrel/contract'
+import { buildChunkSequences, partitionChunks, sliceChunks } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import { ThinkSplitter } from '@src/core'
 import { driveThinkSplitter } from '../../../setup.js'
@@ -83,7 +85,7 @@ describe('ThinkSplitter', () => {
 	it('splits one character at a time (the worst-case delta granularity)', () => {
 		const splitter = new ThinkSplitter()
 		const wire = '<think>a b</think>Answer: 42'
-		expect(driveThinkSplitter(splitter, [...wire])).toBe('Answer: 42')
+		expect(driveThinkSplitter(splitter, sliceChunks(wire, 1))).toBe('Answer: 42')
 		expect(splitter.thinking).toBe('a b')
 	})
 
@@ -149,5 +151,33 @@ describe('ThinkSplitter', () => {
 		expect(splitter.split('')).toBe('')
 		expect(splitter.split('</think>y')).toBe('y')
 		expect(splitter.thinking).toBe('x')
+	})
+
+	it('produces identical content and thinking across fixed, two-way, and random chunk sequences', () => {
+		const cases = [
+			{
+				wire: 'Intro. <think>plan step</think>Answer: 42',
+				content: 'Intro. Answer: 42',
+				thinking: 'plan step',
+			},
+			{
+				wire: 'weigh options</think>Final answer',
+				content: 'Final answer',
+				thinking: 'weigh options',
+			},
+		]
+		for (const entry of cases) {
+			const sequences = [
+				...buildChunkSequences(entry.wire),
+				partitionChunks(entry.wire, seededRandom(1)),
+				partitionChunks(entry.wire, seededRandom(2)),
+			]
+			for (const chunks of sequences) {
+				const splitter = new ThinkSplitter()
+				driveThinkSplitter(splitter, chunks)
+				expect(splitter.content).toBe(entry.content)
+				expect(splitter.thinking).toBe(entry.thinking)
+			}
+		}
 	})
 })

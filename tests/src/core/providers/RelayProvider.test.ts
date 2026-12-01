@@ -5,12 +5,15 @@ import type {
 	RelayProviderOptions,
 	RELAY_PROVIDER_KEYS,
 } from '@src/core'
-import { ContractError, parseJSONAs, isContractError } from '@orkestrel/contract'
+import { ContractError, isContractError, parseJSONAs, seededRandom } from '@orkestrel/contract'
 import { createNDJSONParser, isNDJSONError } from '@orkestrel/ndjson'
 import {
+	buildChunkSequences,
 	captureError,
 	captureProduction,
 	createRecorder,
+	feedChunks,
+	partitionChunks,
 	requireValue,
 	roundTripJSON,
 } from '@orkestrel/test'
@@ -466,6 +469,26 @@ describe('RelayProvider', () => {
 		expect(refusal.message).toBe('provider error: malformed wire record')
 		if (!isNDJSONError(refusal.cause)) throw new Error('the cause is not the parser refusal')
 		expect(refusal.cause.code).toBe('SYNTAX')
+	})
+	it('parses framed NDJSON lines identically across fixed, two-way, and random chunk sequences', () => {
+		const provider = new RelayProvider({
+			url: 'http://relay.test/',
+			model: SCRIPTED_MODEL,
+		})
+		const frames = [
+			{ channel: 'thinking', text: 'plan step' },
+			{ channel: 'content', text: 'Answer: 42' },
+			{ channel: 'result', result: { content: 'Answer: 42', thinking: 'plan step' } },
+		]
+		const wire = frames.map((frame) => `${JSON.stringify(frame)}\n`).join('')
+		const sequences = [
+			...buildChunkSequences(wire),
+			partitionChunks(wire, seededRandom(1)),
+			partitionChunks(wire, seededRandom(2)),
+		]
+		for (const chunks of sequences) {
+			expect(feedChunks(provider.frame(), chunks)).toEqual(frames)
+		}
 	})
 })
 
