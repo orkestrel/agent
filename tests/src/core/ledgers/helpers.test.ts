@@ -1394,7 +1394,7 @@ describe('collectAmendments', () => {
 			[2, 'Ada may collect AC-7302.'],
 		])
 	})
-	it('C3 retains accepted effective identities without another token comparison', () => {
+	it('retains accepted effective identities in C3 without another token comparison', () => {
 		const input = buildLedgerInput({
 			messages: [
 				buildLedgerMessage('earlier', 'user', 'Code MX-4471. Limit 200.'),
@@ -1605,7 +1605,7 @@ describe('buildLines', () => {
 		])
 	})
 
-	it('does not match a word that only starts with a pronoun', () => {
+	it('avoids matching a word that only starts with a pronoun', () => {
 		const input = buildLedgerInput({
 			messages: [
 				buildLedgerMessage(
@@ -2052,10 +2052,13 @@ describe('fitSlope', () => {
 })
 
 describe('computeToolPrice', () => {
-	it.each(LEDGER_TOOL_PRICE_CASES)('$title', ({ advertised, gauge, spared, added }) => {
-		const calibrated = [LEDGER_PRICE_DEFINITIONS.a, LEDGER_PRICE_DEFINITIONS.b]
-		expect(computeToolPrice(calibrated, advertised, gauge)).toEqual({ spared, added })
-	})
+	it.each(LEDGER_TOOL_PRICE_CASES)(
+		'computes tool price when $title',
+		({ advertised, gauge, spared, added }) => {
+			const calibrated = [LEDGER_PRICE_DEFINITIONS.a, LEDGER_PRICE_DEFINITIONS.b]
+			expect(computeToolPrice(calibrated, advertised, gauge)).toEqual({ spared, added })
+		},
+	)
 
 	it('prices 42 of 122 definitions on a model whose definitions cost less a unit than its messages within 1.06 of the charge', () => {
 		const calibrated = LEDGER_LIVE_LOOKUPS.map(({ tool }) => ({
@@ -2650,7 +2653,7 @@ describe('collectLedgerBrief', () => {
 			},
 			['desk', 'register'],
 		],
-	])('%s', (_case, options, expected) => {
+	])('collects ledger brief that %s', (_case, options, expected) => {
 		expect(
 			collectLedgerBrief(
 				buildLedgerBriefInput(options),

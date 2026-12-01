@@ -22,7 +22,7 @@ import {
 
 describe('owned contract and guard carriage', () => {
 	it.each(OWNED_CONTRACT_CASES)(
-		'$name: identity projection holds both ways on the canonical value',
+		'holds `$name` identity projection both ways on the canonical value',
 		({ wire, guard, positive, negative }) => {
 			expect(wire.is(positive)).toBe(true)
 			expect(guard(positive)).toBe(true)

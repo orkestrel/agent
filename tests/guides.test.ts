@@ -3,7 +3,6 @@
 // package's own, as is the executed section that closes the file.
 
 import type {
-	AgentAnswer,
 	AgentEventMap,
 	AgentInterface,
 	AgentJobInput,
@@ -385,7 +384,7 @@ await new GuideCommand({
 	const manifest = parseJSON(requireValue(files['package.json'], 'Missing inventory: package.json'))
 	if (!isRecord(manifest)) throw new Error('Invalid package manifest: package.json')
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(rows.map((row) => row.entry.spec)).toContain(GUIDE_SPEC)
@@ -403,8 +402,9 @@ await new GuideCommand({
 		expect(report.pitch).toEqual([])
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
+	describe.for(rows.map((row) => ({ ...row, concept: row.entry.concept })))(
+		'$concept',
+		({ entry, guide, source }) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
@@ -479,8 +479,8 @@ await new GuideCommand({
 			it('links only to test files that exist', () => {
 				expect(report.tests.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
-		})
-	}
+		},
+	)
 
 	// The EXECUTED half. Every preceding check reads a name — from the guide text or
 	// from the barrel — and a name that resolves proves nothing about the sentence
@@ -2708,7 +2708,9 @@ await new GuideCommand({
 						lookups: [{ tool: catalog, read: () => undefined }],
 					}),
 				)
-				if (tools !== undefined) ledger.agent.context.apply(createScope({ name: 'host', tools }))
+				for (const scope of tools === undefined ? [] : [createScope({ name: 'host', tools })]) {
+					ledger.agent.context.apply(scope)
+				}
 				ledger.conversation.add(
 					Array.from({ length: 80 }, (_unused, at): MessageInput => ({
 						role: 'user',
@@ -4223,7 +4225,9 @@ await new GuideCommand({
 			const setup = requireValue(files['tests/setup.ts'], 'Missing file: tests/setup.ts')
 			const transcription = requireValue(files['tests/guides.test.ts'])
 			expect(setup).toContain("['serves the page wire over an HTTP hop', 'wire'],")
-			expect(transcription).toMatch(/^\t\tit\.each\(AGENT_WIRE_CASES\)\('%s'/m)
+			expect(transcription).toMatch(
+				/^\t\tit\.each\(AGENT_WIRE_CASES\)\('passes the wire fence that %s'/m,
+			)
 			expect(guideText).toContain(
 				'The `guides` project executes “serves the page wire over an HTTP hop” in [`tests/guides.test.ts`]',
 			)
@@ -4742,7 +4746,7 @@ await new GuideCommand({
 			expect(guideText).toContain('declare function token(signal: AbortSignal): Promise<string>')
 		})
 
-		it('round trips both relay fence halves over a started listener and refuses what the route declines', async () => {
+		it('exchanges both relay fence halves over a started listener and refuses what the route declines', async () => {
 			const turns = [{ result: { content: 'relayed answer' }, deltas: ['relayed', ' answer'] }]
 			const upstream = createScriptedProvider(turns)
 			const bearer = 'fixture'
@@ -4873,20 +4877,17 @@ await new GuideCommand({
 			expect(server.status).toBe('stopped')
 		})
 
-		it.each(AGENT_WIRE_CASES)('%s', async (_title, scenario) => {
+		it.each(AGENT_WIRE_CASES)('passes the wire fence that %s', async (_title, scenario) => {
 			const {
 				AGENT_WIRE_RULES: rules,
 				authenticateWire: authenticate,
 				createGatedProvider,
 				createRecordedTool,
-				createWireDecision,
-				createWireHeaders,
-				readWireFrames,
+				runGuideWireScenario,
 				verifyWire: verify,
 			} = await import('./setup.js')
 			const {
 				agentAnswerContract,
-				agentFrameContract,
 				agentPromptContract,
 				agentStreamToFrames,
 				createApprover,
@@ -5001,278 +5002,15 @@ await new GuideCommand({
 			const port = await server.start()
 			const origin = `http://127.0.0.1:${port}`
 			try {
-				switch (scenario) {
-					case 'wire': {
-						const ada = requireValue(sessions.get('ada'), 'Missing ada session')
-						const trip = ada.threads.add({ id: 'trip' })
-						const forbidden = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: { ...createWireHeaders('ada'), origin: 'https://other.example' },
-							body: JSON.stringify({ content: 'Archive the notes.' }),
-						})
-						const malformed = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: createWireHeaders('ada'),
-							body: JSON.stringify({ role: 'user', content: 'Archive the notes.' }),
-						})
-						// The origin check and the prompt contract refuse before the run starts, so the
-						// provider is unentered and the thread gains no turn.
-						expect([forbidden.status, malformed.status]).toEqual([403, 400])
-						expect([scripted.started, trip.count]).toEqual([0, 0])
-
-						// The page's `decide` stand-in reports the ask id, and the answers beside it post
-						// while that ask waits; the page's own answer follows them.
-						const asked = Promise.withResolvers<string>()
-						const approval = Promise.withResolvers<boolean>()
-						const decide = createWireDecision(asked, approval.promise)
-						const rendered = createRecorder<[text: string]>()
-						const render = rendered.handler
-						const strays = [
-							{ principal: 'grace', answer: { approved: true } },
-							{ principal: 'ada', answer: { approved: 'true' } },
-							{ principal: 'ada', answer: { approved: true, reason: 'looks fine' } },
-						]
-						const waiting = asked.promise.then(async (pending) => {
-							try {
-								const replies = await Promise.all(
-									strays.map(({ principal, answer }) =>
-										fetch(`${origin}/answers`, {
-											method: 'POST',
-											headers: createWireHeaders(principal),
-											body: JSON.stringify({ id: pending, ...answer }),
-										}),
-									),
-								)
-								return {
-									pending,
-									statuses: replies.map((reply) => reply.status),
-									early: written.calls.length,
-								}
-							} finally {
-								approval.resolve(true)
-							}
-						})
-
-						const headers = createWireHeaders('ada')
-						const response = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ content: 'Archive the notes from last week.' }),
-						})
-						if (!response.ok || response.body === null) {
-							throw new Error(`the run was refused: ${response.status}`)
-						}
-						const records = response.body
-							.pipeThrough(new TextDecoderStream())
-							.pipeThrough(new TransformStream(new RecordSplitter()))
-							.getReader()
-						for (;;) {
-							const record = await records.read()
-							if (record.done) throw new Error('the frames ended without finish or error')
-							const frame = record.value
-							if (!agentFrameContract.is(frame)) throw new Error('a frame line was refused')
-							if (frame.category === 'error') throw new Error('the run failed')
-							if (frame.category === 'finish') break
-							if (frame.category === 'token') render(frame.content)
-							if (frame.category === 'tool') {
-								render(frame.success ? `${frame.name} ran` : 'a call did not run')
-							}
-							if (frame.category === 'ask') {
-								render(`${frame.name} asks in ${frame.zone} with ${frame.arguments}`)
-								const answer: AgentAnswer = { id: frame.id, approved: await decide(frame.id) }
-								const answered = await fetch(`${origin}/answers`, {
-									method: 'POST',
-									headers,
-									body: JSON.stringify(answer),
-								})
-								if (answered.status !== 204) render(`the answer was not taken: ${answered.status}`)
-							}
-						}
-
-						// Another principal's answer finds no ask of its own, and an answer that is not exact
-						// is refused, so the ask waited for its own principal's `204`; that answer settled it.
-						const { pending, statuses, early } = await waiting
-						const repeated = await fetch(`${origin}/answers`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ id: pending, approved: true }),
-						})
-						const texts = rendered.calls.map(([text]) => text).filter((text) => text.length > 0)
-						expect(statuses).toEqual([404, 400, 400])
-						expect(early).toBe(0)
-						expect(repeated.status).toBe(404)
-						expect(texts).toEqual([
-							'write asks in files with {"path":"notes/a.md"}',
-							'write ran',
-							'Archived.',
-						])
-						expect(written.calls).toEqual([[{ path: 'notes/a.md' }]])
-
-						// A refused ask answers `204`, and the call's tool frame follows it as a failure.
-						const declined = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ content: 'Archive the drafts.' }),
-						})
-						const declinedLines = requireValue(declined.body, 'Missing declined body')
-							.pipeThrough(new TextDecoderStream())
-							.pipeThrough(new TransformStream(new RecordSplitter()))
-							.getReader()
-						const declinedAsk = (await readWireFrames(declinedLines, 'ask')).at(-1)
-						if (declinedAsk?.category !== 'ask') throw new Error('Missing declined ask frame')
-						const refused = await fetch(`${origin}/answers`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ id: declinedAsk.id, approved: false }),
-						})
-						const declinedRest = await readWireFrames(declinedLines, 'finish')
-						expect(refused.status).toBe(204)
-						expect(declinedRest[0]).toEqual({ category: 'tool', success: false })
-						expect(declinedRest.at(-1)).toEqual(
-							expect.objectContaining({ category: 'finish', content: 'Kept the notes.' }),
-						)
-						expect(written.calls).toHaveLength(1)
-
-						// A reader that cancels the body while an ask waits aborts the run, which settles
-						// partial and leaves its user turn as the thread's tail.
-						const aborted = createRecorder<AgentEventMap['abort']>()
-						const finished = createRecorder<AgentEventMap['finish']>()
-						ada.agent.emitter.on('abort', aborted.handler)
-						ada.agent.emitter.on('finish', finished.handler)
-						const cancelled = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ content: 'Archive the old drafts.' }),
-						})
-						const cancelledLines = requireValue(cancelled.body, 'Missing cancelled body')
-							.pipeThrough(new TextDecoderStream())
-							.pipeThrough(new TransformStream(new RecordSplitter()))
-							.getReader()
-						const cancelledAsk = (await readWireFrames(cancelledLines, 'ask')).at(-1)
-						if (cancelledAsk?.category !== 'ask') throw new Error('Missing cancelled ask frame')
-						await cancelledLines.cancel()
-						await waitForCondition('the cancelled run settled', () => finished.calls.length === 1)
-						const late = await fetch(`${origin}/answers`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ id: cancelledAsk.id, approved: true }),
-						})
-						expect(aborted.calls).toHaveLength(1)
-						expect(finished.calls.map(([result]) => result.partial)).toEqual([true])
-						expect(late.status).toBe(404)
-						expect(written.calls).toHaveLength(1)
-						expect(trip.messages().at(-1)).toEqual(
-							expect.objectContaining({ role: 'user', content: 'Archive the old drafts.' }),
-						)
-
-						// The next post appends its user turn after the kept one, and its request carries
-						// both user turns adjacent and in order.
-						const next = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers,
-							body: JSON.stringify({ content: 'Archive the drafts instead.' }),
-						})
-						const nextLines = requireValue(next.body, 'Missing next body')
-							.pipeThrough(new TextDecoderStream())
-							.pipeThrough(new TransformStream(new RecordSplitter()))
-							.getReader()
-						expect((await readWireFrames(nextLines, 'finish')).at(-1)).toEqual(
-							expect.objectContaining({ category: 'finish', content: 'Archived the drafts.' }),
-						)
-						const tail = trip.messages().slice(-3)
-						const request = requireValue(scripted.calls.at(-1), 'Missing next request')
-						expect(tail.map(({ role, content }) => [role, content])).toEqual([
-							['user', 'Archive the old drafts.'],
-							['user', 'Archive the drafts instead.'],
-							['assistant', 'Archived the drafts.'],
-						])
-						expect(request.messages.slice(-2).map(({ role, content }) => [role, content])).toEqual([
-							['user', 'Archive the old drafts.'],
-							['user', 'Archive the drafts instead.'],
-						])
-						break
-					}
-					case 'principals': {
-						const ada = requireValue(sessions.get('ada'), 'Missing ada session')
-						const grace = requireValue(sessions.get('grace'), 'Missing grace session')
-						const adaPost = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: createWireHeaders('ada'),
-							body: JSON.stringify({ content: 'Hi, I am Ada.' }),
-						})
-						const adaFrames = await readWireFrames(
-							requireValue(adaPost.body, 'Missing Ada body')
-								.pipeThrough(new TextDecoderStream())
-								.pipeThrough(new TransformStream(new RecordSplitter()))
-								.getReader(),
-							'finish',
-						)
-						const gracePost = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: createWireHeaders('grace'),
-							body: JSON.stringify({ content: 'Hi, I am Grace.' }),
-						})
-						const graceFrames = await readWireFrames(
-							requireValue(gracePost.body, 'Missing Grace body')
-								.pipeThrough(new TextDecoderStream())
-								.pipeThrough(new TransformStream(new RecordSplitter()))
-								.getReader(),
-							'finish',
-						)
-						const adaTrip = requireValue(ada.threads.conversation('trip'), 'Missing Ada trip')
-						const graceTrip = requireValue(grace.threads.conversation('trip'), 'Missing Grace trip')
-						// One thread id names a distinct conversation per principal, holding its own turns.
-						expect(adaTrip).not.toBe(graceTrip)
-						expect(adaTrip.messages().map(({ role, content }) => [role, content])).toEqual([
-							['user', 'Hi, I am Ada.'],
-							['assistant', 'Noted, Ada.'],
-						])
-						expect(graceTrip.messages().map(({ role, content }) => [role, content])).toEqual([
-							['user', 'Hi, I am Grace.'],
-							['assistant', 'Noted, Grace.'],
-						])
-						expect([adaFrames.at(-1), graceFrames.at(-1)]).toEqual([
-							expect.objectContaining({ category: 'finish', content: 'Noted, Ada.' }),
-							expect.objectContaining({ category: 'finish', content: 'Noted, Grace.' }),
-						])
-						break
-					}
-					case 'overlap': {
-						const ada = requireValue(sessions.get('ada'), 'Missing ada session')
-						const first = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: createWireHeaders('ada'),
-							body: JSON.stringify({ content: 'Book the flight.' }),
-						})
-						const firstLines = requireValue(first.body, 'Missing first body')
-							.pipeThrough(new TextDecoderStream())
-							.pipeThrough(new TransformStream(new RecordSplitter()))
-							.getReader()
-						// The gated provider holds the first run open after its first delta.
-						expect(await readWireFrames(firstLines, 'token')).toEqual([
-							{ category: 'token', content: 'part' },
-						])
-						const trip = requireValue(ada.threads.conversation('trip'), 'Missing trip thread')
-						const before = trip.count
-						const overlap = await fetch(`${origin}/threads/trip`, {
-							method: 'POST',
-							headers: createWireHeaders('ada'),
-							body: JSON.stringify({ content: 'Book the hotel too.' }),
-						})
-						const after = trip.count
-						gate.resolve()
-						const settled = await readWireFrames(firstLines, 'finish')
-						// The refused run appended nothing, and the first run ends with one `finish`, last.
-						expect(overlap.status).toBe(409)
-						expect(after).toBe(before)
-						expect(settled.filter((frame) => frame.category === 'finish')).toEqual([
-							expect.objectContaining({ category: 'finish', content: 'full', partial: false }),
-						])
-						expect(settled.at(-1)?.category).toBe('finish')
-						expect(await readWireFrames(firstLines, 'finish')).toEqual([])
-						break
-					}
-				}
+				const { actual, expected } = await runGuideWireScenario(scenario, {
+					origin,
+					sessions,
+					scripted,
+					written,
+					gate,
+					split: () => new RecordSplitter(),
+				})
+				expect(actual).toEqual(expected)
 			} finally {
 				gate.resolve()
 				await server.stop()
@@ -5316,7 +5054,7 @@ await new GuideCommand({
 
 		it('refuses malformed page frame lines', async () => {
 			const { PAGE_REFUSED_BODIES, readWireFrames } = await import('./setup.js')
-			for (const [body, code] of PAGE_REFUSED_BODIES) {
+			for (const [body] of PAGE_REFUSED_BODIES.filter(([, code]) => code === undefined)) {
 				const records = requireValue(new Response(body).body)
 					.pipeThrough(new TextDecoderStream())
 					.pipeThrough(new TransformStream(new RecordSplitter()))
@@ -5324,12 +5062,20 @@ await new GuideCommand({
 				const refusal: unknown = await readWireFrames(records, 'finish').catch(
 					(error: unknown) => error,
 				)
-				if (code === undefined) {
-					expect(refusal).toMatchObject({ message: 'refused frame line: {"category":"deny"}' })
-				} else {
-					if (!isNDJSONError(refusal)) throw new Error(`no parser refusal for ${body}`)
-					expect(refusal.code).toBe(code)
-				}
+				expect(refusal).toMatchObject({ message: 'refused frame line: {"category":"deny"}' })
+			}
+			for (const [body, code] of PAGE_REFUSED_BODIES.filter(
+				(entry): entry is readonly [string, 'SYNTAX' | 'RECORD'] => entry[1] !== undefined,
+			)) {
+				const records = requireValue(new Response(body).body)
+					.pipeThrough(new TextDecoderStream())
+					.pipeThrough(new TransformStream(new RecordSplitter()))
+					.getReader()
+				const refusal: unknown = await readWireFrames(records, 'finish').catch(
+					(error: unknown) => error,
+				)
+				if (!isNDJSONError(refusal)) throw new Error(`no parser refusal for ${body}`)
+				expect(refusal.code).toBe(code)
 			}
 			const finish = { category: 'finish', content: 'Archived.', partial: false }
 			const unterminated = requireValue(new Response(JSON.stringify(finish)).body)
@@ -5495,11 +5241,10 @@ await new GuideCommand({
 			// The fence guards the inbound body with `is`, runs the turn, and projects the settled
 			// result into one newline-delimited frame.
 			expect(providerRequestContract.is(body)).toBe(true)
-			if (providerRequestContract.is(body)) {
-				const result = await upstream.generate(body.messages, signal, body.tools, body.options)
-				const frame = relayFrameContract.parse({ channel: 'result', result })
-				written.push(`${JSON.stringify(frame)}\n`)
-			}
+			if (!providerRequestContract.is(body)) throw new Error('expected provider request')
+			const result = await upstream.generate(body.messages, signal, body.tools, body.options)
+			const frame = relayFrameContract.parse({ channel: 'result', result })
+			written.push(`${JSON.stringify(frame)}\n`)
 
 			expect(written).toEqual([
 				`${JSON.stringify({
@@ -7050,7 +6795,7 @@ await new GuideCommand({
 			)
 		})
 
-		it('round trips a memo set through JSON', () => {
+		it('persists a memo set through JSON', () => {
 			const memos = barrel.createMemoManager({ id: 'ada' })
 			memos.add({ name: 'tone', description: 'Prefers short replies.', content: 'Answer briefly.' })
 			const stored = JSON.stringify(memos.snapshot())

@@ -7,13 +7,14 @@ import type { SchedulerInterface } from '@orkestrel/workflow'
 import type { ToolResult } from '@orkestrel/tool'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createLedger, isLedgerSnapshot } from '@src/core'
 import { isRecord, isString, parseJSONAs } from '@orkestrel/contract'
 import { createDispatcher } from '@orkestrel/router'
 import { createServer } from '@orkestrel/server'
 import { hashStudyBytes } from '@orkestrel/study/server'
-import { createRecorder, requireValue } from '@orkestrel/test'
+import { createRecorder, requireValue, resolveRoot } from '@orkestrel/test'
 import { createNodeScheduler } from '@orkestrel/workflow/server'
 import {
 	buildLedgerBenchOptions,
@@ -680,4 +681,9 @@ export async function loadLedgerSeed(
 export function writeLedgerRecord(path: string, record: unknown): void {
 	mkdirSync(dirname(path), { recursive: true })
 	writeFileSync(path, `${JSON.stringify(record, null, '\t')}\n`)
+}
+
+/** Resolves the tracked directory holding Markdown decision and transition matrices. */
+export function resolveAgentMatrixDirectory(): string {
+	return join(fileURLToPath(resolveRoot(import.meta)), 'tests', 'fixtures', 'matrices')
 }

@@ -44,7 +44,10 @@ describe('built-in argument shapes', () => {
 		expectTypeOf<{ readonly workspace: string }>().toExtend<Infer<typeof switchToolShape>>()
 	})
 
-	it.each(BUILTIN_ARGUMENT_CASES)('$name', ({ shape, value, admitted }) => {
-		expect(createContract(shape).is(value)).toBe(admitted)
-	})
+	it.each(BUILTIN_ARGUMENT_CASES)(
+		'validates `$name` builtin arguments',
+		({ shape, value, admitted }) => {
+			expect(createContract(shape).is(value)).toBe(admitted)
+		},
+	)
 })

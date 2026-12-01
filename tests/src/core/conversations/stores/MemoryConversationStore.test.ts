@@ -1,5 +1,6 @@
 import { createMemoryConversationStore } from '@src/core'
 import { roundTripJSON } from '@orkestrel/test'
+import { requireValue } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import {
 	buildConversationSnapshot,
@@ -28,15 +29,15 @@ import {
 // tool-message round-trip. The snapshot and message guards live in
 // tests/src/core/conversations/validators.test.ts, beside their module.
 describe('MemoryConversationStore', () => {
-	it('round trips judgment answers, refusals, and recorded times', async () => {
+	it('persists judgment answers, refusals, and recorded times', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
 			createMemoryConversationStore,
 			async () => JUDGMENT_SNAPSHOT,
 		)
 		expect(got).toEqual(JUDGMENT_SNAPSHOT)
 	})
-	describe('set → get round-trip (messages + judgments)', () => {
-		it('set → get returns an equal snapshot (messages + judgments survive)', async () => {
+	describe('set and get round-trip (messages + judgments)', () => {
+		it('returns an equal snapshot from set then get (messages + judgments survive)', async () => {
 			const { snapshot, got } = await exerciseConversationStoreRoundTrip(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -54,7 +55,7 @@ describe('MemoryConversationStore', () => {
 	})
 
 	describe('upsert (set replaces under the same id)', () => {
-		it('set replaces an existing snapshot under the same id', async () => {
+		it('replaces an existing snapshot under the same id on set', async () => {
 			const { second, got } = await exerciseConversationStoreUpsert(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -63,8 +64,8 @@ describe('MemoryConversationStore', () => {
 		})
 	})
 
-	describe('delete & absent', () => {
-		it('set → delete → get returns undefined', async () => {
+	describe('delete and absent', () => {
+		it('returns undefined after set then delete then get', async () => {
 			const { before, after } = await exerciseConversationStoreDeleteThenAbsent(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -73,21 +74,21 @@ describe('MemoryConversationStore', () => {
 			expect(after).toBeUndefined()
 		})
 
-		it('deleting an absent id does not throw (a no-op)', async () => {
+		it('ignores deleting an absent id without throwing', async () => {
 			await expect(
 				exerciseConversationStoreDeleteAbsent(createMemoryConversationStore),
 			).resolves.toBeUndefined()
 		})
 
-		it('get of an absent id returns undefined', async () => {
+		it('returns undefined for get of an absent id', async () => {
 			expect(
 				await exerciseConversationStoreGetAbsent(createMemoryConversationStore),
 			).toBeUndefined()
 		})
 	})
 
-	describe('two distinct conversation ids coexist', () => {
-		it('two distinct conversation ids coexist without cross-contamination', async () => {
+	describe('two distinct conversation ids', () => {
+		it('coexists across two distinct conversation ids without cross-contamination', async () => {
 			const { alpha, beta } = await exerciseConversationStoreTwoIds(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -101,17 +102,15 @@ describe('MemoryConversationStore', () => {
 	})
 })
 
-describe('MemoryConversationStore — JSON driver-swap parity', () => {
-	it('the retrieved snapshot survives JSON.stringify/parse identically (driver-swap parity)', async () => {
+describe('MemoryConversationStore JSON driver-swap parity', () => {
+	it('survives JSON.stringify and JSON.parse identically on the retrieved snapshot', async () => {
 		// After `set`, the retrieved payload must survive a full JSON round-trip, so it persists
 		// unchanged across ANY JSON / SQLite / IndexedDB backend.
 		const store = createMemoryConversationStore()
 		const snapshot = await buildConversationSnapshot()
 
 		await store.set(snapshot)
-		const got = await store.get(snapshot.id)
-		expect(got).toBeDefined()
-		if (got === undefined) return
+		const got = requireValue(await store.get(snapshot.id))
 		// `JSONSafe` maps the all-optional `NoulCriteria` under a judgment to `never`, so the round trip
 		// is typed `unknown` here.
 		expect(roundTripJSON<unknown>(got)).toEqual(got)

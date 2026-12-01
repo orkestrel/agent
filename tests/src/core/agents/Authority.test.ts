@@ -112,7 +112,7 @@ describe('Authority — a matched rule carries its verdict', () => {
 })
 
 describe('Authority — fallback when no rule matches', () => {
-	it('an allow fallback makes a denylist: an unmatched call passes', () => {
+	it('creates a denylist from an allow fallback so an unmatched call passes', () => {
 		const authority = createAuthority({
 			fallback: { zone: 'default', verdict: 'allow' },
 			rules: [{ match: (c) => c.call.name === 'delete', zone: 'restricted', verdict: 'deny' }],
@@ -124,7 +124,7 @@ describe('Authority — fallback when no rule matches', () => {
 		})
 	})
 
-	it('an empty rules list always returns the fallback', () => {
+	it('returns the fallback always when given an empty rules list', () => {
 		const authority = createAuthority({ fallback: { zone: 'default', verdict: 'allow' } })
 		expect(authority.evaluate(createAuthorityContext('anything'))).toEqual({
 			zone: 'default',
@@ -132,7 +132,7 @@ describe('Authority — fallback when no rule matches', () => {
 		})
 	})
 
-	it('a deny-by-default fallback makes every unmatched call denied (allowlist)', () => {
+	it('creates an allowlist from a deny-by-default fallback so unmatched calls are denied', () => {
 		const authority = createAuthority({
 			rules: [{ match: (c) => c.call.name === 'add', zone: 'safe', verdict: 'allow' }],
 			fallback: { zone: 'restricted', verdict: 'deny', reason: 'not allowlisted' },
@@ -151,7 +151,7 @@ describe('Authority — fallback when no rule matches', () => {
 })
 
 describe('Authority — match receives the { call } context', () => {
-	it('a rule can branch on call.name AND call.arguments', () => {
+	it('branches a rule on both call.name and call.arguments', () => {
 		// Deny `transfer` only when the amount argument exceeds a threshold — proving the
 		// matcher sees both the name and the parsed arguments.
 		const authority = createAuthority({

@@ -220,7 +220,7 @@ describe('createMemoManager', () => {
 })
 
 describe.each(MEMO_STORE_FACTORIES)('%s memo store', (_label, create) => {
-	it('round trips every revision', async () => {
+	it('persists every revision across a round-trip', async () => {
 		const store = create()
 		const snapshot = buildMemoSnapshot(4, 'ada')
 

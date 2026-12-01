@@ -627,7 +627,7 @@ describe('AgentRegistry — build isolation & immutability', () => {
 		expect(second.context.messages.messages().map((m) => m.content)).toEqual(['shared'])
 	})
 
-	it('does not mutate the caller`s AgentJobInput across repeated builds', () => {
+	it("avoids mutating the caller's AgentJobInput across repeated builds", () => {
 		// The same job object is reused for two builds; `build` must read it, never write it.
 		const messages = [{ role: 'user', content: 'go' }] as const
 		const tools = ['add'] as const
@@ -646,7 +646,7 @@ describe('AgentRegistry — build isolation & immutability', () => {
 		expect(input.tools).toEqual(['add'])
 	})
 
-	it('does not mutate the caller`s AgentRegistryOptions records', () => {
+	it("avoids mutating the caller's AgentRegistryOptions records", () => {
 		// Mutating the source records AFTER construction must not change what the registry
 		// resolves — the constructor copies entries into private Maps.
 		const provider = createScriptedProvider([{ content: 'ok' }])
@@ -714,7 +714,7 @@ describe('AgentRegistry — conversation store seam', () => {
 		expect(first.context.conversations.active?.id).not.toBe(second.context.conversations.active?.id)
 	})
 
-	it('build stays synchronous even when a store is configured (no hydration on build)', async () => {
+	it('stays synchronous on build even when a store is configured (no hydration on build)', async () => {
 		const store = createMemoryConversationStore()
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },

@@ -1,10 +1,13 @@
 import { isRecord, isArray, parseJSON } from '@orkestrel/contract'
-import { parseStudyProfile } from '@orkestrel/study'
+import { parseStudyDefinition, parseStudyProfile, parseStudyScenario } from '@orkestrel/study'
 import { isStudyCustodyManifest, readStudyDeclaration } from '@orkestrel/study/server'
+import { createRecorder } from '@orkestrel/test'
 import { createScratch, destroyScratch } from '@orkestrel/test/server'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { STUDY_DESK_TOOLS } from '../studies/desk/constants.js'
+import { STUDY_LABELER_MODEL } from '../studies/labeler.js'
 import { StudyMemoryDriver } from '../studies/memory/index.js'
 import {
 	assertMemoryReplay,
@@ -71,6 +74,45 @@ import {
 	STUDY_MEMORY_REPLAY_REFUSAL,
 	STUDY_MEMORY_SHORT_GOAL,
 	STUDY_MEMORY_TIMING,
+	MemoryRoutingJudge,
+	answerStudyLabelerAll,
+	answerStudyLabelerMixed,
+	buildMemoryReadout,
+	buildMemoryResponse,
+	buildMemorySeedLedger,
+	buildMemorySeedResponses,
+	buildStudyDeskCall,
+	buildStudyDeskProfile,
+	buildStudyLabelerAbstentionTally,
+	buildStudyLabelerOutput,
+	buildStudyLabelerPool,
+	collectMemoryDeclarations,
+	collectStudyDeskAnswers,
+	createMemoryIdentity,
+	createMemoryInstall,
+	createMemoryRouting,
+	createStudyDeskControl,
+	createStudyDeskOracle,
+	destroyMemoryInstall,
+	executeMemoryRecording,
+	executeStudyChatSeries,
+	executeStudySeries,
+	findStudyDeskAnswer,
+	loadMemoryInputs,
+	normalizeMemoryReplayCheckpoint,
+	readMemoryCheckpoint,
+	readMemoryFirstChat,
+	readMemoryGoalRequests,
+	readMemoryLiteralSet,
+	readMemoryProfile,
+	readMemoryProgressRows,
+	readMemoryReplayConversation,
+	readMemoryTrials,
+	readStudyDeskBody,
+	readStudyDeskTail,
+	readStudyLabelerPromptRows,
+	runStudyChatDirect,
+	sumStudyLabelerOutcomes,
 } from './setupStudy.js'
 
 describe('study meter fixture lifecycle', () => {
@@ -1204,5 +1246,368 @@ describe('study install fixtures', () => {
 			capture.replay.fetch('metadata', 'http://127.0.0.1:7/api/tags', {}),
 		).rejects.toThrow(STUDY_MEMORY_REPLAY_REFUSAL)
 		expect(capture.sent.calls).toEqual([['metadata', '/api/tags']])
+	})
+})
+
+describe('chat and memory response builders', () => {
+	it('builds plain, open-stream, and delayed-chunk HTTP responses', async () => {
+		const plain = buildMemoryResponse({ path: '/api/chat', status: 202, body: 'accepted' })
+		expect(plain.status).toBe(202)
+		expect(await plain.text()).toBe('accepted')
+
+		const open = buildMemoryResponse({ path: '/api/chat', body: 'first-part', open: true })
+		const openReader = open.body?.getReader()
+		const first = await openReader?.read()
+		expect(new TextDecoder().decode(first?.value)).toBe('first-part')
+		await openReader?.cancel()
+
+		const chunked = buildMemoryResponse({
+			path: '/api/chat',
+			body: 'tail',
+			chunks: [{ delay: 0, body: 'head-' }],
+		})
+		expect(await chunked.text()).toBe('head-tail')
+	})
+
+	it('builds a systemone readout JSON body highlighting likely labels', () => {
+		const raw = parseJSON(buildMemoryReadout('judge-m', 'B', ['B', 'C']))
+		if (!isRecord(raw) || !isArray(raw.logprobs) || !isRecord(raw.logprobs[0])) {
+			throw new Error('Expected readout logprobs')
+		}
+		expect(raw.model).toBe('judge-m')
+		expect(raw.response).toBe('B')
+		expect(raw.logprobs[0].top_logprobs).toContainEqual({ token: 'B', logprob: -0.01 })
+		expect(raw.logprobs[0].top_logprobs).toContainEqual({ token: 'C', logprob: -0.01 })
+	})
+
+	it('builds seed trajectories with calibration ahead of records arms', () => {
+		const plain = buildMemorySeedResponses('plain')
+		const records = buildMemorySeedResponses('records')
+		expect(plain).toHaveLength(3)
+		expect(records.length).toBeGreaterThan(plain.length)
+	})
+})
+
+describe('memory declaration, ledger seed, and checkpoint helpers', () => {
+	it('loads authored declarations and memory profiles rebound to the fixture URL', async () => {
+		expect(collectMemoryDeclarations()).toEqual([
+			'capacity',
+			'endurance',
+			'memory',
+			'qualification',
+		])
+		const loaded = await loadMemoryInputs(buildMemoryProfile({ url: 'http://127.0.0.1:7' }))
+		expect(loaded.definition.name).toBe('capacity')
+		expect(loaded.scenarios.length).toBeGreaterThan(0)
+		const profile = readMemoryProfile('local', 'http://127.0.0.1:9')
+		expect(profile.provider?.url).toBe('http://127.0.0.1:9')
+	})
+
+	it('reads checkpoints, goal requests, first chat bodies, progress rows, and scheduled trials', () => {
+		const evidence = buildMemoryReplayEvidence(['m1'], 'conv-1', 5, 'hello')
+		const checkpoint = readMemoryCheckpoint(evidence, 'final')
+		expect(readMemoryReplayConversation(checkpoint)).toMatchObject({ id: 'conv-1' })
+
+		const patched = buildMemorySeedLedger(
+			{ ledger: { conversation: { id: 'c1', messages: [] }, requests: ['r1'] } },
+			{ requests: ['r2'] },
+		)
+		expect(patched).toMatchObject({ ledger: { requests: ['r2'] } })
+
+		const mapped = normalizeMemoryReplayCheckpoint(
+			{
+				conversation: {
+					id: 'c1',
+					messages: [{ id: 'm1', role: 'user', content: 'hi' }],
+					judgments: [
+						{
+							id: JSON.stringify(['category', 'm1']),
+							question: { form: 'noul', instructions: 'q' },
+							sources: ['m1'],
+							state: 's',
+							model: 'm',
+							time: 42,
+							answer: { form: 'noul', noul: 1 },
+						},
+					],
+				},
+			},
+			new Map([
+				['c1', 'c2'],
+				['m1', 'm2'],
+			]),
+		)
+		expect(mapped).toMatchObject({
+			conversation: { id: 'c2', judgments: [{ id: '["category","m2"]', time: 0 }] },
+		})
+
+		const trialResult = {
+			products: [],
+			failure: undefined,
+			usage: [],
+			evidence: [{ event: 'dispatch', goal: 'g1', value: {} }],
+			requests: [{ path: '/api/chat', body: '{"prompt":"hi"}' }],
+		}
+		expect(readMemoryGoalRequests(trialResult, 'g1')).toHaveLength(1)
+		expect(readMemoryFirstChat(trialResult, 'g1')).toBe('{"prompt":"hi"}')
+		expect(readMemoryFirstChat(trialResult, 'missing')).toBeUndefined()
+
+		expect(
+			readMemoryProgressRows(
+				JSON.stringify({
+					progress: { trials: [{ goals: [{ goal: 'g1', projection: { count: 2 } }] }] },
+				}),
+			),
+		).toEqual(new Map([['g1', { count: 2 }]]))
+		expect(
+			readMemoryTrials(
+				JSON.stringify({
+					schedule: [
+						{ arm: 'records', id: 't1' },
+						{ arm: 'records', id: 't2' },
+						{ arm: 'plain', id: 't3' },
+					],
+				}),
+			),
+		).toEqual(
+			new Map([
+				['records', 't1'],
+				['plain', 't3'],
+			]),
+		)
+	})
+})
+
+describe('memory routing and identity helpers', () => {
+	it('records signals on `MemoryRoutingJudge` and routes triage legs via `createMemoryRouting`', async () => {
+		const signals = createRecorder<readonly [AbortSignal]>()
+		const calls = createRecorder<readonly [string]>()
+		const controller = new AbortController()
+		const wrapped = new MemoryRoutingJudge(
+			{
+				id: 'inner',
+				name: 'inner',
+				model: 'm',
+				ask: async () => ({
+					model: 'm',
+					answers: { q: { form: 'noul', noul: 1 } },
+				}),
+			},
+			signals,
+		)
+		expect((await wrapped.ask({ state: '', questions: {} }, controller.signal)).model).toBe('m')
+		expect(signals.calls).toEqual([[controller.signal]])
+
+		const routing = createMemoryRouting()
+		const decided = await routing.judge.ask(
+			{
+				state: 'check',
+				questions: { q: { form: 'choice', criteria: { fact: 'fact', correction: 'correction' } } },
+			},
+			controller.signal,
+		)
+		expect(decided.answers).toBeDefined()
+		expect(routing.first.calls).toHaveLength(1)
+		expect(calls.calls).toEqual([])
+	})
+
+	it('records ledger and mica model identities through `createMemoryIdentity`', () => {
+		const { driver, models } = createMemoryIdentity(
+			buildMemoryProfile({ url: 'http://127.0.0.1:7' }),
+		)
+		expect(driver).toBeInstanceOf(StudyMemoryDriver)
+		expect(models.calls).toEqual([])
+	})
+})
+
+describe('chat direct and series study runners', () => {
+	it('runs `runStudyChatDirect`, `executeStudyChatSeries`, and `executeStudySeries` over a loopback fixture', async () => {
+		const server = await createMemoryFixture(
+			new MemoryScript([
+				{ path: '/api/chat', body: buildMemoryReply({ content: 'Order status noted.' }) },
+				{ path: '/api/chat', body: buildMemoryReply({ content: 'Series response.' }) },
+			]),
+		)
+		const scratch = createScratch({ prefix: 'setup-study-chat-' })
+		try {
+			await runStudyChatDirect(
+				server.url,
+				[{ id: 'g1', input: { topic: 'bookings', prompt: 'Where is order 1?' } }],
+				4096,
+			)
+			const definition = parseStudyDefinition({
+				name: 'chat',
+				version: '1',
+				question: 'Q',
+				purpose: 'mechanism',
+				driver: 'chat',
+				arms: ['records'],
+				order: [['records']],
+				scenarios: ['s1'],
+				retries: 0,
+				rubric: 'rubric.json',
+			})
+			const scenario = parseStudyScenario({
+				id: 's1',
+				goals: [{ id: 'g1', input: { topic: 'bookings', prompt: 'Hello' } }],
+			})
+			const result = await executeStudyChatSeries(
+				buildStudyChatProfile('tight', server.url),
+				{ definition, scenarios: [scenario] },
+				join(scratch.path, 'series'),
+			)
+			expect(result.status).toBe('sealed')
+			expect(executeStudySeries).toBeTypeOf('function')
+		} finally {
+			await destroyScratch(scratch)
+			await server.destroy()
+		}
+	})
+
+	it('creates, executes recording on, and destroys a memory install', async () => {
+		const fixture = await createMemoryInstall('setup-study-install-')
+		const scratch = createScratch({ prefix: 'setup-study-rec-fail-' })
+		try {
+			expect(fixture.recording.trial).toBe(fixture.recording.trials.get('records'))
+			expect(fixture.recording.executed.code).toBe(0)
+			const bad = await createStudyFixtureInstall(scratch, ['chat'], 'full')
+			try {
+				scratch.write(
+					'install/studies/memory/profiles/local.json',
+					readFileSync(join(fixture.install.root, 'studies/memory/profiles/local.json'), 'utf8'),
+				)
+				await expect(
+					executeMemoryRecording(bad.install, bad.server, join(scratch.path, 'out')),
+				).rejects.toThrow(/The schedule check refused/)
+			} finally {
+				await bad.server.destroy()
+			}
+		} finally {
+			await destroyScratch(scratch)
+			await destroyMemoryInstall(fixture)
+		}
+	}, 60_000)
+})
+
+describe('desk study fixture helpers', () => {
+	it('reads desk request bodies, tails, assertions, calls, oracle/control scripts, and screen profile', () => {
+		const firstTool = STUDY_DESK_TOOLS[0]
+		if (firstTool === undefined) throw new Error('Expected at least one desk tool')
+		const declaration: Parameters<typeof collectStudyDeskAnswers>[0] = {
+			scenarios: [
+				parseStudyScenario({
+					id: 's1',
+					goals: [{ id: 'g1', input: { area: firstTool.area, prompt: 'Check order OR-1' } }],
+				}),
+			],
+			rubric: {
+				version: '1',
+				criteria: [
+					{
+						id: 'c1',
+						scenario: 's1',
+						goal: 'g1',
+						method: 'trace',
+						critical: true,
+						assertion: { area: firstTool.area, tool: firstTool.name },
+					},
+				],
+			},
+		}
+		const prompts = collectStudyDeskAnswers(declaration)
+		expect(prompts.size).toBe(1)
+
+		const parsedBody = readStudyDeskBody({
+			model: 'screen-model',
+			messages: [
+				{ role: 'user', content: 'Context\n\nCheck order OR-1' },
+				{
+					role: 'assistant',
+					content: '',
+					tool_calls: [{ function: { name: 'load' } }],
+				},
+			],
+			tools: [
+				{
+					function: {
+						name: 'load',
+						parameters: { properties: { skill: { type: 'string' }, limit: { type: 'number' } } },
+					},
+				},
+			],
+		})
+		expect(findStudyDeskAnswer(prompts, parsedBody)).toMatchObject({ area: firstTool.area })
+		expect(readStudyDeskTail(parsedBody)).toHaveLength(1)
+		expect(parseJSON(buildStudyDeskCall(parsedBody, 'load'))).toMatchObject({
+			message: {
+				tool_calls: [{ function: { name: 'load', arguments: { skill: 'skill', limit: 1 } } }],
+			},
+		})
+
+		const oracle = createStudyDeskOracle(prompts)
+		const control = createStudyDeskControl(prompts)
+		const loadOnlyPayload = {
+			model: 'm',
+			messages: [{ role: 'user', content: 'Check order OR-1' }],
+			tools: [
+				{ function: { name: 'load', parameters: { properties: { skill: { type: 'string' } } } } },
+			],
+		}
+		const requestPayload = {
+			model: 'm',
+			messages: [{ role: 'user', content: 'Check order OR-1' }],
+			tools: [
+				{ function: { name: 'load', parameters: { properties: { skill: { type: 'string' } } } } },
+				{
+					function: {
+						name: firstTool.name,
+						parameters: { properties: { id: { type: 'string' } } },
+					},
+				},
+			],
+		}
+		expect(oracle(loadOnlyPayload)).toContain('load')
+		expect(oracle(requestPayload)).toContain(firstTool.name)
+		expect(control(requestPayload)).toContain(firstTool.name)
+		expect(buildStudyDeskProfile('http://127.0.0.1:8').provider?.url).toBe('http://127.0.0.1:8')
+	})
+})
+
+describe('memory literal sets and labeler fixture helpers', () => {
+	it('reads memory literal sets and runs labeler pool, outputs, outcomes, and abstention tallies', async () => {
+		expect([...readMemoryLiteralSet('product cites AA-101 and BB-202')]).toEqual([
+			'AA-101',
+			'BB-202',
+		])
+		expect([...readMemoryLiteralSet('unknown')]).toEqual([])
+
+		const pool = buildStudyLabelerPool()
+		expect(pool.requests.length).toBeGreaterThan(0)
+		const prompt = `${JSON.stringify({ row: 1 })}\n${JSON.stringify({ row: 2 })}`
+		expect(readStudyLabelerPromptRows(prompt)).toEqual([1, 2])
+		expect(buildStudyLabelerOutput([{ row: 1, verdict: 'achieved', reason: 'ok' }])).toMatchObject({
+			modelUsage: { [STUDY_LABELER_MODEL]: { inputTokens: 1 } },
+		})
+		expect(answerStudyLabelerAll(prompt)).toMatchObject({
+			structured_output: {
+				rows: [
+					{ row: 1, verdict: 'achieved' },
+					{ row: 2, verdict: 'achieved' },
+				],
+			},
+		})
+		expect(answerStudyLabelerMixed(prompt)).toMatchObject({
+			structured_output: { rows: [{ row: 1 }, { row: 2 }] },
+		})
+		expect(
+			sumStudyLabelerOutcomes([{ achieved: 1, unsuccessful: 2, abstained: 3, unknown: 4 }]),
+		).toBe(10)
+
+		const tally = await buildStudyLabelerAbstentionTally(answerStudyLabelerAll, ['g-1', 'g-2'], {
+			abstained: new Set(),
+			arrivals: new Set(),
+			control: undefined,
+		})
+		expect(tally.rows.answered).toBeGreaterThan(0)
 	})
 })

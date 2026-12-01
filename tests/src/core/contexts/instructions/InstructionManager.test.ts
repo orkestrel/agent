@@ -113,14 +113,14 @@ describe('InstructionManager — ordering', () => {
 })
 
 describe('InstructionManager — build contract', () => {
-	it('render returns the instruction content', () => {
+	it('returns the instruction content from render', () => {
 		const manager = new InstructionManager()
 		const instruction = manager.add({ name: 'tone', content: 'Be concise.' })
 
 		expect(manager.render(instruction)).toBe('Be concise.')
 	})
 
-	it('open is a stable section header', () => {
+	it('exposes a stable section header on open', () => {
 		const manager = new InstructionManager()
 
 		expect(manager.open).toBe('## Instructions')
@@ -128,7 +128,7 @@ describe('InstructionManager — build contract', () => {
 })
 
 describe('InstructionManager — manager-options format override', () => {
-	it('open / render consult the options override when set, else built-in', () => {
+	it('consults the options override when set on open and render, else built-in', () => {
 		const manager = new InstructionManager({
 			format: { open: '<<rules>>', render: (one) => `- ${one.content}` },
 		})
@@ -144,7 +144,7 @@ describe('InstructionManager — manager-options format override', () => {
 		expect(plain.render(two)).toBe('Be terse.')
 	})
 
-	it('a partial override falls back per-member to the built-in', () => {
+	it('falls back per-member to the built-in when given a partial override', () => {
 		// Only `render` overridden ⇒ the header is still the built-in; only the rendering changes.
 		const manager = new InstructionManager({ format: { render: (one) => `* ${one.content}` } })
 		const one = manager.add({ name: 'tone', content: 'Be terse.' })
@@ -324,7 +324,7 @@ describe('InstructionManager — emitter (the push observation surface)', () => 
 		expect(add.calls[0]?.[0]?.name).toBe('a')
 	})
 
-	it('EMIT SAFETY: a throwing add listener cannot corrupt the registry, and routes to the error handler', () => {
+	it('isolates a throwing add listener so it cannot corrupt the registry and routes to the error handler', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const manager = new InstructionManager({ error: errors.handler })
 		manager.emitter.on('add', () => {
@@ -342,7 +342,7 @@ describe('InstructionManager — emitter (the push observation surface)', () => 
 		expect(manager.count).toBe(2)
 	})
 
-	it('EMIT SAFETY: a throwing error handler neither escapes nor recurses', () => {
+	it('contains a throwing error handler so it neither escapes nor recurses', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const manager = new InstructionManager({
 			error: (error, event) => {

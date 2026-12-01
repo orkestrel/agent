@@ -75,7 +75,7 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(manager.active).toBeUndefined()
 	})
 
-	it('add() mints a Conversation, stores it, and returns it', () => {
+	it('mints a Conversation, stores it, and returns it on add()', () => {
 		const manager = new ConversationManager()
 
 		const conversation = manager.add()
@@ -86,7 +86,7 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(manager.conversations()).toEqual([conversation])
 	})
 
-	it('add({ id }) uses the supplied id', () => {
+	it('uses the supplied id on add({ id })', () => {
 		const manager = new ConversationManager()
 
 		const conversation = manager.add({ id: 'fixed' })
@@ -95,13 +95,13 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(manager.conversation('fixed')).toBe(conversation)
 	})
 
-	it('conversation(id) returns undefined for an unknown id', () => {
+	it('returns undefined from conversation(id) for an unknown id', () => {
 		const manager = new ConversationManager()
 
 		expect(manager.conversation('nope')).toBeUndefined()
 	})
 
-	it('conversations() lists in insertion order', () => {
+	it('lists conversations in insertion order', () => {
 		const manager = new ConversationManager()
 		const a = manager.add({ id: 'a' })
 		const b = manager.add({ id: 'b' })
@@ -110,7 +110,7 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(manager.conversations()).toEqual([a, b, c])
 	})
 
-	it('add({ on, snapshot }) restores the snapshot silently and wires the hooks into the conversation', () => {
+	it('restores the snapshot silently and wires hooks into the conversation on add({ on, snapshot })', () => {
 		const added = createRecorder<ConversationEventMap['add']>()
 		const manager = new ConversationManager()
 
@@ -127,7 +127,7 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(added.calls).toEqual([[later]])
 	})
 
-	it('add({ error }) routes a throwing add listener to the supplied handler', () => {
+	it('routes a throwing add listener to the supplied handler on add({ error })', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const boom = new Error('observer boom')
 		const manager = new ConversationManager()
@@ -146,7 +146,7 @@ describe('ConversationManager — add / accessors / count', () => {
 		expect(errors.calls).toEqual([[boom, 'add']])
 	})
 
-	it('a re-add of a live id refuses with ID and keeps the first (no silent overwrite)', () => {
+	it('refuses a re-add of a live id with ID and keeps the first without overwriting', () => {
 		const manager = new ConversationManager()
 		const first = manager.add({ id: 'dup' })
 		const error = captureError(() => manager.add({ id: 'dup' }))
@@ -158,7 +158,7 @@ describe('ConversationManager — add / accessors / count', () => {
 })
 
 describe('ConversationManager — active pointer + switch + auto-activate', () => {
-	it('the FIRST add auto-activates; a later add leaves active unchanged', () => {
+	it('auto-activates the first add and leaves active unchanged on a later add', () => {
 		const manager = new ConversationManager()
 
 		const first = manager.add({ id: 'a' })
@@ -169,7 +169,7 @@ describe('ConversationManager — active pointer + switch + auto-activate', () =
 		expect(second).not.toBe(first)
 	})
 
-	it('switch(id) re-points active and returns it', () => {
+	it('re-points active and returns it on switch(id)', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 		const b = manager.add({ id: 'b' })
@@ -180,7 +180,7 @@ describe('ConversationManager — active pointer + switch + auto-activate', () =
 		expect(manager.active).toBe(b)
 	})
 
-	it('switch(unknownId) returns undefined and leaves active unchanged', () => {
+	it('returns undefined and leaves active unchanged on switch(unknownId)', () => {
 		const manager = new ConversationManager()
 		const a = manager.add({ id: 'a' })
 
@@ -188,7 +188,7 @@ describe('ConversationManager — active pointer + switch + auto-activate', () =
 		expect(manager.active).toBe(a) // unchanged — lenient, no throw
 	})
 
-	it('the active pointer holds through a refused re-add of the active id (live lookup, never stale)', () => {
+	it('holds the active pointer through a refused re-add of the active id', () => {
 		const manager = new ConversationManager()
 		const first = manager.add({ id: 'a' }) // active
 
@@ -198,7 +198,7 @@ describe('ConversationManager — active pointer + switch + auto-activate', () =
 })
 
 describe('ConversationManager — remove (single + batch) / clear', () => {
-	it('remove(id) drops one and reports whether any was removed', () => {
+	it('drops one conversation and reports whether any was removed on remove(id)', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 		manager.add({ id: 'b' })
@@ -210,7 +210,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.conversation('b')).toBeDefined()
 	})
 
-	it('remove(ids[]) drops a batch — true only when EVERY supplied id was removed', () => {
+	it('drops a batch on remove(ids[]) and returns true only when every supplied id was removed', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 		manager.add({ id: 'b' })
@@ -226,7 +226,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.count).toBe(0)
 	})
 
-	it('remove(ids[]) of only-absent ids returns false', () => {
+	it('returns false on remove(ids[]) when only absent ids are supplied', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 
@@ -234,7 +234,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.count).toBe(1)
 	})
 
-	it('removing the ACTIVE conversation clears active', () => {
+	it('clears active when removing the active conversation', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' }) // auto-active
 		manager.add({ id: 'b' })
@@ -243,7 +243,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.active).toBeUndefined() // the active one was removed
 	})
 
-	it('removing a NON-active conversation leaves active intact', () => {
+	it('leaves active intact when removing a non-active conversation', () => {
 		const manager = new ConversationManager()
 		const a = manager.add({ id: 'a' }) // auto-active
 		manager.add({ id: 'b' })
@@ -252,7 +252,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.active).toBe(a) // still pointing at a
 	})
 
-	it('removing the active in a BATCH clears active', () => {
+	it('clears active when removing the active conversation in a batch', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' }) // auto-active
 		manager.add({ id: 'b' })
@@ -261,7 +261,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 		expect(manager.active).toBeUndefined()
 	})
 
-	it('clear empties the registry and clears active', () => {
+	it('empties the registry and clears active on clear()', () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 		manager.add({ id: 'b' })
@@ -275,7 +275,7 @@ describe('ConversationManager — remove (single + batch) / clear', () => {
 })
 
 describe('ConversationManager — created conversations are independent', () => {
-	it('each conversation holds its own messages and judgments', () => {
+	it('holds separate messages and judgments per conversation', () => {
 		const manager = new ConversationManager()
 		const a = manager.add({ id: 'a' })
 		const b = manager.add({ id: 'b' })
@@ -290,7 +290,7 @@ describe('ConversationManager — created conversations are independent', () => 
 })
 
 describe('ConversationManager — durable open / save (the optional store seam)', () => {
-	it('open(id) activates an ALREADY-registered conversation WITHOUT a store hit', async () => {
+	it('activates an already-registered conversation without a store hit on open(id)', async () => {
 		// The store holds a different 'b', and records every read, so a store-first open would show.
 		const memory = createMemoryConversationStore()
 		await memory.set({
@@ -312,7 +312,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(reads.calls).toEqual([])
 	})
 
-	it('open refuses a stored system role', async () => {
+	it('refuses a stored system role on open(id)', async () => {
 		const store = createMemoryConversationStore()
 		await store.set({
 			id: 'stored',
@@ -331,7 +331,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(manager.active).toBe(before)
 	})
 
-	it('open(id) keeps a conversation added under that id while the store read was pending', async () => {
+	it('keeps a conversation added under that id while the store read was pending on open(id)', async () => {
 		const store = createMemoryConversationStore()
 		await store.set({
 			id: 'a',
@@ -351,7 +351,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(live.messages().map(({ content }) => content)).toEqual(['live turn'])
 	})
 
-	it('two concurrent open(id) calls return the one registered instance', async () => {
+	it('returns the one registered instance for two concurrent open(id) calls', async () => {
 		const store = createMemoryConversationStore()
 		await store.set({ id: 'a', messages: [] })
 		const manager = new ConversationManager({ store })
@@ -364,7 +364,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(manager.count).toBe(1)
 	})
 
-	it('open(id) refuses a stored snapshot that names another id, and changes nothing', async () => {
+	it('refuses a stored snapshot that names another id on open(id) and changes nothing', async () => {
 		const foreign = createForeignConversationStore()
 		const manager = new ConversationManager({ store: foreign })
 		const b = manager.add({ id: 'b' })
@@ -378,7 +378,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(b.count).toBe(0)
 	})
 
-	it('open(id) refuses a stored judgment that is not finite', async () => {
+	it('refuses a stored judgment that is not finite on open(id)', async () => {
 		const driver = createMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: JUDGMENT_SNAPSHOT.id,
@@ -392,7 +392,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(manager.count).toBe(0)
 	})
 
-	it('open(id) refuses a stored row that carries sections, and leaves the registry unchanged', async () => {
+	it('refuses a stored row that carries sections on open(id) and leaves the registry unchanged', async () => {
 		const driver = createMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'legacy',
@@ -406,7 +406,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(manager.count).toBe(0)
 	})
 
-	it('open(id) HYDRATES from the store on a registry miss (messages and judgments restored)', async () => {
+	it('hydrates messages and judgments from the store on open(id) when missing from the registry', async () => {
 		const store = createMemoryConversationStore()
 		// Persist a conversation through one manager.
 		const source = new ConversationManager()
@@ -428,7 +428,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(opened).not.toBe(original)
 	})
 
-	it('open into a NON-EMPTY registry activates the rehydrated conversation', async () => {
+	it('activates the rehydrated conversation when opening into a non-empty registry', async () => {
 		const store = createMemoryConversationStore()
 		const seed = new ConversationManager()
 		const persisted = seed.add({ id: 'stored' })
@@ -444,18 +444,18 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(manager.active?.id).toBe('stored')
 	})
 
-	it('open(unknownId) with a store MISS returns undefined (lenient)', async () => {
+	it('returns undefined on open(unknownId) with a store miss', async () => {
 		const store = createMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		expect(await manager.open('never-stored')).toBeUndefined()
 	})
 
-	it('open(unknownId) with NO store returns undefined (lenient)', async () => {
+	it('returns undefined on open(unknownId) with no store', async () => {
 		const manager = new ConversationManager()
 		expect(await manager.open('ghost')).toBeUndefined()
 	})
 
-	it('save(id) persists a registered conversation, and a FRESH manager opens it back', async () => {
+	it('persists a registered conversation on save(id) so a fresh manager opens it back', async () => {
 		const store = createMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		const conversation = seedConversation(manager, 'doc')
@@ -468,7 +468,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(opened?.snapshot()).toEqual(conversation.snapshot())
 	})
 
-	it('save(id) re-save UPSERTS the latest snapshot', async () => {
+	it('upserts the latest snapshot on re-save with save(id)', async () => {
 		const store = createMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		const conversation = manager.add({ id: 'evolving' })
@@ -483,13 +483,13 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		expect(snapshot?.messages.map((one) => one.content)).toEqual(['one', 'two'])
 	})
 
-	it('save with NO store is a no-op false', async () => {
+	it('returns false without storing when saving with no store', async () => {
 		const manager = new ConversationManager()
 		manager.add({ id: 'a' })
 		expect(await manager.save('a')).toBe(false)
 	})
 
-	it('save of an UNKNOWN id (with a store) is a no-op false', async () => {
+	it('returns false when saving an unknown id with a store', async () => {
 		const store = createMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		expect(await manager.save('missing')).toBe(false)

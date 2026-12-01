@@ -11,6 +11,7 @@ import type {
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import {
 	AGENT_AUTHORITY,
+	answerAskedFrame,
 	createAgentTurn,
 	createMessage,
 	AccessedAgentResult,
@@ -844,7 +845,7 @@ describe('estimateMessages', () => {
 		)
 	})
 
-	it('does not add a calls estimate for an empty calls array', () => {
+	it('omits a calls estimate for an empty calls array', () => {
 		const withEmptyCalls: Message = { id: 'm', role: 'assistant', content: '', calls: [] }
 		expect(estimateMessages([withEmptyCalls])).toBe(MESSAGE_TOKEN_OVERHEAD)
 	})
@@ -942,7 +943,7 @@ describe('measureMessage', () => {
 		expect(estimateMessages(MESSAGE_MEASURE_CASES.map((entry) => entry.message))).toBe(2673)
 	})
 
-	it('neither mutates nor retains the measured message', () => {
+	it('never mutates or retains the measured message', () => {
 		const message: Message = Object.freeze({
 			id: 'm',
 			role: 'assistant',
@@ -1001,7 +1002,7 @@ describe('measureRequest', () => {
 		])
 	})
 
-	it('neither mutates nor retains the measured request', () => {
+	it('never mutates or retains the measured request', () => {
 		const request: ProviderRequest = Object.freeze({
 			messages: Object.freeze([createMessage('hello')]),
 			tools: Object.freeze([Object.freeze({ name: 'lookup' })]),
@@ -1511,7 +1512,7 @@ describe('denyCall — the synthesized denial result', () => {
 		})
 	})
 
-	it('JSON-escapes a name holding a quote', () => {
+	it('escapes a name holding a quote as JSON', () => {
 		expect(denyCall(createToolCall({ name: 'a"b' }), 'no')).toMatchObject({
 			error: '"a\\"b" did not run: no',
 		})
@@ -1588,7 +1589,7 @@ describe('resolveDecision — the consequential floor', () => {
 			definition: undefined,
 			expected: 'ask',
 		},
-	] as const)('$label', ({ verdict, definition, expected }) => {
+	] as const)('resolves %s ($label)', ({ verdict, definition, expected }) => {
 		const decision = { zone: 'z', verdict, reason: 'why' }
 		expect(resolveDecision(decision, definition)).toEqual({
 			zone: 'z',
@@ -1858,7 +1859,7 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 		const run = asked.agent.stream({ timeout: 2_000 })
 		for await (const frame of agentStreamToFrames(run, approver)) {
 			frames.handler(frame)
-			if (frame.category === 'ask') approver.answer({ id: frame.id, approved: true })
+			answerAskedFrame(frame, approver)
 		}
 
 		const seen = frames.calls.map(([frame]) => frame)
@@ -1975,7 +1976,7 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 
 		for await (const frame of agentStreamToFrames(agent.stream({ timeout: 2_000 }), approver)) {
 			frames.handler(frame)
-			if (frame.category === 'ask') approver.answer({ id: frame.id, approved: true })
+			answerAskedFrame(frame, approver)
 		}
 
 		const seen = frames.calls.map(([frame]) => frame)
@@ -2118,7 +2119,7 @@ describe('requireWorkspace', () => {
 })
 
 describe('filterAdvertisedTools', () => {
-	it.each(HOLD_CASES)('$name', ({ names, shown, expected }) => {
+	it.each(HOLD_CASES)('filters advertised tools for $name', ({ names, shown, expected }) => {
 		expect(
 			filterAdvertisedTools(HOLD_DEFINITIONS, names, HOLD_SKILLS, shown).map(
 				(definition) => definition.name,
@@ -2183,13 +2184,13 @@ describe('describeCandidates', () => {
 })
 
 describe('matchesPlainLine', () => {
-	it.each(PLAIN_LINE_CASES)('$name', ({ text, plain }) => {
+	it.each(PLAIN_LINE_CASES)('matches plain line for $name', ({ text, plain }) => {
 		expect(matchesPlainLine(text)).toBe(plain)
 	})
 })
 
 describe('matchesHeadLists', () => {
-	it.each(HEAD_LIST_CASES)('$name', ({ left, right, matched }) => {
+	it.each(HEAD_LIST_CASES)('matches head lists for $name', ({ left, right, matched }) => {
 		expect(matchesHeadLists(left, right)).toBe(matched)
 		expect(matchesHeadLists(right, left)).toBe(matched)
 	})
@@ -2281,7 +2282,7 @@ describe('resolveDisclosure', () => {
 })
 
 describe('collectDisclosure — the derivation table (claim 2.3)', () => {
-	it.each(DISCLOSURE_CASES)('$name', ({ messages, expected }) => {
+	it.each(DISCLOSURE_CASES)('derives disclosure for $name', ({ messages, expected }) => {
 		expect(collectDisclosure(createStoredConversation(messages), BUILTIN_NAMES)).toStrictEqual(
 			expected,
 		)
@@ -2293,7 +2294,7 @@ describe('collectDisclosure — the derivation table (claim 2.3)', () => {
 		expect(Object.keys(disclosure)).toEqual(['skills'])
 	})
 
-	it('a conversation restored from its stored snapshot derives the same value', () => {
+	it('derives the same value for a conversation restored from its stored snapshot', () => {
 		const conversation = createStoredConversation([
 			...DISCLOSURE_LOAD_BILLING,
 			...DISCLOSURE_LOAD_CLAIMS,
@@ -2308,7 +2309,7 @@ describe('collectDisclosure — the derivation table (claim 2.3)', () => {
 		expect(restored.messages()).toEqual(conversation.messages())
 	})
 
-	it('a host that removes the tool message of a load removes its call group and unloads it', () => {
+	it('removes the call group and unloads it when a host removes the tool message of a load', () => {
 		const conversation = createStoredConversation([
 			...DISCLOSURE_LOAD_BILLING,
 			...DISCLOSURE_LOAD_CLAIMS,
@@ -2321,7 +2322,7 @@ describe('collectDisclosure — the derivation table (claim 2.3)', () => {
 })
 
 describe('collectDisclosure — over what the loop stores', () => {
-	it.each(DISCLOSURE_LOOP_CASES)('$name', async (row) => {
+	it.each(DISCLOSURE_LOOP_CASES)('derives stored disclosure for $name', async (row) => {
 		const { conversation, recorded, contents } = await executeDisclosureLoop(row)
 		// Two mechanisms agree: the derivation and the handlers' own record of what succeeded.
 		expect(recorded).toStrictEqual(row.expected)
@@ -2332,15 +2333,23 @@ describe('collectDisclosure — over what the loop stores', () => {
 })
 
 describe('collectDisclosure — the arguments as the tool door admits them', () => {
-	it.each(ADMITTED_DISCLOSURE_CASES)('$name', ({ messages, expected }) => {
-		expect(collectDisclosure(createStoredConversation(messages), BUILTIN_NAMES)).toStrictEqual(
-			expected,
-		)
-	})
+	it.each(ADMITTED_DISCLOSURE_CASES)(
+		'derives admitted disclosure for $name',
+		({ messages, expected }) => {
+			expect(collectDisclosure(createStoredConversation(messages), BUILTIN_NAMES)).toStrictEqual(
+				expected,
+			)
+		},
+	)
 })
 
 describe('collectDisclosure — only the built-ins a run enables count', () => {
-	it.each(ENABLED_DISCLOSURE_CASES)('$name', ({ messages, builtins, expected }) => {
-		expect(collectDisclosure(createStoredConversation(messages), builtins)).toStrictEqual(expected)
-	})
+	it.each(ENABLED_DISCLOSURE_CASES)(
+		'derives enabled disclosure for $name',
+		({ messages, builtins, expected }) => {
+			expect(collectDisclosure(createStoredConversation(messages), builtins)).toStrictEqual(
+				expected,
+			)
+		},
+	)
 })

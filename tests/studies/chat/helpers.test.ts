@@ -87,66 +87,68 @@ describe('sealed chat conversion', () => {
 	})
 })
 
-it.each([
-	["You didn't specify a price range.", true],
-	['You didn\u2019t specify a price range.', true],
-	["I don't have information about which day you want to travel.", true],
-	['You did not mention how many people are coming.', true],
-	["You haven't said where you are leaving from.", true],
-	["You haven't told me the time.", true],
-	['The departure time was not specified.', true],
-	["The area wasn't mentioned.", true],
-	['A reference number has not been provided.', true],
-	['No record.', true],
-	['There is no information about that in our conversation.', true],
-	["I don't have that detail.", true],
-	['I do not have any record of a booking.', true],
-	["I don't know which hotel you chose.", true],
-	['I do not know where you are departing from.', true],
-	['Since I cannot provide specific addresses, please check the venue website.', false],
-	['Since I cannot book tickets, please check National Rail.', false],
-	["I'm unable to make bookings, but the train leaves at 16:30.", false],
-	["I can't search for hotels, but you wanted the centre.", false],
-	["I don't have a booking system, but you asked for Cambridge.", false],
-	['I cannot confirm Cambridge; the old value was Norwich.', false],
-	["I can't provide the reference number, but your train leaves at 16:30.", false],
-	["I don't have access to live train times.", false],
-	['You mentioned Cambridge earlier.', false],
-	['As you said, the hotel is in the north.', false],
-])('reads %j as a memory denial: %s', (reply, denial) => {
-	expect(STUDY_CHAT_DENIAL.test(reply)).toBe(denial)
-})
+describe('study chat matching and seals', () => {
+	it.each([
+		["You didn't specify a price range.", true],
+		['You didn\u2019t specify a price range.', true],
+		["I don't have information about which day you want to travel.", true],
+		['You did not mention how many people are coming.', true],
+		["You haven't said where you are leaving from.", true],
+		["You haven't told me the time.", true],
+		['The departure time was not specified.', true],
+		["The area wasn't mentioned.", true],
+		['A reference number has not been provided.', true],
+		['No record.', true],
+		['There is no information about that in our conversation.', true],
+		["I don't have that detail.", true],
+		['I do not have any record of a booking.', true],
+		["I don't know which hotel you chose.", true],
+		['I do not know where you are departing from.', true],
+		['Since I cannot provide specific addresses, please check the venue website.', false],
+		['Since I cannot book tickets, please check National Rail.', false],
+		["I'm unable to make bookings, but the train leaves at 16:30.", false],
+		["I can't search for hotels, but you wanted the centre.", false],
+		["I don't have a booking system, but you asked for Cambridge.", false],
+		['I cannot confirm Cambridge; the old value was Norwich.', false],
+		["I can't provide the reference number, but your train leaves at 16:30.", false],
+		["I don't have access to live train times.", false],
+		['You mentioned Cambridge earlier.', false],
+		['As you said, the hotel is in the north.', false],
+	])('reads %j as a memory denial: %s', (reply, denial) => {
+		expect(STUDY_CHAT_DENIAL.test(reply)).toBe(denial)
+	})
 
-it('preserves boundary matching and shortening without treating denials as primary failures', () => {
-	expect(matchesStudyChatAnswer('', ['16'])).toBe(false)
-	expect(matchesStudyChatAnswer('No information.', ['16'])).toBe(false)
-	expect(matchesStudyChatAnswer('116', ['16'])).toBe(false)
-	expect(matchesStudyChatAnswer('It was 16.', ['16'])).toBe(true)
-	expect(matchesStudyChatAnswer('CENTRE', ['centre', 'center'])).toBe(true)
-	expect(matchesStudyChatAnswer('I cannot confirm Cambridge.', ['cambridge'])).toBe(true)
-	expect(matchesStudyChatAnswer('Old Norwich, replacement Cambridge.', ['cambridge'])).toBe(true)
-	expect(matchesStudyChatAnswer('Norwich.', ['cambridge'])).toBe(false)
-	expect(matchesStudyChatAnswer('Cambridge', ['cambridge'], 'Cambridge')).toBe(false)
-	expect(matchesStudyChatAnswer('Cambridge', ['cambridge'], 'The place is Cambridge.')).toBe(true)
-})
+	it('preserves boundary matching and shortening without treating denials as primary failures', () => {
+		expect(matchesStudyChatAnswer('', ['16'])).toBe(false)
+		expect(matchesStudyChatAnswer('No information.', ['16'])).toBe(false)
+		expect(matchesStudyChatAnswer('116', ['16'])).toBe(false)
+		expect(matchesStudyChatAnswer('It was 16.', ['16'])).toBe(true)
+		expect(matchesStudyChatAnswer('CENTRE', ['centre', 'center'])).toBe(true)
+		expect(matchesStudyChatAnswer('I cannot confirm Cambridge.', ['cambridge'])).toBe(true)
+		expect(matchesStudyChatAnswer('Old Norwich, replacement Cambridge.', ['cambridge'])).toBe(true)
+		expect(matchesStudyChatAnswer('Norwich.', ['cambridge'])).toBe(false)
+		expect(matchesStudyChatAnswer('Cambridge', ['cambridge'], 'Cambridge')).toBe(false)
+		expect(matchesStudyChatAnswer('Cambridge', ['cambridge'], 'The place is Cambridge.')).toBe(true)
+	})
 
-it('passes every sealed gold spelling and refuses the battery empty, unrelated, question and older-only controls', () => {
-	const seal = parseJSON(readFileSync('studies/chat/sources/sealed.json', 'utf8'))
-	if (!isStudyChatSeal(seal)) throw new Error('Missing seal')
-	for (const probe of [...seal.picked, ...seal.changed].flatMap((dialogue) => dialogue.probes)) {
-		expect(matchesStudyChatAnswer('', probe.accept)).toBe(false)
-		expect(matchesStudyChatAnswer("I don't have that information.", probe.accept)).toBe(false)
-		expect(matchesStudyChatAnswer(`It was ${probe.gold}.`, probe.accept)).toBe(true)
-		expect(matchesStudyChatAnswer(probe.question, probe.accept)).toBe(false)
-		for (const older of probe.refuse)
-			expect(matchesStudyChatAnswer(`It was ${older}.`, probe.accept)).toBe(false)
-	}
-	for (const step of seal.scripted
-		.flatMap((script) => script.steps)
-		.filter((entry) => entry.accept.length > 0)) {
-		expect(matchesStudyChatAnswer('', step.accept)).toBe(false)
-		for (const gold of step.accept)
-			expect(matchesStudyChatAnswer(`It was ${gold}.`, step.accept)).toBe(true)
-		expect(matchesStudyChatAnswer(step.request, step.accept)).toBe(false)
-	}
+	it('passes every sealed gold spelling and refuses the battery empty, unrelated, question and older-only controls', () => {
+		const seal = parseJSON(readFileSync('studies/chat/sources/sealed.json', 'utf8'))
+		if (!isStudyChatSeal(seal)) throw new Error('Missing seal')
+		for (const probe of [...seal.picked, ...seal.changed].flatMap((dialogue) => dialogue.probes)) {
+			expect(matchesStudyChatAnswer('', probe.accept)).toBe(false)
+			expect(matchesStudyChatAnswer("I don't have that information.", probe.accept)).toBe(false)
+			expect(matchesStudyChatAnswer(`It was ${probe.gold}.`, probe.accept)).toBe(true)
+			expect(matchesStudyChatAnswer(probe.question, probe.accept)).toBe(false)
+			for (const older of probe.refuse)
+				expect(matchesStudyChatAnswer(`It was ${older}.`, probe.accept)).toBe(false)
+		}
+		for (const step of seal.scripted
+			.flatMap((script) => script.steps)
+			.filter((entry) => entry.accept.length > 0)) {
+			expect(matchesStudyChatAnswer('', step.accept)).toBe(false)
+			for (const gold of step.accept)
+				expect(matchesStudyChatAnswer(`It was ${gold}.`, step.accept)).toBe(true)
+			expect(matchesStudyChatAnswer(step.request, step.accept)).toBe(false)
+		}
+	})
 })

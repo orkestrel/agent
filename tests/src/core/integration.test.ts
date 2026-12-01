@@ -13,6 +13,7 @@ import {
 import { parseJSONAs } from '@orkestrel/contract'
 import { createTool, createToolManager } from '@orkestrel/tool'
 import {
+	abortAfterFirstToken,
 	AGENT_AUTHORITY,
 	createRelayHop,
 	createScriptedProvider,
@@ -70,7 +71,7 @@ describe('in-process relay hop', () => {
 		})
 		expect(provider.entries).toBe(0)
 	})
-	it('round trips identified messages tools options deltas and the authoritative result', async () => {
+	it('transmits identified messages, tools, options, deltas, and the authoritative result intact', async () => {
 		const result = {
 			content: '<think>literal</think> answer',
 			thinking: 'reason',
@@ -262,7 +263,7 @@ describe('in-process relay hop', () => {
 // The agent runtime must compose any conforming provider through the abstract contract.
 
 describe('provider-agnosticism — a minimal provider drives the FULL loop', () => {
-	it('generate() returns the provider content + summed usage, not partial', async () => {
+	it('returns the provider content and summed usage without partial from generate()', async () => {
 		const agent = createAgent(
 			createScriptedProvider([{ content: 'hello from a fake', usage: INTEGRATION_USAGE }], {
 				name: 'alpha',
@@ -277,7 +278,7 @@ describe('provider-agnosticism — a minimal provider drives the FULL loop', () 
 		expect(result.usage).toEqual(INTEGRATION_USAGE)
 	})
 
-	it('stream() yields the provider deltas whose join equals the settled content (+ a usage chunk)', async () => {
+	it('yields the provider deltas whose join equals the settled content plus a usage chunk from stream()', async () => {
 		const agent = createAgent(
 			createScriptedProvider([{ content: 'one two three', usage: INTEGRATION_USAGE }], {
 				name: 'alpha',
@@ -342,7 +343,7 @@ describe('provider-agnosticism — a minimal provider drives the FULL loop', () 
 		expect(roles).toEqual(['user', 'assistant', 'tool', 'assistant'])
 	})
 
-	it('an abort mid-stream commits a PARTIAL of what the fake streamed (resolves, never rejects)', async () => {
+	it('commits a partial of streamed tokens and resolves without rejecting on mid-stream abort', async () => {
 		// A multi-delta turn; abort after the first token. The loop must settle partial with the
 		// accumulated deltas — the fake's signal-honouring stream supplies the partial, exactly
 		// like a real provider would.
@@ -355,14 +356,7 @@ describe('provider-agnosticism — a minimal provider drives the FULL loop', () 
 		agent.context.messages.add({ role: 'user', content: 'go' })
 
 		const stream = agent.stream()
-		const streamed: string[] = []
-		for await (const chunk of stream.events) {
-			if (chunk.category === 'token') {
-				streamed.push(chunk.content)
-				agent.abort()
-				break
-			}
-		}
+		const streamed = await abortAfterFirstToken(stream, agent)
 		const result = await stream.result
 
 		expect(result.partial).toBe(true)
@@ -374,7 +368,7 @@ describe('provider-agnosticism — a minimal provider drives the FULL loop', () 
 })
 
 describe('provider-agnosticism — drop-in swap (the runtime is indifferent to WHICH provider)', () => {
-	it('a manager-options format frames the system block the provider receives; an unframed manager sends the built-ins', async () => {
+	it('frames the system block the provider receives via manager options while unframed uses built-ins', async () => {
 		// A model's framing preference reaches the request through the instructions manager the
 		// agent receives, so one provider type sends XML framing from one agent and the built-in
 		// Markdown header from the other, through the real loop.

@@ -27,6 +27,8 @@ import type {
 	StudyDeclaration,
 	StudyInstall,
 	StudyInstallResult,
+	StudyLabelControl,
+	StudyLabelPool,
 	StudyLaunchResult,
 	StudyOllamaReplayInterface,
 	StudyResultView,
@@ -37,6 +39,11 @@ import type { StudyAttempt, StudyFailure, StudyRole, StudyRubric } from '@orkest
 import type { JSONValue } from '@orkestrel/contract'
 import type { StudyDeskAssertion } from '../studies/desk/types.js'
 import type { StudyMemoryArm, StudyMemoryInput } from '../studies/memory/index.js'
+import type {
+	StudyLabelerOutcomes,
+	StudyLabelerTally,
+	StudyLabelerTallyInput,
+} from '../studies/labeler.js'
 import {
 	arrayOf,
 	canonicalStringify,
@@ -73,9 +80,19 @@ import {
 	buildStudySelectors,
 	collectStudyOllamaModels,
 	createStudyInstall,
+	createStudyLabelPool,
+	createStudyLabelSheet,
+	encodeStudyJSON,
 	readStudyDeclaration,
 	readStudyResult,
 } from '@orkestrel/study/server'
+import {
+	STUDY_LABELER_MODEL,
+	STUDY_LABELER_VERDICTS,
+	buildStudyLabelerTally,
+	labelStudyPool,
+	resolveStudyLabelerPartition,
+} from '../studies/labeler.js'
 import {
 	STUDY_MEMORY_FILE,
 	STUDY_MEMORY_TEXT,
@@ -1653,6 +1670,11 @@ export const MEMORY_LITERALS: ReadonlyMap<string, ReadonlySet<string>> = Object.
 		['seed question only', new Set()],
 	]),
 )
+
+/** Looks up the literal id set associated with a memory carriage fixture text. */
+export function readMemoryLiteralSet(text: string): ReadonlySet<string> {
+	return MEMORY_LITERALS.get(text) ?? new Set()
+}
 
 /** Holds the carriage fixture: the referenced product with a prompt that carries it and a seed-only control prompt. */
 export const MEMORY_CARRIAGE = Object.freeze({
@@ -3508,4 +3530,168 @@ export function buildStudyDeskProfile(url: string): StudyProfile {
 		}),
 		record: undefined,
 	}
+}
+
+/** Marks the synthetic seal string kept out of labeler tallies. */
+export const STUDY_LABELER_SEAL = 'fictional-seal'
+
+/** Lists synthetic labeler trial rows for pool fixtures. */
+export const STUDY_LABELER_TRIALS = Object.freeze([
+	['neutral-trial-1', 'r1-s1-a1', 'records'],
+	['neutral-trial-2', 'r1-s1-a2', 'plain'],
+] as const)
+
+/** Lists default synthetic goals for labeler pool fixtures. */
+export const STUDY_LABELER_GOALS = Object.freeze(['g-1', 'g-2'] as const)
+
+/** Lists default synthetic classes for labeler pool fixtures. */
+export const STUDY_LABELER_CLASSES = Object.freeze(['facts', 'work'] as const)
+
+/** Holds synthetic authored controls for labeler pool fixtures. */
+export const STUDY_LABELER_CONTROLS: readonly StudyLabelControl[] = Object.freeze([
+	{
+		input: { prompt: 'CONTROL prompt one' },
+		product: { content: 'CONTROL product one' },
+		assertion: { criterion: 'CONTROL assertion one' },
+		verdict: 'achieved',
+	},
+	{
+		input: { prompt: 'CONTROL prompt two' },
+		product: { content: 'CONTROL product two' },
+		assertion: { criterion: 'CONTROL assertion two' },
+		verdict: 'unsuccessful',
+	},
+])
+
+/** Builds a synthetic blinded labeler pool across trials, goals, and classes. */
+export function buildStudyLabelerPool(
+	order = 'fictional-order',
+	goals: readonly string[] = STUDY_LABELER_GOALS,
+): StudyLabelPool {
+	const entries = STUDY_LABELER_TRIALS.flatMap(([neutral, , arm]) =>
+		goals.flatMap((goal) =>
+			STUDY_LABELER_CLASSES.map((name) => ({
+				neutral,
+				criterion: `neutral-${goal}-${name}`,
+				source: {
+					trial: STUDY_LABELER_TRIALS.find((row) => row[0] === neutral)?.[1] ?? '',
+					criterion: `${goal}-${name}`,
+				},
+				text: `FICTIONAL ${arm} ${goal} ${name}`,
+			})),
+		),
+	)
+	return createStudyLabelPool(
+		[
+			{
+				result: STUDY_LABELER_SEAL,
+				arm: 'endurance',
+				packet: encodeStudyJSON({
+					entries: entries.map((entry) => ({
+						trial: entry.neutral,
+						criterion: entry.criterion,
+						input: { prompt: `${entry.text} input` },
+						product: { content: `${entry.text} product` },
+						assertion: { criterion: `${entry.text} assertion` },
+					})),
+				}),
+				legend: encodeStudyJSON({
+					result: STUDY_LABELER_SEAL,
+					entries: entries.map((entry) => ({
+						trial: entry.neutral,
+						criterion: entry.criterion,
+						source: entry.source,
+					})),
+				}),
+			},
+		],
+		{
+			order,
+			controls: STUDY_LABELER_CONTROLS,
+			partition: resolveStudyLabelerPartition(goals),
+		},
+	)
+}
+
+/** Reads the row numbers a labeler prompt lists, one JSON row per line. */
+export function readStudyLabelerPromptRows(prompt: string): readonly number[] {
+	return prompt
+		.split('\n')
+		.filter((line) => line.startsWith('{'))
+		.map((line) => {
+			const value: unknown = JSON.parse(line)
+			if (typeof value !== 'object' || value === null || !('row' in value))
+				throw new Error('A prompt line holds no row')
+			return Number(value.row)
+		})
+}
+
+/** Builds a synthetic labeler CLI output payload for tests. */
+export function buildStudyLabelerOutput(
+	rows: readonly unknown[],
+	model = STUDY_LABELER_MODEL,
+): unknown {
+	return {
+		type: 'result',
+		subtype: 'success',
+		is_error: false,
+		modelUsage: { [model]: { inputTokens: 1 } },
+		structured_output: { rows },
+	}
+}
+
+/** Produces achieved verdicts for every row in a synthetic labeler prompt. */
+export function answerStudyLabelerAll(prompt: string): unknown {
+	return buildStudyLabelerOutput(
+		readStudyLabelerPromptRows(prompt).map((row) => ({
+			row,
+			verdict: 'achieved',
+			reason: `REASON ${String(row)}`,
+		})),
+	)
+}
+
+/** Cycles verdicts across rows in a synthetic labeler prompt so every verdict appears. */
+export function answerStudyLabelerMixed(prompt: string): unknown {
+	return buildStudyLabelerOutput(
+		readStudyLabelerPromptRows(prompt).map((row) => ({
+			row,
+			verdict: STUDY_LABELER_VERDICTS[row % STUDY_LABELER_VERDICTS.length] ?? 'unknown',
+			reason: `REASON ${String(row)}`,
+		})),
+	)
+}
+
+/** Sums every verdict outcome bucket across outcome summary rows. */
+export function sumStudyLabelerOutcomes(counts: readonly StudyLabelerOutcomes[]): number {
+	return counts.reduce(
+		(sum, count) => sum + count.achieved + count.unsuccessful + count.abstained + count.unknown,
+		0,
+	)
+}
+
+/** Labels a synthetic pool over the given goals and tallies it under abstention and arrival marks. */
+export async function buildStudyLabelerAbstentionTally(
+	answer: (prompt: string) => unknown,
+	goals: readonly string[],
+	marks: Pick<StudyLabelerTallyInput, 'abstained' | 'arrivals' | 'control'>,
+): Promise<StudyLabelerTally> {
+	const pool = buildStudyLabelerPool('fictional-order', goals)
+	const run = await labelStudyPool(pool, (prompt) => Promise.resolve(answer(prompt)))
+	return buildStudyLabelerTally({
+		study: 'endurance',
+		assessment: 'a'.repeat(64),
+		labeled: 'b'.repeat(64),
+		map: pool.map,
+		run,
+		sheet: createStudyLabelSheet(pool.map, [run.lane], {
+			created: '2026-11-20T00:00:00.000Z',
+			version: '1',
+			partial: true,
+		}),
+		arms: new Map(STUDY_LABELER_TRIALS.map(([, trial, arm]) => [trial, arm])),
+		lookups: new Map(),
+		scores: undefined,
+		...marks,
+	})
 }

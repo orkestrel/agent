@@ -72,7 +72,7 @@ describe('Instruction', () => {
 		expect(ids.size).toBe(3)
 	})
 
-	it('does not store the caller input object by reference (immutable)', () => {
+	it('avoids storing the caller input object by reference (immutable)', () => {
 		const input = { name: 'tone', content: 'original', priority: 1 }
 		const instruction = new Instruction(input)
 

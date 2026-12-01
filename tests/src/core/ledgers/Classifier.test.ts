@@ -1805,7 +1805,7 @@ describe('Classifier', () => {
 		expect(result.judgments.some((key) => key.includes(removed.id))).toBe(false)
 	})
 
-	it('an abort during a turn asks nothing more', async () => {
+	it('asks nothing more after an abort during a turn', async () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()
@@ -1822,7 +1822,7 @@ describe('Classifier', () => {
 		expect(judge.requests).toEqual([])
 	})
 
-	it('a scheduler that ignores its signal still ends on abort', async () => {
+	it('ends on abort even when a scheduler ignores its signal', async () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()
@@ -1841,7 +1841,7 @@ describe('Classifier', () => {
 		expect(scheduler.yields).toBe(1)
 	})
 
-	it('a scheduler fault returns the fault', async () => {
+	it('returns the fault when the scheduler faults', async () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()

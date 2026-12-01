@@ -160,7 +160,7 @@ describe('ScopeManager — emitter (the push observation surface)', () => {
 		expect(added.calls[0]?.[0]?.name).toBe('a')
 	})
 
-	it('EMIT SAFETY: a throwing add listener cannot corrupt the registry, and routes to the error handler', () => {
+	it('isolates a throwing add listener so it cannot corrupt the registry and routes to the error handler', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const manager = new ScopeManager({ error: errors.handler })
 		manager.emitter.on('add', () => {
@@ -178,7 +178,7 @@ describe('ScopeManager — emitter (the push observation surface)', () => {
 		expect(manager.count).toBe(2)
 	})
 
-	it('EMIT SAFETY: a throwing error handler neither escapes nor recurses', () => {
+	it('contains a throwing error handler so it neither escapes nor recurses', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const manager = new ScopeManager({
 			error: (error, event) => {

@@ -170,7 +170,7 @@ describe('Conversation — construction & accessors', () => {
 		expect(conversation.messages()).toEqual([turn])
 	})
 
-	it('add(batch) mints each id + returns the array; remove + clear drop stored messages', () => {
+	it('mints each id on add(batch) and drops stored messages on remove and clear', () => {
 		const conversation = new Conversation()
 
 		const messages = conversation.add([
@@ -278,7 +278,7 @@ describe('Conversation — search(query) is case-insensitive over every stored m
 })
 
 describe('Conversation — observation is side-effect-free', () => {
-	it('a throwing add listener is isolated + routed to the error handler; the message is still stored', () => {
+	it('isolates a throwing add listener to the error handler while still storing the message', () => {
 		const errors = createRecorder<readonly [error: unknown, event: string]>()
 		const conversation = new Conversation({
 			error: errors.handler,
@@ -467,7 +467,7 @@ describe('Conversation — snapshot() serializes id + messages + judgments (C-c)
 		expect(added.calls).toEqual([[later]])
 	})
 
-	it('snapshot() is pure JSON DATA — it survives a JSON round-trip identically', () => {
+	it('survives a JSON round-trip identically as pure JSON data from snapshot()', () => {
 		const conversation = new Conversation({ id: 'json' })
 		conversation.add([
 			{ role: 'user', content: 'a' },

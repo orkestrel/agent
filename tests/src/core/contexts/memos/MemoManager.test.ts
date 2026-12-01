@@ -128,7 +128,7 @@ describe('MemoManager — add & lookup', () => {
 		expect(manager.memo('tone')?.description).toBe('Bullet lists.')
 	})
 
-	it('re-adding unchanged text is a no-op', () => {
+	it('treats re-adding unchanged text as a no-op', () => {
 		const manager = new MemoManager()
 		const first = manager.add({
 			name: 'tone',
@@ -198,7 +198,7 @@ describe('MemoManager — add & lookup', () => {
 })
 
 describe('MemoManager — remove & clear', () => {
-	it('remove forgets the whole history, and a re-add starts fresh at the end', () => {
+	it('forgets the whole history on remove so a re-add starts fresh at the end', () => {
 		const manager = new MemoManager()
 		manager.add({ name: 'tone', description: 'Short replies.', content: 'v1' })
 		manager.add({ name: 'tone', description: 'Short replies.', content: 'v2' })

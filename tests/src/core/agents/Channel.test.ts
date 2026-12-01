@@ -25,7 +25,7 @@ describe('Channel — lost-wakeup (park then push)', () => {
 		expect(await drained).toEqual([1, 2])
 	})
 
-	it('does not lose a push that lands between two pulls', async () => {
+	it('retains a push that lands between two pulls without losing it', async () => {
 		const channel = new Channel<number>()
 		const iterator = channel.drain()
 		// First pull parks (buffer empty); a push wakes it and resolves with the value.
@@ -231,7 +231,7 @@ describe('Channel — close idempotence & end semantics', () => {
 		expect(await collect(channel.drain())).toEqual([1])
 	})
 
-	it('a fresh drain after a close ends immediately with no values', async () => {
+	it('ends immediately with no values on a fresh drain after a close', async () => {
 		const channel = new Channel<number>()
 		channel.close()
 		// First drain ends empty; a second, fresh drain also ends empty (closed is sticky).
@@ -250,7 +250,7 @@ describe('Channel — close idempotence & end semantics', () => {
 		expect((await iterator.next()).done).toBe(true)
 	})
 
-	it('signal with no parked reader is a no-op (push then later drain still sees it)', async () => {
+	it('treats signal with no parked reader as a no-op so a later drain still sees a push', async () => {
 		const channel = new Channel<number>()
 		// `push` signals with no reader parked yet — the buffer/flags hold the state, so a
 		// drain started afterwards reads them without having missed the signal.

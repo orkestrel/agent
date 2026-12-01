@@ -7,10 +7,9 @@ import { describe, expect, it } from 'vitest'
 import { createStudyAdapter, isStudyDeskInput } from '../../../studies/desk/index.js'
 import { buildStudyDeskProfile, collectStudyDeskAnswers } from '../../setupStudy.js'
 
-const declaration = await readStudyDeclaration(resolve('.'), 'disclosure')
-
 describe('the disclosure declaration', () => {
-	it('declares the two arms over seven conversations of six requests, one repetition, with no qualification', () => {
+	it('declares the two arms over seven conversations of six requests, one repetition, with no qualification', async () => {
+		const declaration = await readStudyDeclaration(resolve('.'), 'disclosure')
 		expect(declaration.definition).toMatchObject({
 			purpose: 'mechanism',
 			driver: 'desk',
@@ -38,7 +37,8 @@ describe('the disclosure declaration', () => {
 		])
 	})
 
-	it('names one tool in the goal area for every request, and keeps the tool out of the goal input', () => {
+	it('names one tool in the goal area for every request, and keeps the tool out of the goal input', async () => {
+		const declaration = await readStudyDeclaration(resolve('.'), 'disclosure')
 		expect(declaration.rubric.criteria).toHaveLength(42)
 		const answers = collectStudyDeskAnswers(declaration)
 		expect(answers.size).toBe(42)
@@ -56,7 +56,8 @@ describe('the disclosure declaration', () => {
 		).toHaveLength(7)
 	})
 
-	it('validates through the adapter, and refuses another purpose, an undeclared arm, or a tool outside its area', () => {
+	it('validates through the adapter, and refuses another purpose, an undeclared arm, or a tool outside its area', async () => {
+		const declaration = await readStudyDeclaration(resolve('.'), 'disclosure')
 		const adapter = createStudyAdapter()
 		const profile = buildStudyDeskProfile('http://127.0.0.1:9')
 		const input = { ...declaration, profile }

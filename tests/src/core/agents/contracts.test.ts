@@ -24,7 +24,7 @@ import {
 // guard, the parser, and the generator agreeing.
 
 describe('agent wire contracts', () => {
-	it.each(AGENT_JOB_CASES)('job: $name', ({ value, admitted }) => {
+	it.each(AGENT_JOB_CASES)('validates job `$name`', ({ value, admitted }) => {
 		expect(agentJobContract.is(value)).toBe(admitted)
 	})
 

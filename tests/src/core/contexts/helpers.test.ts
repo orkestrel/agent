@@ -334,7 +334,7 @@ describe('intersectFilters — the scope layers composed list by list', () => {
 		expect(intersectFilters({ memos: ['tone'] }, { memos: [] })).toStrictEqual({ memos: [] })
 	})
 
-	it('can only tighten: a key one side excludes never returns', () => {
+	it('tightens only so a key one side excludes never returns', () => {
 		const parent = { tools: ['read'] }
 		const child = { tools: ['read', 'write'] }
 		expect(intersectFilters(parent, child).tools).toEqual(['read'])

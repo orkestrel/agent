@@ -17,7 +17,7 @@ import { createScratch, destroyScratch } from '@orkestrel/test/server'
 import { appendFileSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { resolve, join } from 'node:path'
-import { expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { StudyChatDriver } from '../../../studies/chat/drivers/StudyChatDriver.js'
 import { buildStudyChatRoles, buildStudyChatSummary } from '../../../studies/chat/helpers.js'
 import { StudyChatJudge } from '../../../studies/chat/judges/StudyChatJudge.js'
@@ -34,272 +34,274 @@ import {
 	buildMemoryCall,
 } from '../../setupStudy.js'
 
-it('preserves the battery effective agent wire through Study', async () => {
-	const direct = await createMemoryFixture(
-		new MemoryScript([...STUDY_MEMORY_CALIBRATION, buildMemoryCall('lookup', { id: 'OR-7' })]),
-	)
-	const captured = await createMemoryFixture(
-		new MemoryScript([...STUDY_MEMORY_CALIBRATION, buildMemoryCall('lookup', { id: 'OR-7' })]),
-	)
-	try {
-		const fixture = buildStudyChatProfile('full', captured.url)
-		const { scenarios } = await readStudyDeclaration(resolve('.'), 'chat')
-		const scenario = scenarios.find((entry) => entry.id === 'script-or-7')
-		if (scenario === undefined) throw new Error('Missing conversation')
-		await runStudyChatDirect(direct.url, scenario.goals.slice(0, 2), 19968)
-		const driver = new StudyChatDriver({
-			...STUDY_MEMORY_MODULES,
-			profile: fixture,
-			directory: resolve('.'),
-		})
-		const session = await driver.open(
-			{ id: 'r1-s1-a1', scenario: scenario.id, arm: 'records', repetition: 1 },
-			new AbortController().signal,
+describe('study chat integration', () => {
+	it('preserves the battery effective agent wire through Study', async () => {
+		const direct = await createMemoryFixture(
+			new MemoryScript([...STUDY_MEMORY_CALIBRATION, buildMemoryCall('lookup', { id: 'OR-7' })]),
 		)
-		const context = createMemoryContext(fixture)
+		const captured = await createMemoryFixture(
+			new MemoryScript([...STUDY_MEMORY_CALIBRATION, buildMemoryCall('lookup', { id: 'OR-7' })]),
+		)
 		try {
-			for (const goal of scenario.goals.slice(0, 2))
-				expect(await session.execute(goal, context.context)).toMatchObject({ partial: false })
-			expect(
-				captured.requests
-					.filter((request) => ['/api/chat', '/api/generate'].includes(request.path))
-					.map((request) => ({ path: request.path, body: parseJSON(request.body) })),
-			).toEqual(
-				direct.requests.map((request) => ({ path: request.path, body: parseJSON(request.body) })),
+			const fixture = buildStudyChatProfile('full', captured.url)
+			const { scenarios } = await readStudyDeclaration(resolve('.'), 'chat')
+			const scenario = scenarios.find((entry) => entry.id === 'script-or-7')
+			if (scenario === undefined) throw new Error('Missing conversation')
+			await runStudyChatDirect(direct.url, scenario.goals.slice(0, 2), 19968)
+			const driver = new StudyChatDriver({
+				...STUDY_MEMORY_MODULES,
+				profile: fixture,
+				directory: resolve('.'),
+			})
+			const session = await driver.open(
+				{ id: 'r1-s1-a1', scenario: scenario.id, arm: 'records', repetition: 1 },
+				new AbortController().signal,
 			)
-			expect(
-				captured.requests.filter((request) => request.path === '/api/chat').length,
-			).toBeGreaterThan(2)
-			expect(Object.keys(buildStudyChatRoles(fixture))).toEqual(['agent'])
-		} finally {
-			await session.close()
-			context.close()
-		}
-	} finally {
-		await direct.destroy()
-		await captured.destroy()
-	}
-})
-
-it('fails the trial when a question reaches the judge the chat treatment never composes', async () => {
-	const captured = await createMemoryFixture()
-	try {
-		const fixture = buildStudyChatProfile('full', captured.url)
-		const context = createMemoryContext(fixture)
-		const transport = new StudyOllamaTransport({
-			url: captured.url,
-			room: fixture.room,
-			limit: fixture.bounds.request,
-			metadata: { calls: 64, bytes: 67108864, duration: 600000 },
-			models: buildStudyOllamaModels(fixture.provider),
-			roles: buildStudyChatRoles(fixture),
-			signal: new AbortController().signal,
-			observe: true,
-			extract: extractTiming,
-		})
-		try {
-			transport.prepare({ goal: 'turn-1', context: context.context, checkpoint: undefined })
-			const request = {
-				state: 'The customer requested a hotel.',
-				questions: {
-					category: { form: 'noul' as const, instructions: 'Does the state mention a hotel?' },
-				},
-			}
-			await expect(
-				new StudyAgentJudge(new StudyChatJudge(), transport).ask(
-					request,
-					new AbortController().signal,
-				),
-			).rejects.toThrow(/no judge model/)
-			expect(() => transport.check()).toThrow(/no judge model/)
-			expect(captured.requests).toHaveLength(0)
-		} finally {
-			await transport.close()
-			context.close()
-		}
-	} finally {
-		await captured.destroy()
-	}
-})
-
-it('rehearses one captured conversation from a frozen closure, then reports, summarizes and replays it offline', async () => {
-	const scratch = createScratch({ prefix: 'study-chat-cli-' })
-	const { server, install } = await createStudyFixtureInstall(scratch, ['chat'], 'full')
-	try {
-		const declaration = await readStudyDeclaration(install.root, 'chat')
-		const [scenario] = declaration.scenarios
-		const first = scenario?.goals[0]
-		const last = scenario?.goals.at(-1)
-		if (scenario === undefined || first === undefined || last === undefined)
-			throw new Error('Missing conversation')
-		const selection = { trial: 'r1-s1-a1', goals: { first: first.id, last: last.id } }
-		const rehearsal = await install.rehearse({
-			study: 'chat',
-			profile: 'full',
-			directory: join(scratch.path, 'rehearsal'),
-			selection,
-		})
-		for (const step of [
-			rehearsal.freeze,
-			rehearsal.check,
-			rehearsal.execute,
-			rehearsal.grade,
-			rehearsal.report,
-		])
-			assert.equal(step?.code, 0, step?.stderr)
-		const sealed = rehearsal.result
-		if (sealed?.status !== 'sealed' || rehearsal.closure === undefined)
-			throw new Error('Execution did not seal')
-		expect(sealed.manifest.schedule.map((trial) => trial.scenario)).toEqual([scenario.id])
-		const copied = join(install.root, 'studies/chat')
-		expect(
-			readdirSync(copied, { recursive: true, encoding: 'utf8' })
-				.filter(
-					(name) =>
-						statSync(join(copied, name)).isFile() &&
-						!readFileSync(join(copied, name)).equals(readFileSync(resolve('studies/chat', name))),
+			const context = createMemoryContext(fixture)
+			try {
+				for (const goal of scenario.goals.slice(0, 2))
+					expect(await session.execute(goal, context.context)).toMatchObject({ partial: false })
+				expect(
+					captured.requests
+						.filter((request) => ['/api/chat', '/api/generate'].includes(request.path))
+						.map((request) => ({ path: request.path, body: parseJSON(request.body) })),
+				).toEqual(
+					direct.requests.map((request) => ({ path: request.path, body: parseJSON(request.body) })),
 				)
-				.map((name) => name.replaceAll('\\', '/')),
-		).toEqual(['profiles/full.json'])
-		const assessment = parseJSON(rehearsal.grade?.stdout ?? '')
-		if (!isRecord(assessment) || typeof assessment.assessment !== 'string')
-			throw new Error('Missing assessment')
-		const retained = await new StudyAssessmentStore({
-			result: sealed,
-			rubric: encodeStudyJSON({
-				...declaration.rubric,
-				criteria: filterStudyCriteria(declaration.rubric.criteria, sealed.manifest.scenarios),
-			}),
-		}).read(assessment.assessment)
-		if (retained === undefined) throw new Error('Missing retained assessment')
-		const summary = buildStudyChatSummary({
-			assessment: retained,
-			scenarios: declaration.scenarios,
-			rubric: declaration.rubric,
-			evidence: new Map(Object.entries(await collectStudyEvidence(sealed))),
-		})
-		const primary = declaration.rubric.criteria.filter(
-			(criterion) => criterion.scenario === scenario.id && criterion.id.endsWith('primary'),
-		)
-		expect(primary.length).toBeGreaterThan(0)
-		expect(summary.rows.length).toBe(primary.length)
-		expect(
-			summary.rows.every(
-				(row) => row.conversation.endsWith('.json') && row.turn > 6 && row.first !== undefined,
-			),
-		).toBe(true)
-		const count = server.requests.length
-		const replay = await install.execute(
-			[
-				'execute',
+				expect(
+					captured.requests.filter((request) => request.path === '/api/chat').length,
+				).toBeGreaterThan(2)
+				expect(Object.keys(buildStudyChatRoles(fixture))).toEqual(['agent'])
+			} finally {
+				await session.close()
+				context.close()
+			}
+		} finally {
+			await direct.destroy()
+			await captured.destroy()
+		}
+	})
+
+	it('fails the trial when a question reaches the judge the chat treatment never composes', async () => {
+		const captured = await createMemoryFixture()
+		try {
+			const fixture = buildStudyChatProfile('full', captured.url)
+			const context = createMemoryContext(fixture)
+			const transport = new StudyOllamaTransport({
+				url: captured.url,
+				room: fixture.room,
+				limit: fixture.bounds.request,
+				metadata: { calls: 64, bytes: 67108864, duration: 600000 },
+				models: buildStudyOllamaModels(fixture.provider),
+				roles: buildStudyChatRoles(fixture),
+				signal: new AbortController().signal,
+				observe: true,
+				extract: extractTiming,
+			})
+			try {
+				transport.prepare({ goal: 'turn-1', context: context.context, checkpoint: undefined })
+				const request = {
+					state: 'The customer requested a hotel.',
+					questions: {
+						category: { form: 'noul' as const, instructions: 'Does the state mention a hotel?' },
+					},
+				}
+				await expect(
+					new StudyAgentJudge(new StudyChatJudge(), transport).ask(
+						request,
+						new AbortController().signal,
+					),
+				).rejects.toThrow(/no judge model/)
+				expect(() => transport.check()).toThrow(/no judge model/)
+				expect(captured.requests).toHaveLength(0)
+			} finally {
+				await transport.close()
+				context.close()
+			}
+		} finally {
+			await captured.destroy()
+		}
+	})
+
+	it('rehearses one captured conversation from a frozen closure, then reports, summarizes and replays it offline', async () => {
+		const scratch = createScratch({ prefix: 'study-chat-cli-' })
+		const { server, install } = await createStudyFixtureInstall(scratch, ['chat'], 'full')
+		try {
+			const declaration = await readStudyDeclaration(install.root, 'chat')
+			const [scenario] = declaration.scenarios
+			const first = scenario?.goals[0]
+			const last = scenario?.goals.at(-1)
+			if (scenario === undefined || first === undefined || last === undefined)
+				throw new Error('Missing conversation')
+			const selection = { trial: 'r1-s1-a1', goals: { first: first.id, last: last.id } }
+			const rehearsal = await install.rehearse({
+				study: 'chat',
+				profile: 'full',
+				directory: join(scratch.path, 'rehearsal'),
+				selection,
+			})
+			for (const step of [
+				rehearsal.freeze,
+				rehearsal.check,
+				rehearsal.execute,
+				rehearsal.grade,
+				rehearsal.report,
+			])
+				assert.equal(step?.code, 0, step?.stderr)
+			const sealed = rehearsal.result
+			if (sealed?.status !== 'sealed' || rehearsal.closure === undefined)
+				throw new Error('Execution did not seal')
+			expect(sealed.manifest.schedule.map((trial) => trial.scenario)).toEqual([scenario.id])
+			const copied = join(install.root, 'studies/chat')
+			expect(
+				readdirSync(copied, { recursive: true, encoding: 'utf8' })
+					.filter(
+						(name) =>
+							statSync(join(copied, name)).isFile() &&
+							!readFileSync(join(copied, name)).equals(readFileSync(resolve('studies/chat', name))),
+					)
+					.map((name) => name.replaceAll('\\', '/')),
+			).toEqual(['profiles/full.json'])
+			const assessment = parseJSON(rehearsal.grade?.stdout ?? '')
+			if (!isRecord(assessment) || typeof assessment.assessment !== 'string')
+				throw new Error('Missing assessment')
+			const retained = await new StudyAssessmentStore({
+				result: sealed,
+				rubric: encodeStudyJSON({
+					...declaration.rubric,
+					criteria: filterStudyCriteria(declaration.rubric.criteria, sealed.manifest.scenarios),
+				}),
+			}).read(assessment.assessment)
+			if (retained === undefined) throw new Error('Missing retained assessment')
+			const summary = buildStudyChatSummary({
+				assessment: retained,
+				scenarios: declaration.scenarios,
+				rubric: declaration.rubric,
+				evidence: new Map(Object.entries(await collectStudyEvidence(sealed))),
+			})
+			const primary = declaration.rubric.criteria.filter(
+				(criterion) => criterion.scenario === scenario.id && criterion.id.endsWith('primary'),
+			)
+			expect(primary.length).toBeGreaterThan(0)
+			expect(summary.rows.length).toBe(primary.length)
+			expect(
+				summary.rows.every(
+					(row) => row.conversation.endsWith('.json') && row.turn > 6 && row.first !== undefined,
+				),
+			).toBe(true)
+			const count = server.requests.length
+			const replay = await install.execute(
+				[
+					'execute',
+					'chat',
+					'--profile',
+					'full',
+					...buildStudySelectors(selection),
+					'--replay',
+					sealed.directory,
+					'--roles',
+					JSON.stringify(['agent', 'metadata']),
+					'--offline',
+					'true',
+					'--out',
+					join(scratch.path, 'replay'),
+				],
+				120000,
+			)
+			assert.equal(replay.code, 0, replay.stderr)
+			expect(server.requests).toHaveLength(count)
+			const replayed = await readStudyResult(join(scratch.path, 'replay'))
+			if (replayed.status !== 'sealed') throw new Error('Replay did not seal')
+			expect(
+				Object.values(await collectStudyEvidence(replayed))
+					.flat()
+					.filter((row) => row.event === 'result')
+					.every((row) => isRecord(row.value) && row.value.first === undefined),
+			).toBe(true)
+			appendFileSync(
+				join(rehearsal.closure.root, 'studies/chat/helpers.ts'),
+				'\n// changed captured member\n',
+			)
+			const changed = await install.execute([
+				'check',
 				'chat',
 				'--profile',
 				'full',
-				...buildStudySelectors(selection),
-				'--replay',
-				sealed.directory,
-				'--roles',
-				JSON.stringify(['agent', 'metadata']),
-				'--offline',
-				'true',
-				'--out',
-				join(scratch.path, 'replay'),
-			],
-			120000,
-		)
-		assert.equal(replay.code, 0, replay.stderr)
-		expect(server.requests).toHaveLength(count)
-		const replayed = await readStudyResult(join(scratch.path, 'replay'))
-		if (replayed.status !== 'sealed') throw new Error('Replay did not seal')
-		expect(
-			Object.values(await collectStudyEvidence(replayed))
-				.flat()
-				.filter((row) => row.event === 'result')
-				.every((row) => isRecord(row.value) && row.value.first === undefined),
-		).toBe(true)
-		appendFileSync(
-			join(rehearsal.closure.root, 'studies/chat/helpers.ts'),
-			'\n// changed captured member\n',
-		)
-		const changed = await install.execute([
-			'check',
-			'chat',
-			'--profile',
-			'full',
-			'--closure',
-			rehearsal.closure.root,
-		])
-		expect(changed.code).not.toBe(0)
-		expect(server.requests).toHaveLength(count)
-	} finally {
-		await server.destroy()
-		await destroyScratch(scratch)
-	}
-}, 233000)
-
-it('seals the whole schedule in process under every capacity and fails a conversation one call short of its allowance', async () => {
-	const scratch = createScratch({ prefix: 'study-chat-schedule-' })
-	const server = await createMemoryFixture()
-	try {
-		const declaration = await readStudyDeclaration(resolve('.'), 'chat')
-		const results = new Map<string, StudyResultView>()
-		for (const name of ['full', 'compact', 'tight']) {
-			const sealed = await executeStudyChatSeries(
-				buildStudyChatProfile(name, server.url),
-				declaration,
-				join(scratch.path, name),
-			)
-			if (sealed.status !== 'sealed') throw new Error('Schedule did not seal')
-			expect(sealed.attempts).toHaveLength(38)
-			expect(sealed.attempts.flatMap((attempt) => attempt.observations)).toHaveLength(294)
-			expect(
-				sealed.attempts.every(
-					(attempt) =>
-						attempt.failure === undefined &&
-						attempt.observations.every(
-							(observation) =>
-								observation.failure === undefined && observation.product?.partial === false,
-						),
-				),
-			).toBe(true)
-			results.set(name, sealed)
+				'--closure',
+				rehearsal.closure.root,
+			])
+			expect(changed.code).not.toBe(0)
+			expect(server.requests).toHaveLength(count)
+		} finally {
+			await server.destroy()
+			await destroyScratch(scratch)
 		}
-		const tight = results.get('tight')
-		const [attempt] = tight?.status === 'sealed' ? tight.attempts : []
-		if (attempt === undefined) throw new Error('Missing tight conversation')
-		const calls = attempt.observations
-			.flatMap((observation) => observation.usage)
-			.filter((usage) => usage.role !== 'metadata')
-			.reduce((total, usage) => total + usage.calls, 0)
-		const profile = buildStudyChatProfile('tight', server.url)
-		const short = await executeStudyChatSeries(
-			{
-				...profile,
-				bounds: {
-					...profile.bounds,
-					goal: { ...profile.bounds.goal, calls: calls - 1 },
-					trial: { ...profile.bounds.trial, calls: calls - 1 },
+	}, 233000)
+
+	it('seals the whole schedule in process under every capacity and fails a conversation one call short of its allowance', async () => {
+		const scratch = createScratch({ prefix: 'study-chat-schedule-' })
+		const server = await createMemoryFixture()
+		try {
+			const declaration = await readStudyDeclaration(resolve('.'), 'chat')
+			const results = new Map<string, StudyResultView>()
+			for (const name of ['full', 'compact', 'tight']) {
+				const sealed = await executeStudyChatSeries(
+					buildStudyChatProfile(name, server.url),
+					declaration,
+					join(scratch.path, name),
+				)
+				if (sealed.status !== 'sealed') throw new Error('Schedule did not seal')
+				expect(sealed.attempts).toHaveLength(38)
+				expect(sealed.attempts.flatMap((attempt) => attempt.observations)).toHaveLength(294)
+				expect(
+					sealed.attempts.every(
+						(attempt) =>
+							attempt.failure === undefined &&
+							attempt.observations.every(
+								(observation) =>
+									observation.failure === undefined && observation.product?.partial === false,
+							),
+					),
+				).toBe(true)
+				results.set(name, sealed)
+			}
+			const tight = results.get('tight')
+			const [attempt] = tight?.status === 'sealed' ? tight.attempts : []
+			if (attempt === undefined) throw new Error('Missing tight conversation')
+			const calls = attempt.observations
+				.flatMap((observation) => observation.usage)
+				.filter((usage) => usage.role !== 'metadata')
+				.reduce((total, usage) => total + usage.calls, 0)
+			const profile = buildStudyChatProfile('tight', server.url)
+			const short = await executeStudyChatSeries(
+				{
+					...profile,
+					bounds: {
+						...profile.bounds,
+						goal: { ...profile.bounds.goal, calls: calls - 1 },
+						trial: { ...profile.bounds.trial, calls: calls - 1 },
+					},
 				},
-			},
-			{
-				definition: { ...declaration.definition, scenarios: [attempt.trial.scenario] },
-				scenarios: declaration.scenarios.filter(
-					(scenario) => scenario.id === attempt.trial.scenario,
-				),
-			},
-			join(scratch.path, 'short'),
-		)
-		if (short.status !== 'sealed') throw new Error('Short schedule did not seal')
-		const observations = short.attempts.flatMap((entry) => entry.observations)
-		const causes = [
-			...short.attempts.map((entry) => entry.failure),
-			...observations.map((observation) => observation.failure),
-		].flatMap((failure) => (failure === undefined ? [] : [failure.cause]))
-		expect(causes.length).toBeGreaterThan(0)
-		expect(causes.every((cause) => cause === 'capacity')).toBe(true)
-		expect(observations.some((observation) => observation.product !== undefined)).toBe(true)
-	} finally {
-		await server.destroy()
-		await destroyScratch(scratch)
-	}
-}, 48000)
+				{
+					definition: { ...declaration.definition, scenarios: [attempt.trial.scenario] },
+					scenarios: declaration.scenarios.filter(
+						(scenario) => scenario.id === attempt.trial.scenario,
+					),
+				},
+				join(scratch.path, 'short'),
+			)
+			if (short.status !== 'sealed') throw new Error('Short schedule did not seal')
+			const observations = short.attempts.flatMap((entry) => entry.observations)
+			const causes = [
+				...short.attempts.map((entry) => entry.failure),
+				...observations.map((observation) => observation.failure),
+			].flatMap((failure) => (failure === undefined ? [] : [failure.cause]))
+			expect(causes.length).toBeGreaterThan(0)
+			expect(causes.every((cause) => cause === 'capacity')).toBe(true)
+			expect(observations.some((observation) => observation.product !== undefined)).toBe(true)
+		} finally {
+			await server.destroy()
+			await destroyScratch(scratch)
+		}
+	}, 48000)
+})

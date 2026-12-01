@@ -295,7 +295,9 @@ import type {
 	ChannelInterface,
 } from '@src/core'
 import type {
+	AgentAnswer,
 	AgentDisclosure,
+	ApproverInterface,
 	ClassifierOptions,
 	ClassifierOutcome,
 	ClassifierPhase,
@@ -365,7 +367,7 @@ import type {
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { ContractShape } from '@orkestrel/contract'
 import type { DriverInterface } from '@orkestrel/database'
-import type { RecorderInterface } from '@orkestrel/test'
+import type { MatrixCase, MatrixSubject, RecorderInterface, StateScenario } from '@orkestrel/test'
 import type { ToolCall, ToolDefinition, ToolInterface, ToolManagerInterface } from '@orkestrel/tool'
 import type { SchedulerInterface, SchedulerOptions } from '@orkestrel/workflow'
 import { createAgentRegistry, createConversationManager } from '@src/core'
@@ -420,6 +422,7 @@ import {
 	ProviderAbortError,
 	Scope,
 	createSystemOneJudge,
+	resolveDecision,
 	SystemOneJudge,
 } from '@src/core'
 import { isTokenUsage } from '@orkestrel/budget'
@@ -434,11 +437,14 @@ import {
 } from '@orkestrel/contract'
 import { createDatabase } from '@orkestrel/database'
 import {
+	buildMatrixSubjects,
 	captureError,
 	collect,
 	createRecorder,
+	filterMatrixDistinct,
 	requireValue,
 	waitForAbort,
+	waitForCondition,
 	waitForDelay,
 } from '@orkestrel/test'
 import { createTool, ToolError, ToolManager } from '@orkestrel/tool'
@@ -18701,4 +18707,719 @@ export function renderLedgerOutcome(result: LedgerResult, ledger: LedgerInterfac
 		{ result: { ...result, attempts: summarizeAttempts(result.attempts) }, messages },
 		messages,
 	)
+}
+
+/** Represents one principal session registered by the guide's page-wire server fence. */
+export interface GuideWireSession {
+	readonly agent: AgentInterface
+	readonly threads: ConversationManagerInterface
+	readonly approver: ApproverInterface
+}
+
+/** Carries the server handles passed from the guide's page-wire transcription to each scenario runner. */
+export interface GuideWireContext {
+	readonly origin: string
+	readonly sessions: ReadonlyMap<string, GuideWireSession>
+	readonly scripted: ScriptedProviderInterface
+	readonly written: RecorderInterface<[Readonly<Record<string, unknown>>]>
+	readonly gate: PromiseWithResolvers<void>
+	readonly split: () => Transformer<string, unknown>
+}
+
+/** Drains one guide page-wire NDJSON response stream, answering ask frames until finish. */
+export async function drainGuideWireStream(
+	records: ReadableStreamDefaultReader<unknown>,
+	origin: string,
+	headers: Readonly<Record<string, string>>,
+	decide: (id: string) => Promise<boolean>,
+): Promise<readonly string[]> {
+	const rendered: string[] = []
+	for (;;) {
+		const record = await records.read()
+		if (record.done) throw new Error('the frames ended without finish or error')
+		const frame = record.value
+		if (!agentFrameContract.is(frame)) throw new Error('a frame line was refused')
+		if (frame.category === 'error') throw new Error('the run failed')
+		if (frame.category === 'finish') return rendered
+		if (frame.category === 'token') rendered.push(frame.content)
+		if (frame.category === 'tool') {
+			rendered.push(frame.success ? `${frame.name} ran` : 'a call did not run')
+		}
+		if (frame.category === 'ask') {
+			rendered.push(`${frame.name} asks in ${frame.zone} with ${frame.arguments}`)
+			const answer: AgentAnswer = { id: frame.id, approved: await decide(frame.id) }
+			const answered = await fetch(`${origin}/answers`, {
+				method: 'POST',
+				headers,
+				body: JSON.stringify(answer),
+			})
+			if (answered.status !== 204) rendered.push(`the answer was not taken: ${answered.status}`)
+		}
+	}
+}
+
+/** Exercises the guide's `'wire'` scenario: origin/prompt guards, approvals, refusals, cancellation, and continuation. */
+export async function runGuideWireHop(
+	context: GuideWireContext,
+): Promise<{ readonly actual: unknown; readonly expected: unknown }> {
+	const { origin, sessions, scripted, written, split } = context
+	const ada = requireValue(sessions.get('ada'), 'Missing ada session')
+	const trip = ada.threads.add({ id: 'trip' })
+	const forbidden = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: { ...createWireHeaders('ada'), origin: 'https://other.example' },
+		body: JSON.stringify({ content: 'Archive the notes.' }),
+	})
+	const malformed = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: createWireHeaders('ada'),
+		body: JSON.stringify({ role: 'user', content: 'Archive the notes.' }),
+	})
+	const preGuards = [forbidden.status, malformed.status, scripted.started, trip.count]
+
+	const asked = Promise.withResolvers<string>()
+	const approval = Promise.withResolvers<boolean>()
+	const decide = createWireDecision(asked, approval.promise)
+	const strays = [
+		{ principal: 'grace', answer: { approved: true } },
+		{ principal: 'ada', answer: { approved: 'true' } },
+		{ principal: 'ada', answer: { approved: true, reason: 'looks fine' } },
+	]
+	const waiting = asked.promise.then(async (pending) => {
+		try {
+			const replies = await Promise.all(
+				strays.map(({ principal, answer }) =>
+					fetch(`${origin}/answers`, {
+						method: 'POST',
+						headers: createWireHeaders(principal),
+						body: JSON.stringify({ id: pending, ...answer }),
+					}),
+				),
+			)
+			return {
+				pending,
+				statuses: replies.map((reply) => reply.status),
+				early: written.calls.length,
+			}
+		} finally {
+			approval.resolve(true)
+		}
+	})
+
+	const headers = createWireHeaders('ada')
+	const response = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ content: 'Archive the notes from last week.' }),
+	})
+	if (!response.ok || response.body === null) {
+		throw new Error(`the run was refused: ${response.status}`)
+	}
+	const records = response.body
+		.pipeThrough(new TextDecoderStream())
+		.pipeThrough(new TransformStream(split()))
+		.getReader()
+	const texts = (await drainGuideWireStream(records, origin, headers, decide)).filter(
+		(text) => text.length > 0,
+	)
+
+	const { pending, statuses, early } = await waiting
+	const repeated = await fetch(`${origin}/answers`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ id: pending, approved: true }),
+	})
+
+	const declined = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ content: 'Archive the drafts.' }),
+	})
+	const declinedLines = requireValue(declined.body, 'Missing declined body')
+		.pipeThrough(new TextDecoderStream())
+		.pipeThrough(new TransformStream(split()))
+		.getReader()
+	const declinedAsk = (await readWireFrames(declinedLines, 'ask')).at(-1)
+	if (declinedAsk?.category !== 'ask') throw new Error('Missing declined ask frame')
+	const refused = await fetch(`${origin}/answers`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ id: declinedAsk.id, approved: false }),
+	})
+	const declinedRest = await readWireFrames(declinedLines, 'finish')
+
+	const aborted = createRecorder<AgentEventMap['abort']>()
+	const finished = createRecorder<AgentEventMap['finish']>()
+	ada.agent.emitter.on('abort', aborted.handler)
+	ada.agent.emitter.on('finish', finished.handler)
+	const cancelled = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ content: 'Archive the old drafts.' }),
+	})
+	const cancelledLines = requireValue(cancelled.body, 'Missing cancelled body')
+		.pipeThrough(new TextDecoderStream())
+		.pipeThrough(new TransformStream(split()))
+		.getReader()
+	const cancelledAsk = (await readWireFrames(cancelledLines, 'ask')).at(-1)
+	if (cancelledAsk?.category !== 'ask') throw new Error('Missing cancelled ask frame')
+	await cancelledLines.cancel()
+	await waitForCondition('the cancelled run settled', () => finished.calls.length === 1)
+	const late = await fetch(`${origin}/answers`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ id: cancelledAsk.id, approved: true }),
+	})
+	const abortedCount = aborted.calls.length
+	const finishedPartials = finished.calls.map(([result]) => result.partial)
+	const cancelledTail = trip.messages().at(-1)?.content
+
+	const next = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers,
+		body: JSON.stringify({ content: 'Archive the drafts instead.' }),
+	})
+	const nextLines = requireValue(next.body, 'Missing next body')
+		.pipeThrough(new TextDecoderStream())
+		.pipeThrough(new TransformStream(split()))
+		.getReader()
+	const nextFinish = (await readWireFrames(nextLines, 'finish')).at(-1)
+	const tail = trip.messages().slice(-3)
+	const request = requireValue(scripted.calls.at(-1), 'Missing next request')
+
+	return {
+		actual: {
+			preGuards,
+			statuses,
+			early,
+			repeatedStatus: repeated.status,
+			texts,
+			writtenCalls: written.calls,
+			refusedStatus: refused.status,
+			declinedTool: declinedRest[0],
+			declinedFinishContent:
+				declinedRest.at(-1)?.category === 'finish' ? declinedRest.at(-1) : undefined,
+			abortedCount,
+			finishedPartials,
+			lateStatus: late.status,
+			cancelledTail,
+			nextFinishContent: nextFinish?.category === 'finish' ? nextFinish.content : undefined,
+			tailMessages: tail.map(({ role, content }) => [role, content]),
+			requestTail: request.messages.slice(-2).map(({ role, content }) => [role, content]),
+		},
+		expected: {
+			preGuards: [403, 400, 0, 0],
+			statuses: [404, 400, 400],
+			early: 0,
+			repeatedStatus: 404,
+			texts: ['write asks in files with {"path":"notes/a.md"}', 'write ran', 'Archived.'],
+			writtenCalls: [[{ path: 'notes/a.md' }]],
+			refusedStatus: 204,
+			declinedTool: { category: 'tool', success: false },
+			declinedFinishContent: { category: 'finish', content: 'Kept the notes.', partial: false },
+			abortedCount: 1,
+			finishedPartials: [true],
+			lateStatus: 404,
+			cancelledTail: 'Archive the old drafts.',
+			nextFinishContent: 'Archived the drafts.',
+			tailMessages: [
+				['user', 'Archive the old drafts.'],
+				['user', 'Archive the drafts instead.'],
+				['assistant', 'Archived the drafts.'],
+			],
+			requestTail: [
+				['user', 'Archive the old drafts.'],
+				['user', 'Archive the drafts instead.'],
+			],
+		},
+	}
+}
+
+/** Exercises the guide's `'principals'` scenario: distinct threads per principal for the same thread id. */
+export async function runGuideWirePrincipals(
+	context: GuideWireContext,
+): Promise<{ readonly actual: unknown; readonly expected: unknown }> {
+	const { origin, sessions, split } = context
+	const ada = requireValue(sessions.get('ada'), 'Missing ada session')
+	const grace = requireValue(sessions.get('grace'), 'Missing grace session')
+	const adaPost = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: createWireHeaders('ada'),
+		body: JSON.stringify({ content: 'Hi, I am Ada.' }),
+	})
+	const adaFrames = await readWireFrames(
+		requireValue(adaPost.body, 'Missing Ada body')
+			.pipeThrough(new TextDecoderStream())
+			.pipeThrough(new TransformStream(split()))
+			.getReader(),
+		'finish',
+	)
+	const gracePost = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: createWireHeaders('grace'),
+		body: JSON.stringify({ content: 'Hi, I am Grace.' }),
+	})
+	const graceFrames = await readWireFrames(
+		requireValue(gracePost.body, 'Missing Grace body')
+			.pipeThrough(new TextDecoderStream())
+			.pipeThrough(new TransformStream(split()))
+			.getReader(),
+		'finish',
+	)
+	const adaTrip = requireValue(ada.threads.conversation('trip'), 'Missing Ada trip')
+	const graceTrip = requireValue(grace.threads.conversation('trip'), 'Missing Grace trip')
+	const adaLast = adaFrames.at(-1)
+	const graceLast = graceFrames.at(-1)
+	return {
+		actual: {
+			distinct: adaTrip !== graceTrip,
+			adaMessages: adaTrip.messages().map(({ role, content }) => [role, content]),
+			graceMessages: graceTrip.messages().map(({ role, content }) => [role, content]),
+			adaFinish: adaLast?.category === 'finish' ? adaLast.content : undefined,
+			graceFinish: graceLast?.category === 'finish' ? graceLast.content : undefined,
+		},
+		expected: {
+			distinct: true,
+			adaMessages: [
+				['user', 'Hi, I am Ada.'],
+				['assistant', 'Noted, Ada.'],
+			],
+			graceMessages: [
+				['user', 'Hi, I am Grace.'],
+				['assistant', 'Noted, Grace.'],
+			],
+			adaFinish: 'Noted, Ada.',
+			graceFinish: 'Noted, Grace.',
+		},
+	}
+}
+
+/** Exercises the guide's `'overlap'` scenario: answering 409 on a concurrent turn for one thread. */
+export async function runGuideWireOverlap(
+	context: GuideWireContext,
+): Promise<{ readonly actual: unknown; readonly expected: unknown }> {
+	const { origin, sessions, gate, split } = context
+	const ada = requireValue(sessions.get('ada'), 'Missing ada session')
+	const first = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: createWireHeaders('ada'),
+		body: JSON.stringify({ content: 'Book the flight.' }),
+	})
+	const firstLines = requireValue(first.body, 'Missing first body')
+		.pipeThrough(new TextDecoderStream())
+		.pipeThrough(new TransformStream(split()))
+		.getReader()
+	const firstToken = await readWireFrames(firstLines, 'token')
+	const trip = requireValue(ada.threads.conversation('trip'), 'Missing trip thread')
+	const before = trip.count
+	const overlap = await fetch(`${origin}/threads/trip`, {
+		method: 'POST',
+		headers: createWireHeaders('ada'),
+		body: JSON.stringify({ content: 'Book the hotel too.' }),
+	})
+	const after = trip.count
+	gate.resolve()
+	const settled = await readWireFrames(firstLines, 'finish')
+	const remaining = await readWireFrames(firstLines, 'finish')
+	const finishes = settled.filter((frame) => frame.category === 'finish')
+	return {
+		actual: {
+			firstToken,
+			overlapStatus: overlap.status,
+			countUnchanged: after === before,
+			finishCount: finishes.length,
+			finishContent: finishes[0]?.category === 'finish' ? finishes[0].content : undefined,
+			finishPartial: finishes[0]?.category === 'finish' ? finishes[0].partial : undefined,
+			lastCategory: settled.at(-1)?.category,
+			remaining,
+		},
+		expected: {
+			firstToken: [{ category: 'token', content: 'part' }],
+			overlapStatus: 409,
+			countUnchanged: true,
+			finishCount: 1,
+			finishContent: 'full',
+			finishPartial: false,
+			lastCategory: 'finish',
+			remaining: [],
+		},
+	}
+}
+
+/** Dispatches one named guide page-wire scenario without a test-body switch. */
+export function runGuideWireScenario(
+	scenario: 'wire' | 'principals' | 'overlap',
+	context: GuideWireContext,
+): Promise<{ readonly actual: unknown; readonly expected: unknown }> {
+	const runners = {
+		wire: runGuideWireHop,
+		principals: runGuideWirePrincipals,
+		overlap: runGuideWireOverlap,
+	} as const
+	return runners[scenario](context)
+}
+
+/** Answers an ask frame with approval when present on an agent stream. */
+export function answerAskedFrame(
+	frame: contractPairs.AgentFrame,
+	approver: contractPairs.ApproverInterface,
+): void {
+	if (frame.category === 'ask') approver.answer({ id: frame.id, approved: true })
+}
+
+/** Collects streamed tokens until the first token frame and aborts the agent. */
+export async function abortAfterFirstToken(
+	stream: contractPairs.AgentStreamInterface,
+	agent: contractPairs.AgentInterface,
+): Promise<readonly string[]> {
+	const streamed: string[] = []
+	for await (const chunk of stream.events) {
+		if (chunk.category === 'token') {
+			streamed.push(chunk.content)
+			agent.abort()
+			break
+		}
+	}
+	return streamed
+}
+
+/** Applies an optional scope to an agent context when present. */
+export function applyOptionalScope(
+	context: contractPairs.AgentContextInterface,
+	scope: contractPairs.ScopeInterface | undefined,
+): void {
+	if (scope !== undefined) context.apply(scope)
+}
+
+/** Seeds a prior recall exchange on a ledger when `enabled` is true. */
+export function seedLedgerOptionalRecall(ledger: LedgerInterface, enabled: boolean): void {
+	if (enabled) seedLedgerRecall(ledger)
+}
+
+/** Invokes `handler` when an agent stream chunk is an `'ask'` chunk. */
+export function onAskChunk(
+	chunk: AgentChunk,
+	handler: (ask: Extract<AgentChunk, { readonly category: 'ask' }>) => void,
+): void {
+	if (chunk.category === 'ask') handler(chunk)
+}
+
+/** Invokes `handler` when an agent stream chunk is a `'tool'` chunk. */
+export function onToolChunk(
+	chunk: AgentChunk,
+	handler: (tool: Extract<AgentChunk, { readonly category: 'tool' }>) => void,
+): void {
+	if (chunk.category === 'tool') handler(chunk)
+}
+
+/** Invokes `handler` when an agent stream chunk is a `'token'` chunk. */
+export function onTokenChunk(chunk: AgentChunk, handler: (content: string) => void): void {
+	if (chunk.category === 'token') handler(chunk.content)
+}
+
+/** Invokes `handler` when a wire frame is an `'ask'` frame. */
+export function onAskFrame(
+	frame: contractPairs.AgentFrame | undefined,
+	handler: (ask: Extract<contractPairs.AgentFrame, { readonly category: 'ask' }>) => void,
+): void {
+	if (frame?.category === 'ask') handler(frame)
+}
+
+/** Attaches a scope-application listener on `event` when `enabled` is true. */
+export function attachOptionalScopeListener(
+	ledger: LedgerInterface,
+	event: 'select' | 'start' | 'turn',
+	enabled: boolean,
+	scope: contractPairs.ScopeInterface | undefined,
+): void {
+	if (enabled) ledger.agent.emitter.on(event, () => ledger.agent.context.apply(scope))
+}
+
+/** Clears `conversation` when `clear` is true, or removes `id` otherwise. */
+export function clearOrRemoveMessage(
+	conversation: contractPairs.ConversationInterface,
+	clear: boolean,
+	id: string,
+): void {
+	if (clear) conversation.clear()
+	else conversation.remove(id)
+}
+
+/** Lists every lifecycle state of `Agent.status` declared in `tests/fixtures/matrices/agent.md`. */
+export const AGENT_LIFECYCLE_STATES = Object.freeze(['idle', 'running', 'done', 'error'] as const)
+
+/** Lists every lifecycle event declared in `tests/fixtures/matrices/agent.md`. */
+export const AGENT_LIFECYCLE_EVENTS = Object.freeze(['start', 'finish', 'abort', 'fail'] as const)
+
+/** Lists the initial state of `Agent` in `tests/fixtures/matrices/agent.md`. */
+export const AGENT_LIFECYCLE_INITIAL = Object.freeze(['idle'] as const)
+
+/** Lists terminal states of `Agent` (none; settled agents can start fresh runs). */
+export const AGENT_LIFECYCLE_TERMINAL = Object.freeze([] as const)
+
+/** Maps prose terms in `tests/fixtures/matrices/agent.md` `why` to required condition or outcome columns. */
+export const AGENT_LIFECYCLE_SPOKEN: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bidle\b/i, ['from', 'to']],
+		[/\brunning\b/i, ['from', 'to']],
+		[/\bdone\b/i, ['from', 'to']],
+		[/\berror\b/i, ['from', 'to']],
+		[/\bno active run\b/i, ['from', 'event']],
+	])
+
+/** Maps prose terms in `tests/fixtures/matrices/authority.md` `why` to required condition or outcome columns. */
+export const AUTHORITY_RULE_SPOKEN: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bconsequential\b/i, ['consequential']],
+		[/\bfallback\b/i, ['fallback', 'zone']],
+		[/\bmiss(es)?\b/i, ['rule']],
+	])
+
+/** Names an `Agent` lifecycle state for matrix tests. */
+export type AgentLifecycleState = (typeof AGENT_LIFECYCLE_STATES)[number]
+
+/** Names an `Agent` lifecycle event for matrix tests. */
+export type AgentLifecycleEvent = (typeof AGENT_LIFECYCLE_EVENTS)[number]
+
+interface AgentMatrixRunSlot {
+	readonly gate: PromiseWithResolvers<void>
+	handle: AgentStreamInterface | undefined
+	fail: boolean
+}
+
+class AgentMatrixProvider implements ProviderInterface {
+	readonly id = 'matrix-driver'
+	readonly name = 'matrix-driver'
+	readonly model = SCRIPTED_MODEL
+	readonly #runs: readonly AgentMatrixRunSlot[]
+
+	constructor(runs: readonly AgentMatrixRunSlot[]) {
+		this.#runs = runs
+	}
+
+	async generate(): Promise<ProviderResult> {
+		return { content: 'ok' }
+	}
+
+	async *stream(
+		_messages: readonly Message[],
+		signal: AbortSignal,
+	): AsyncGenerator<ProviderDelta, ProviderResult> {
+		for (const delta of [] as const) yield delta
+		const entry = this.#runs.at(-1)
+		if (entry === undefined) return { content: 'ok' }
+		await Promise.race([entry.gate.promise, waitForAbort(signal)])
+		if (signal.aborted) throw new ProviderAbortError({ content: 'partial' })
+		if (entry.fail) throw new Error('matrix provider failure')
+		return { content: 'complete' }
+	}
+}
+
+function matchAnyAuthorityRule(): boolean {
+	return true
+}
+
+/** Drives a real `Agent` over a controllable provider for lifecycle matrix scenarios and cases. */
+export class AgentMatrixDriver {
+	readonly #agent: contractPairs.AgentInterface
+	readonly #runs: AgentMatrixRunSlot[] = []
+	#outcome = 'noop'
+
+	constructor() {
+		this.#agent = createAgent(new AgentMatrixProvider(this.#runs))
+		this.#agent.context.messages.add({ role: 'user', content: 'Run the step.' })
+	}
+
+	/** Current live status of the underlying `Agent`. */
+	get status(): AgentLifecycleState {
+		return this.#agent.status
+	}
+
+	/** Observable result produced by the last `act` call. */
+	get outcome(): string {
+		return this.#outcome
+	}
+
+	/** Brings the underlying `Agent` to the requested precondition state. */
+	async arrange(state: AgentLifecycleState): Promise<void> {
+		if (state === 'idle') return
+		if (state === 'running') {
+			await this.act('start')
+			return
+		}
+		if (state === 'done') {
+			await this.act('start')
+			await this.act('finish')
+			return
+		}
+		await this.act('start')
+		await this.act('fail')
+	}
+
+	/** Applies one lifecycle event to the underlying `Agent`. */
+	async act(event: AgentLifecycleEvent): Promise<void> {
+		if (event === 'start') {
+			const gate = Promise.withResolvers<void>()
+			const entry: AgentMatrixRunSlot = { gate, handle: undefined, fail: false }
+			this.#runs.push(entry)
+			const conversation = createConversation()
+			conversation.add({ role: 'user', content: 'Run the concurrent step.' })
+			entry.handle = this.#agent.stream(this.#runs.length > 1 ? { conversation } : {})
+			this.#outcome = 'live'
+			return
+		}
+		if (event === 'abort') {
+			const pending = [...this.#runs]
+			if (pending.length === 0) {
+				this.#agent.abort()
+				this.#outcome = 'noop'
+				return
+			}
+			this.#agent.abort()
+			for (const entry of pending) {
+				entry.gate.resolve()
+				if (entry.handle !== undefined) await entry.handle.result.catch(() => undefined)
+			}
+			this.#runs.length = 0
+			this.#outcome = 'partial'
+			return
+		}
+		const current = this.#runs.pop()
+		if (current === undefined || current.handle === undefined) {
+			this.#outcome = 'noop'
+			return
+		}
+		if (event === 'finish') {
+			current.gate.resolve()
+			await current.handle.result
+			this.#outcome = 'complete'
+			return
+		}
+		current.fail = true
+		current.gate.resolve()
+		await current.handle.result.catch(() => undefined)
+		this.#outcome = 'failed'
+	}
+}
+
+/** Evaluates every `(from, event)` lifecycle pair against real `Agent` instances for `agent.md`. */
+export async function buildAgentLifecycleCases(): Promise<readonly MatrixCase[]> {
+	const subjects = buildMatrixSubjects({
+		from: AGENT_LIFECYCLE_STATES,
+		event: AGENT_LIFECYCLE_EVENTS,
+	})
+	const raw: MatrixCase[] = []
+	for (const subject of subjects) {
+		const driver = new AgentMatrixDriver()
+		const from = subject.from
+		const event = subject.event
+		if (
+			(from === 'idle' || from === 'running' || from === 'done' || from === 'error') &&
+			(event === 'start' || event === 'finish' || event === 'abort' || event === 'fail')
+		) {
+			await driver.arrange(from)
+			await driver.act(event)
+			raw.push({
+				label: `${from} -> ${event}`,
+				subject,
+				observed: {
+					to: driver.status,
+					outcome: driver.outcome,
+				},
+			})
+		}
+	}
+	return filterMatrixDistinct(raw)
+}
+
+const AGENT_LIFECYCLE_SCENARIO_SPEC: ReadonlyArray<
+	readonly [string, AgentLifecycleState, AgentLifecycleEvent, AgentLifecycleState]
+> = Object.freeze([
+	['idle starts a run', 'idle', 'start', 'running'],
+	['idle ignores abort', 'idle', 'abort', 'idle'],
+	['idle ignores finish', 'idle', 'finish', 'idle'],
+	['idle ignores fail', 'idle', 'fail', 'idle'],
+	['running stays running on second start', 'running', 'start', 'running'],
+	['running completes on finish', 'running', 'finish', 'done'],
+	['running settles done on abort', 'running', 'abort', 'done'],
+	['running moves to error on fail', 'running', 'fail', 'error'],
+	['done restarts on start', 'done', 'start', 'running'],
+	['done ignores abort', 'done', 'abort', 'done'],
+	['done ignores finish', 'done', 'finish', 'done'],
+	['done ignores fail', 'done', 'fail', 'done'],
+	['error restarts on start', 'error', 'start', 'running'],
+	['error ignores abort', 'error', 'abort', 'error'],
+	['error ignores finish', 'error', 'finish', 'error'],
+	['error ignores fail', 'error', 'fail', 'error'],
+])
+
+/** Builds multi-step state scenarios covering every transition in `agent.md`. */
+export function buildAgentLifecycleScenarios(): ReadonlyArray<
+	StateScenario<AgentLifecycleState, AgentLifecycleEvent, AgentMatrixDriver>
+> {
+	return AGENT_LIFECYCLE_SCENARIO_SPEC.map(([name, from, event, to]) => ({
+		transition: { name, from, event, to },
+		arrange: (driver, state) => driver.arrange(state),
+		act: (driver, step) => driver.act(step),
+		assert: (driver, expected) => {
+			if (driver.status !== expected) {
+				throw new Error(`Expected Agent.status ${expected}, observed ${driver.status}`)
+			}
+		},
+	}))
+}
+
+/** Evaluates all `(rule, fallback, consequential)` combinations against real `Authority` and `resolveDecision`. */
+export function buildAuthorityDecisionCases(): readonly MatrixCase[] {
+	const subjects = buildMatrixSubjects({
+		rule: ['match-allow', 'match-deny', 'match-ask', 'miss'],
+		fallback: ['allow', 'deny', 'ask'],
+		consequential: [false, true],
+	})
+	return filterMatrixDistinct(
+		subjects.map((subject: MatrixSubject): MatrixCase => {
+			const fallbackVerdict =
+				subject.fallback === 'deny' ? 'deny' : subject.fallback === 'ask' ? 'ask' : 'allow'
+			const ruleVerdict =
+				subject.rule === 'match-deny'
+					? 'deny'
+					: subject.rule === 'match-ask'
+						? 'ask'
+						: subject.rule === 'match-allow'
+							? 'allow'
+							: undefined
+			const authority = createAuthority({
+				rules:
+					ruleVerdict === undefined
+						? []
+						: [{ match: matchAnyAuthorityRule, zone: 'rule-zone', verdict: ruleVerdict }],
+				fallback: { zone: 'fallback-zone', verdict: fallbackVerdict },
+			})
+			const raw = authority.evaluate({ call: { id: 'c1', name: 'tool', arguments: {} } })
+			const resolved = resolveDecision(raw, {
+				name: 'tool',
+				annotations: { consequential: subject.consequential === true },
+			})
+			return {
+				label: `${String(subject.rule)} / ${String(subject.fallback)} / ${String(subject.consequential)}`,
+				subject,
+				observed: {
+					verdict: resolved.verdict,
+					zone: resolved.zone,
+				},
+			}
+		}),
+	)
+}
+
+/** Creates an empty {@link GuideWireContext} without pre-seeded sessions. */
+export function createEmptyGuideWireContext(): GuideWireContext {
+	return {
+		origin: 'http://127.0.0.1:1',
+		sessions: new Map(),
+		scripted: createScriptedProvider([]),
+		written: createRecorder<[Readonly<Record<string, unknown>>]>(),
+		gate: Promise.withResolvers<void>(),
+		split: () => ({}),
+	}
 }

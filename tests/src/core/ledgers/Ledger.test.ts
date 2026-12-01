@@ -10,7 +10,14 @@ import type {
 	Selection,
 	ThinkingReplay,
 } from '@src/core'
-import { createFailingJudge, createSecondTurnFailureProvider } from '../../../setup.js'
+import {
+	applyOptionalScope,
+	attachOptionalScopeListener,
+	clearOrRemoveMessage,
+	createFailingJudge,
+	createSecondTurnFailureProvider,
+	seedLedgerOptionalRecall,
+} from '../../../setup.js'
 import {
 	AUTHORITY_NOTES,
 	BUILTIN_NOTES,
@@ -767,7 +774,10 @@ describe('Ledger', () => {
 			expect(estimateMessages(requireValue(provider.calls[2]).messages)).toBe(201)
 			const openingScale = ledger.gauge?.scale
 			// A scope that leaves recall out keeps the second call partially spared, as the first was.
-			if (lookup) ledger.agent.context.apply(createScope({ name: 'lookups', tools: ['lookup'] }))
+			applyOptionalScope(
+				ledger.agent.context,
+				lookup ? createScope({ name: 'lookups', tools: ['lookup'] }) : undefined,
+			)
 			await ledger.respond('Continue.')
 			const secondScale = ledger.gauge?.scale
 			const second = requireValue(provider.calls[3])
@@ -814,7 +824,7 @@ describe('Ledger', () => {
 				provider,
 				buildLedgerOptions({ capacity: 4096, share: { prompt: 0.1 }, lookups: [] }),
 			)
-			if (hidden) seedLedgerRecall(ledger)
+			seedLedgerOptionalRecall(ledger, hidden)
 			await ledger.respond('x'.repeat(2000))
 			const sent = requireValue(provider.calls[0])
 			expect(estimateMessages(sent.messages)).toBeLessThan(4096)
@@ -839,7 +849,7 @@ describe('Ledger', () => {
 				provider,
 				buildLedgerOptions({ share: { prompt: 1 }, topics: [] }),
 			)
-			if (hidden) seedLedgerRecall(ledger)
+			seedLedgerOptionalRecall(ledger, hidden)
 			const quiet = ledger.conversation.add({
 				role: 'user',
 				content: 'My dog is called Rex.',
@@ -873,7 +883,7 @@ describe('Ledger', () => {
 				{ recorded: true },
 			)
 			const ledger = createLedger(provider, buildLedgerOptions())
-			if (hidden) seedLedgerRecall(ledger)
+			seedLedgerOptionalRecall(ledger, hidden)
 			const entry = createScope({ name: 'entry', tools: ['lookup', 'recall'] })
 			const applied = createScope({ name: 'applied', tools: ['lookup'] })
 			ledger.agent.context.apply(entry)
@@ -886,7 +896,7 @@ describe('Ledger', () => {
 		}
 	})
 
-	it('does not offer recall for an empty finding', async () => {
+	it('omits recall for an empty finding', async () => {
 		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
 		const ledger = createLedger(provider, buildLedgerOptions())
 		ledger.conversation.add(buildLedgerLookupCall('No record'))
@@ -1556,8 +1566,9 @@ describe('Ledger', () => {
 		).toEqual([read, recalled, read, keyed])
 	})
 
-	for (const shape of ['mixed id-and-idless', 'repeated-id'] as const) {
-		it(`sends no seed call or result and reads each result under its own arguments for a ${shape} group`, async () => {
+	it.each(['mixed id-and-idless', 'repeated-id'] as const)(
+		'sends no seed call or result and reads each result under its own arguments for a %s group',
+		async (shape) => {
 			const options = buildLedgerOptions()
 			const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
 			const findings: Array<readonly [unknown, string]> = []
@@ -1607,8 +1618,8 @@ describe('Ledger', () => {
 				),
 			]).toEqual(shape === 'repeated-id' ? ['LH-81660'] : [])
 			expect(findings).not.toContainEqual(['BW-5512', 'Lighthouse balance is $30.'])
-		})
-	}
+		},
+	)
 
 	it('keeps the opening under the plan budget beside a seed lookup with a 400-character argument', async () => {
 		const options = buildLedgerOptions()
@@ -4726,7 +4737,7 @@ describe('Ledger — a call its tool refuses for its arguments', () => {
 	it.each([
 		['runs the twin of a refusal its tool threw', 'record', false],
 		['stops the twin of a refusal still pending as a repeat', 'change', true],
-	] as const)('in one batch, %s', async (_label, member, stopped) => {
+	] as const)('evaluates %s in one batch', async (_label, member, stopped) => {
 		const book = new LedgerContactBook()
 		const name = book[member].tool.name
 		const bad = { kind: 'contact', input: { name: 'Mara Quill', phone: '555-0102' } }
@@ -5199,7 +5210,7 @@ describe('Ledger — a call the authority denied', () => {
 		],
 		['denies', 'lookup_contact', { id: 'C-12' }, 'deny', true, 'contacts are read-only'],
 	] as const)(
-		'in one batch, never enters the approver for the identical twin of a call the authority %s, %s, and reports the ask event of each call it asks',
+		'never enters the approver in one batch for the identical twin of a call the authority %s, %s, and reports the ask event of each call it asks',
 		async (_label, name, args, verdict, answer, first) => {
 			const book = new LedgerContactBook()
 			const evaluated = createRecorder<[id: string]>()
@@ -6681,7 +6692,9 @@ describe('Ledger — snapshot and hydrate', () => {
 				...options,
 				...(snapshot === undefined ? {} : { snapshot }),
 			})
-			if (snapshot === undefined) child.conversation.add(seed)
+			for (const initial of snapshot === undefined ? [seed] : []) {
+				child.conversation.add(initial)
+			}
 			await child.respond(step.request)
 			expect(
 				translateLedgerIds(
@@ -7385,10 +7398,11 @@ describe('Ledger — host turns', () => {
 		expect(asked.calls).toContainEqual([JSON.stringify(['category', added.id])])
 	})
 
-	it('asks nothing and rejects on a removal during a turn', async () => {
-		const seed = await seedLedgerPrefix(18, 'correction')
-		const removed = requireValue(seed.snapshot.conversation.messages[1])
-		for (const cleared of [false, true]) {
+	it.each([false, true])(
+		'asks nothing and rejects on a removal during a turn (cleared %s)',
+		async (cleared) => {
+			const seed = await seedLedgerPrefix(18, 'correction')
+			const removed = requireValue(seed.snapshot.conversation.messages[1])
 			const gate = Promise.withResolvers<void>()
 			const scheduler = createGatedScheduler(gate)
 			const { ledger, asked } = createPacedLedger(
@@ -7399,15 +7413,14 @@ describe('Ledger — host turns', () => {
 			const pending = ledger.respond('What is the status of OR-1000?')
 			await scheduler.reached
 			const before = ledger.conversation.count
-			if (cleared) ledger.conversation.clear()
-			else ledger.conversation.remove(removed.id)
+			clearOrRemoveMessage(ledger.conversation, cleared, removed.id)
 			gate.resolve()
 			await expect(pending).rejects.toThrow(
 				`conversation ${ledger.conversation.id} changed during selection: ${before} messages before, ${cleared ? 0 : before - 1} after`,
 			)
 			expect(asked.count).toBe(0)
-		}
-	})
+		},
+	)
 
 	it('re-asks a judgment removed in a turn', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
@@ -7449,7 +7462,7 @@ describe('Ledger — host turns', () => {
 		expect((await ledger.respond('What is open on the desk?')).partial).toBe(false)
 	})
 
-	it('a scheduler that ignores its signal leaves the ledger free after an abort', async () => {
+	it('leaves the ledger free after an abort with a scheduler that ignores its signal', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
 		onTestFinished(() => gate.resolve())
@@ -7608,10 +7621,12 @@ describe('Ledger — the request event', () => {
 			await ledger.calibrate(new AbortController().signal)
 			expect(ledger.gauge).toEqual({ scale: 1.125, overhead: 190 })
 			const scope = createScope({ name: applied, tools: applied === 'shut' ? [] : ['lookup'] })
-			if (applied === 'open')
-				ledger.agent.emitter.on('select', () =>
-					ledger.agent.context.apply(createScope({ name: 'shut', tools: [] })),
-				)
+			attachOptionalScopeListener(
+				ledger,
+				'select',
+				applied === 'open',
+				createScope({ name: 'shut', tools: [] }),
+			)
 			ledger.agent.emitter.on('turn', () => ledger.agent.context.apply(scope))
 			await ledger.respond('x'.repeat(100))
 			const sent = requireValue(provider.calls[2])
@@ -7798,7 +7813,10 @@ describe('Ledger — subset pricing', () => {
 				gauge: { scale: 1.25, overhead },
 				lookups: [...(options.lookups ?? []), ...LEDGER_HIDDEN_LOOKUPS],
 			})
-			if (tools !== undefined) ledger.agent.context.apply(createScope({ name: 'host', tools }))
+			applyOptionalScope(
+				ledger.agent.context,
+				tools === undefined ? undefined : createScope({ name: 'host', tools }),
+			)
 			ledger.conversation.add(LEDGER_PLAN_SEED)
 			await ledger.respond('Check the desk.')
 			const definitions = ledger.agent.context.tools.definitions()
@@ -7863,12 +7881,13 @@ describe('Ledger — subset pricing', () => {
 			})
 			const entry = tools === undefined ? undefined : createScope({ name: 'entry', tools })
 			ledger.agent.context.apply(entry)
-			if (moved) {
-				ledger.agent.emitter.on('start', () =>
-					ledger.agent.context.apply(createScope({ name: 'narrow', tools: ['lookup'] })),
-				)
-				ledger.agent.emitter.on('turn', () => ledger.agent.context.apply(entry))
-			}
+			attachOptionalScopeListener(
+				ledger,
+				'start',
+				moved,
+				createScope({ name: 'narrow', tools: ['lookup'] }),
+			)
+			attachOptionalScopeListener(ledger, 'turn', moved, entry)
 			ledger.conversation.add(LEDGER_PLAN_SEED)
 			await ledger.respond('Check the desk.')
 			const sent = requireValue(provider.calls[0])
@@ -8117,7 +8136,7 @@ describe('Ledger — disclosure: the repeat stop', () => {
 			[BUILTIN_NOTES.switched, BUILTIN_NOTES.switched, BUILTIN_NOTES.switched],
 		],
 	] as const)(
-		'%s, and the identical call with no such call between is a repeat',
+		'evaluates %s, and the identical call with no such call between is a repeat',
 		async (_title, calls, contents) => {
 			const { options } = buildLedgerBuiltinOptions()
 			const provider = createScriptedProvider(
@@ -8901,7 +8920,7 @@ describe('Ledger — disclosure: the plan and room', () => {
 			'holds back nothing while the first pass does not advertise load',
 			['lookup', 'recall', 'unload', 'refund', 'claim'],
 		],
-	] as const)('%s', async (_title, tools) => {
+	] as const)('holds back %s', async (_title, tools) => {
 		const gauge = { scale: 1.25, overhead: 120 }
 		const { options } = buildLedgerBuiltinOptions(
 			{ builtins: ['load', 'unload'] },
@@ -8914,7 +8933,10 @@ describe('Ledger — disclosure: the plan and room', () => {
 			description: 'The desk manual',
 			content: 'Read the desk manual before you answer. '.repeat(20),
 		})
-		if (tools !== undefined) ledger.agent.context.apply(createScope({ name: 'host', tools }))
+		applyOptionalScope(
+			ledger.agent.context,
+			tools === undefined ? undefined : createScope({ name: 'host', tools }),
+		)
 		ledger.conversation.add(LEDGER_PLAN_SEED)
 		await ledger.respond('Check the desk.')
 		const definitions = [
@@ -9014,7 +9036,7 @@ describe('Ledger — disclosure: the plan and room', () => {
 	it.each([
 		['denies a load the remainder cannot hold after the lookup the batch cleared first', 1],
 		['admits a load the remainder holds', 0],
-	] as const)('%s', async (_title, shift) => {
+	] as const)('evaluates batch load room and %s', async (_title, shift) => {
 		const gauge = { scale: 1, overhead: 0 }
 		const { options } = buildLedgerBuiltinOptions(
 			{ builtins: ['load', 'unload'] },
@@ -9060,7 +9082,7 @@ describe('Ledger — disclosure: the plan and room', () => {
 	it.each([
 		['denies a remember the remainder cannot hold, with no result term', 1],
 		['admits a remember the remainder holds', 0],
-	] as const)('%s', async (_title, shift) => {
+	] as const)('evaluates batch remember room and %s', async (_title, shift) => {
 		const line = estimateTokens(renderIndexEntry({ name: 'notes', description: 'Desk notes' }))
 		const batch = [
 			createToolCall({ id: 'k', name: 'lookup', arguments: { id: 'BW-20931' } }),
@@ -9118,7 +9140,7 @@ describe('Ledger — disclosure: the plan and room', () => {
 			[[['load', 'billing']]],
 			['overflow', 'unloaded', 'loaded'],
 		],
-	] as const)('%s', async (_title, turns, earlier, outcomes) => {
+	] as const)('tracks loaded skill share when %s', async (_title, turns, earlier, outcomes) => {
 		const gauge = { scale: 1, overhead: 0 }
 		const measured = createLedger(
 			createScriptedProvider([{ content: 'Done.' }]),
@@ -9159,7 +9181,9 @@ describe('Ledger — disclosure: the plan and room', () => {
 			{ recorded: true, repeat: false },
 		)
 		const ledger = createLedger(provider, options)
-		if (earlier.length > 0) await ledger.respond('Open billing.')
+		for (const prompt of earlier.length > 0 ? ['Open billing.'] : []) {
+			await ledger.respond(prompt)
+		}
 		await ledger.respond('Open claims.')
 		const notes = {
 			loaded: BUILTIN_NOTES.loaded,
@@ -9727,37 +9751,40 @@ describe('Ledger — disclosure: the room repair', () => {
 			true,
 			['overflow', 'repeat'],
 		],
-	] as const)('%s', async (_title, batches, shift, seeded, outcomes) => {
-		const turns = batches.map((batch, at) => ({
-			content: '',
-			tools: batch.map(([name, value], position) =>
-				createToolCall({
-					id: `t${at}-${position}`,
-					name,
-					arguments:
-						name === 'switch'
-							? { workspace: value }
-							: name === 'lookup'
-								? { id: value }
-								: { skill: value },
-				}),
-			),
-		}))
-		const served = await serveLedgerSwitch([...turns, { content: 'Answered.' }], shift, seeded)
-		const notes = {
-			overflow: `"switch" did not run: ${LEDGER_NOTES.overflow}`,
-			repeat: `"switch" did not run: ${LEDGER_NOTES.repeat}`,
-			switched: BUILTIN_NOTES.switched,
-			unloaded: BUILTIN_NOTES.unloaded,
-			lookup: 'Account BW-20931: Brightwater Studio. Refund is $148.50.',
-		}
-		expect(served.contents).toEqual(outcomes.map((outcome) => notes[outcome]))
-		// Only an admitted switch to w1 puts w1 in a later first call; every case dispatches more than one.
-		const shows =
-			outcomes.some((outcome) => outcome === 'switched') && batches[0]?.[0]?.[1] === 'w1'
-		expect(served.carried.some((carried) => carried)).toBe(shows)
-		expect(served.carried.length).toBeGreaterThan(1)
-	})
+	] as const)(
+		'evaluates switch room across batches and %s',
+		async (_title, batches, shift, seeded, outcomes) => {
+			const turns = batches.map((batch, at) => ({
+				content: '',
+				tools: batch.map(([name, value], position) =>
+					createToolCall({
+						id: `t${at}-${position}`,
+						name,
+						arguments:
+							name === 'switch'
+								? { workspace: value }
+								: name === 'lookup'
+									? { id: value }
+									: { skill: value },
+					}),
+				),
+			}))
+			const served = await serveLedgerSwitch([...turns, { content: 'Answered.' }], shift, seeded)
+			const notes = {
+				overflow: `"switch" did not run: ${LEDGER_NOTES.overflow}`,
+				repeat: `"switch" did not run: ${LEDGER_NOTES.repeat}`,
+				switched: BUILTIN_NOTES.switched,
+				unloaded: BUILTIN_NOTES.unloaded,
+				lookup: 'Account BW-20931: Brightwater Studio. Refund is $148.50.',
+			}
+			expect(served.contents).toEqual(outcomes.map((outcome) => notes[outcome]))
+			// Only an admitted switch to w1 puts w1 in a later first call; every case dispatches more than one.
+			const shows =
+				outcomes.some((outcome) => outcome === 'switched') && batches[0]?.[0]?.[1] === 'w1'
+			expect(served.carried.some((carried) => carried)).toBe(shows)
+			expect(served.carried.length).toBeGreaterThan(1)
+		},
+	)
 
 	it('refuses an answer pass whose context does not fit with its note left out, and serves the next call after the host narrows the scope', async () => {
 		const { options } = buildLedgerBuiltinOptions(
@@ -13641,7 +13668,7 @@ describe('Ledger — the brief', () => {
 			3500,
 			['big'],
 		],
-	])('%s', async (_case, size, shown) => {
+	])('schedules brief members by budget and %s', async (_case, size, shown) => {
 		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
 		const ledger = createLedger(
 			provider,

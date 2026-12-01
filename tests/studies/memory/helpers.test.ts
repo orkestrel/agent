@@ -45,9 +45,9 @@ import {
 	MEMORY_TRIAGE_FIRST,
 	MEMORY_TRIAGE_SECOND,
 	MEMORY_EVIDENCE,
-	MEMORY_LITERALS,
 	MEMORY_WIRE_ROWS,
 	omitMemoryAuxiliaries,
+	readMemoryLiteralSet,
 	readMemoryOrigins,
 	STUDY_MEMORY_MALFORMED_SETTINGS,
 	STUDY_MEMORY_MODULES,
@@ -298,7 +298,7 @@ describe('memory declaration and mechanical evidence', () => {
 		)
 	})
 
-	it('every role sends every pinned sampling key', () => {
+	it('sends every pinned sampling key for each role', () => {
 		const profile = buildMemoryProfile({ url: 'http://127.0.0.1:7' })
 		const budgets = { agent: 512, judge: 1 }
 		const sent = (['full', 'records'] as const).flatMap((arm) => {
@@ -465,10 +465,6 @@ describe('memory mechanical grading over the shared traversal', () => {
 	})
 })
 
-function literals(text: string): ReadonlySet<string> {
-	return MEMORY_LITERALS.get(text) ?? new Set()
-}
-
 describe('memory measurement instruments', () => {
 	it('pins the ledger repeat reason', () => {
 		expect(STUDY_MEMORY_LEDGER_REPEAT).toBe(STUDY_MEMORY_MODULES.agent.LEDGER_NOTES.repeat)
@@ -476,11 +472,15 @@ describe('memory measurement instruments', () => {
 
 	it('reads carriage over the product ids and fails the seed-only control', () => {
 		const { product, carried, seed } = MEMORY_CARRIAGE
-		expect(computeStudyMemoryCarriage({ product, prompt: carried, literals })).toEqual({
+		expect(
+			computeStudyMemoryCarriage({ product, prompt: carried, literals: readMemoryLiteralSet }),
+		).toEqual({
 			found: 2,
 			total: 2,
 		})
-		expect(computeStudyMemoryCarriage({ product, prompt: seed, literals })).toEqual({
+		expect(
+			computeStudyMemoryCarriage({ product, prompt: seed, literals: readMemoryLiteralSet }),
+		).toEqual({
 			found: 0,
 			total: 2,
 		})

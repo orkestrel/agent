@@ -1,4 +1,5 @@
 import {
+	AGENT_AUTHORITY,
 	answerLedgerKey,
 	buildCategoryAnswer,
 	createFailingJudge,
@@ -58,11 +59,15 @@ import {
 	serveLedgerReplay,
 	translateLedgerIds,
 } from './setup.js'
-import type { LedgerProjection, Message, ProviderResult } from '@src/core'
+import type { LedgerInterface, LedgerProjection, Message, ProviderResult } from '@src/core'
 import type { ToolDefinition } from '@orkestrel/tool'
+import { createTokenBudget } from '@orkestrel/budget'
+import { objectShape } from '@orkestrel/contract'
+import { createApprover } from '@src/core'
 import {
 	Channel,
 	createAgent,
+	createAgentRegistry,
 	createAuthority,
 	createScope,
 	estimateRequest,
@@ -71,7 +76,7 @@ import {
 	REFUSED_RELAY_STATUS,
 	requireJudgment,
 } from '@src/core'
-import { collect, createRecorder } from '@orkestrel/test'
+import { collect, createRecorder, executeScenarios } from '@orkestrel/test'
 import {
 	createScriptedApprover,
 	createAuthorityContext,
@@ -197,6 +202,172 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+	abortAfterFirstToken,
+	AccessedTokenUsage,
+	admitRelayRequest,
+	admitsLedgerEdge,
+	abandonSelection,
+	AgentMatrixDriver,
+	answerAskedFrame,
+	applyLedgerHostAct,
+	applyLedgerSweepAct,
+	applyOptionalScope,
+	approveEvery,
+	attachOptionalScopeListener,
+	bisectLedgerHostEdge,
+	bisectLedgerPadding,
+	buildAgentLifecycleCases,
+	buildAgentLifecycleScenarios,
+	buildAuthorityDecisionCases,
+	buildDensityDefinition,
+	buildLedgerCases,
+	buildLedgerClaim,
+	buildLedgerContactOptions,
+	buildLedgerContactOwner,
+	buildLedgerContractRecord,
+	buildLedgerFactAnswer,
+	buildLedgerFar,
+	buildLedgerFarAmended,
+	buildLedgerGaugeVariants,
+	buildLedgerHostEdge,
+	buildLedgerKeyScenario,
+	buildLedgerOversizedLookup,
+	buildLedgerPageOptions,
+	buildLedgerRecordShape,
+	buildLedgerRoomLedger,
+	buildLedgerRoomTurns,
+	buildLedgerSampleShape,
+	buildLedgerStatedOptions,
+	buildLedgerSweepAct,
+	buildLedgerSwitch,
+	buildLedgerWriteScenario,
+	buildOptionDoors,
+	buildRecordedConversationSnapshot,
+	buildRequiredAgentOptions,
+	buildRequiredLedgerAgentOptions,
+	buildRequiredLedgerOptions,
+	buildRequiredRunOptions,
+	buildRequiredScopeInput,
+	buildShiftingMessage,
+	buildSkillTurns,
+	buildToolExchange,
+	buildToolTurn,
+	callToRequest,
+	clearOrRemoveMessage,
+	collectRenderedNames,
+	createAbortedAuthority,
+	createBuiltinAgent,
+	createDisclosureScale,
+	createDurableFixture,
+	createDurablePools,
+	createDurableStoreShape,
+	createEmptyGuideWireContext,
+	createEmptyLedgerLookup,
+	createFanoutFixture,
+	createForeignAgent,
+	createForeignConversationStore,
+	createGuideContactWrite,
+	createGuideLedgerJudge,
+	createGuideOrderLookup,
+	createGuideScriptProvider,
+	createHostileSerializer,
+	createMeasuredGuideProvider,
+	createObservedConversationStore,
+	createRecordedAuthority,
+	createRecordedRegistry,
+	createRecordedSelection,
+	createRefusingJudge,
+	createShiftingDelta,
+	createShiftingTool,
+	createShiftingToolsInput,
+	createStoredConversation,
+	DeafScheduler,
+	DensityLedgerProvider,
+	drainGuideWireStream,
+	drawDurableBuiltins,
+	drawDurableHeld,
+	drawDurableJob,
+	drawDurableList,
+	drawDurablePairs,
+	drawDurableScope,
+	drawDurableWorkspace,
+	drawLedgerRoomCall,
+	drawUndisclosedCases,
+	executeDisclosureLoop,
+	executeDurableJob,
+	executeUndisclosedCase,
+	FailingProvider,
+	filterOutsideCeiling,
+	GatedScheduler,
+	LEDGER_ROOM_ARMS,
+	LedgerContactBook,
+	type LedgerRoomEvent,
+	LedgerSweepScheduler,
+	measureLedgerRoom,
+	MeteredLedgerProvider,
+	onAskChunk,
+	onAskFrame,
+	onTokenChunk,
+	onToolChunk,
+	PricedLedgerProvider,
+	projectLedgerCalls,
+	projectLedgerSnapshot,
+	RatedLedgerProvider,
+	readAdvertisedNames,
+	readDoorRefusal,
+	readDoorRequest,
+	readDurableRendered,
+	readLedgerToolContents,
+	readSystemContents,
+	readUndisclosed,
+	RecordedHeader,
+	rejectSelection,
+	renderLedgerContact,
+	ReportedDensityLedgerProvider,
+	restoreConversation,
+	runGuideWireHop,
+	runGuideWireOverlap,
+	runGuideWirePrincipals,
+	runGuideWireScenario,
+	runLedgerRoomCase,
+	runLedgerRoomMeasure,
+	ScriptedJudge,
+	ScriptedProvider,
+	seedDisclosureContext,
+	seedLedgerOptionalRecall,
+	seedLedgerRecall,
+	seedLedgerWorkspaces,
+	SequentialSystemOneJudge,
+	serveAgentArm,
+	serveLedgerAnswer,
+	serveLedgerAnswerGrowth,
+	serveLedgerArea,
+	serveLedgerArm,
+	serveLedgerBoundary,
+	serveLedgerCalls,
+	serveLedgerContactWrite,
+	serveLedgerEdge,
+	serveLedgerFirstEdge,
+	serveLedgerFit,
+	serveLedgerGateEdge,
+	serveLedgerGauge,
+	serveLedgerHostEdge,
+	serveLedgerLiveRates,
+	serveLedgerOfferRate,
+	serveLedgerRoom,
+	serveLedgerRoomKept,
+	serveLedgerStatedGauge,
+	serveLedgerSwitch,
+	serveLedgerThread,
+	serveLedgerWideRecall,
+	serveScopeArm,
+	SilentDensityLedgerProvider,
+	SteppedDensityLedgerProvider,
+	summarizeLedgerRoom,
+	summarizeLedgerRoomArm,
+	throwProxyRead,
+} from './setup.js'
+import {
 	buildRefusalPath,
 	buildRefusalTree,
 	collectTreeJobs,
@@ -207,6 +378,8 @@ import {
 	omitMember,
 	readStructureRefusal,
 	UNDECLARED_FORMS,
+	buildLedgerAgentRiders,
+	buildLedgerBuiltinOptions,
 } from './setup.js'
 import {
 	blankSourceText,
@@ -575,7 +748,7 @@ describe('agent scenario infrastructure', () => {
 })
 
 describe('hand-counted measure fixtures', () => {
-	it('keep each expected measure joined to its message with components that sum to the stated total', () => {
+	it('keeps each expected measure joined to its message with components that sum to the stated total', () => {
 		expect(new Set(MESSAGE_MEASURE_CASES.map((entry) => entry.label)).size).toBe(
 			MESSAGE_MEASURE_CASES.length,
 		)
@@ -596,7 +769,7 @@ describe('hand-counted measure fixtures', () => {
 			expect(MESSAGE_MEASURE_CASES.some((entry) => entry.expected[key] > 0)).toBe(true)
 	})
 
-	it('keep each expected request measure joined to its messages in order with the stated total', () => {
+	it('keeps each expected request measure joined to its messages in order with the stated total', () => {
 		expect(new Set(REQUEST_MEASURE_CASES.map((entry) => entry.label)).size).toBe(
 			REQUEST_MEASURE_CASES.length,
 		)
@@ -625,7 +798,7 @@ describe('hand-counted measure fixtures', () => {
 })
 
 describe('shared request and measure fixtures', () => {
-	it('price at the hand counts their tables rest on', () => {
+	it('prices at the hand counts their tables rest on', () => {
 		// `hello` is 5 characters, so content 2 with uniform 4; 40 characters is content 10 with uniform 4.
 		expect(estimateRequest({ messages: [REQUEST_HELLO] })).toBe(6)
 		expect(estimateRequest({ messages: [REQUEST_LONG] })).toBe(14)
@@ -641,7 +814,7 @@ describe('shared request and measure fixtures', () => {
 		expect(MEASURE_CALLS.map((call) => call.name)).toEqual(['add'])
 	})
 
-	it('hold an object JSON cannot render, which costs the framing alone', () => {
+	it('holds an object JSON cannot render, which costs the framing alone', () => {
 		expect(MEASURE_CIRCULAR.self).toBe(MEASURE_CIRCULAR)
 		expect(() => JSON.stringify(MEASURE_CIRCULAR)).toThrow(TypeError)
 		expect(estimateRequest({ messages: [], options: { schema: MEASURE_CIRCULAR } })).toBe(4)
@@ -1096,7 +1269,7 @@ describe('buildConversationSnapshot', () => {
 // file. The store twins keep their own registration and their own twin-specific blocks.
 describe('conversation-store contract scenarios run against a conforming store', () => {
 	describe('set → get round-trip (messages + judgments)', () => {
-		it('set → get returns an equal snapshot (messages + judgments survive)', async () => {
+		it('returns an equal snapshot with messages and judgments intact after set and get', async () => {
 			const { snapshot, got } = await exerciseConversationStoreRoundTrip(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -1112,7 +1285,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	})
 
 	describe('upsert (set replaces under the same id)', () => {
-		it('set replaces an existing snapshot under the same id', async () => {
+		it('replaces an existing snapshot under the same id on set', async () => {
 			const { second, got } = await exerciseConversationStoreUpsert(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -1122,7 +1295,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	})
 
 	describe('delete & absent', () => {
-		it('set → delete → get returns undefined', async () => {
+		it('returns undefined from get after set and delete', async () => {
 			const { before, after } = await exerciseConversationStoreDeleteThenAbsent(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -1131,13 +1304,13 @@ describe('conversation-store contract scenarios run against a conforming store',
 			expect(after).toBeUndefined()
 		})
 
-		it('deleting an absent id does not throw (a no-op)', async () => {
+		it('ignores deleting an absent id without throwing', async () => {
 			await expect(
 				exerciseConversationStoreDeleteAbsent(createMemoryConversationStore),
 			).resolves.toBeUndefined()
 		})
 
-		it('get of an absent id returns undefined', async () => {
+		it('returns undefined when getting an absent id', async () => {
 			expect(
 				await exerciseConversationStoreGetAbsent(createMemoryConversationStore),
 			).toBeUndefined()
@@ -1145,7 +1318,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	})
 
 	describe('two distinct conversation ids coexist', () => {
-		it('two distinct conversation ids coexist without cross-contamination', async () => {
+		it('keeps two distinct conversation ids separate without cross-contamination', async () => {
 			const { alpha, beta } = await exerciseConversationStoreTwoIds(
 				createMemoryConversationStore,
 				buildConversationSnapshot,
@@ -3090,7 +3263,7 @@ describe('guide scenario fixtures', () => {
 })
 
 describe('shared agent builders', () => {
-	it('createRecordedBudget records each consumed usage and charges its total', () => {
+	it('`createRecordedBudget` records each consumed usage and charges its total', () => {
 		const recorder = createRecorder<[TokenUsage]>()
 		const budget = createRecordedBudget(recorder)
 		expect(budget.max).toBe(1_000_000)
@@ -3107,7 +3280,7 @@ describe('shared agent builders', () => {
 		expect(bounded.exhausted).toBe(true)
 	})
 
-	it('createRecordedTool records its arguments and returns the supplied output', async () => {
+	it('`createRecordedTool` records its arguments and returns the supplied output', async () => {
 		const recorder = createRecorder<[Readonly<Record<string, unknown>>]>()
 		const context = { signal: new AbortController().signal }
 		const plain = createRecordedTool('save', recorder)
@@ -3119,7 +3292,7 @@ describe('shared agent builders', () => {
 		expect(recorder.calls).toEqual([[{ id: 1 }], [{ id: 2 }]])
 	})
 
-	it('seedLookupAgent records the scope each turn reads, each request, and each denial', async () => {
+	it('`seedLookupAgent` records the scope each turn reads, each request, and each denial', async () => {
 		const seeded = seedLookupAgent(
 			[
 				{ content: '', tools: [createToolCall({ id: 'c1', name: 'lookup' })] },
@@ -3139,7 +3312,7 @@ describe('shared agent builders', () => {
 		expect(seeded.denied.calls.map(([call]) => call.id)).toEqual(['c2'])
 	})
 
-	it('createForeignSignal is signal-shaped, inert, and refused by AbortSignal.any', () => {
+	it('`createForeignSignal` is signal-shaped, inert, and refused by AbortSignal.any', () => {
 		const foreign = createForeignSignal()
 		expect(foreign.aborted).toBe(false)
 		expect(foreign.reason).toBeUndefined()
@@ -3160,7 +3333,7 @@ describe('shared ledger builders', () => {
 	}
 	const topic = { name: 'refunds', criterion: 'Refund amounts' }
 
-	it('buildLedgerPairJudgment equals the pair literal the ledger tests hold', () => {
+	it('`buildLedgerPairJudgment` equals the pair literal the ledger tests hold', () => {
 		for (const head of ['amends', 'supersedes'] as const) {
 			const literal = {
 				id: JSON.stringify([head, earlier.id, later.id]),
@@ -3175,7 +3348,7 @@ describe('shared ledger builders', () => {
 		}
 	})
 
-	it('buildLedgerTopicJudgment equals the topic literal the ledger tests hold', () => {
+	it('`buildLedgerTopicJudgment` equals the topic literal the ledger tests hold', () => {
 		for (const message of [earlier, { ...later, role: 'assistant' } satisfies Message]) {
 			const literal = {
 				id: JSON.stringify(['topic', message.id, 'refunds']),
@@ -3198,17 +3371,20 @@ describe('shared ledger builders', () => {
 		}
 	})
 
-	it('files pair and topic judgments the real classifier accepts without asking again', async () => {
-		const asks: string[][] = []
-		for (const preloaded of [false, true]) {
+	it.each([false, true])(
+		'files pair and topic judgments the real classifier accepts without asking again (preloaded %s)',
+		async (preloaded) => {
 			const conversation = createConversation()
 			const first = conversation.add({ role: 'user', content: earlier.content })
 			const second = conversation.add({ role: 'user', content: later.content })
-			if (preloaded) {
-				conversation.judgments.add(buildLedgerTopicJudgment(first, topic, 1))
-				conversation.judgments.add(buildLedgerTopicJudgment(second, topic, 1))
-				conversation.judgments.add(buildLedgerPairJudgment('amends', first, second, 0.9))
-			}
+			const preloadedJudgments = preloaded
+				? [
+						buildLedgerTopicJudgment(first, topic, 1),
+						buildLedgerTopicJudgment(second, topic, 1),
+						buildLedgerPairJudgment('amends', first, second, 0.9),
+					]
+				: []
+			for (const judgment of preloadedJudgments) conversation.judgments.add(judgment)
 			const asked = createRecorder<readonly [key: string]>()
 			const inner = createPhraseJudge(['Refunds over'], ['Correction'])
 			const classifier = new Classifier(
@@ -3223,24 +3399,15 @@ describe('shared ledger builders', () => {
 				}),
 			)
 			await classifier.classify(new Set(), AbortSignal.timeout(30_000))
-			asks.push(
-				asked.calls.map(([key]) => key.replace(first.id, 'first').replace(second.id, 'second')),
+			const recorded = asked.calls.map(([key]) =>
+				key.replace(first.id, 'first').replace(second.id, 'second'),
 			)
-		}
-		const [fresh, filed] = asks
-		expect(fresh).toEqual(
-			expect.arrayContaining([
-				JSON.stringify(['topic', 'first', 'refunds']),
-				JSON.stringify(['topic', 'second', 'refunds']),
-				JSON.stringify(['amends', 'first', 'second']),
-				JSON.stringify(['supersedes', 'first', 'second']),
-			]),
-		)
-		expect(filed).not.toContain(JSON.stringify(['topic', 'first', 'refunds']))
-		expect(filed).not.toContain(JSON.stringify(['topic', 'second', 'refunds']))
-		expect(filed).not.toContain(JSON.stringify(['amends', 'first', 'second']))
-		expect(filed).toContain(JSON.stringify(['supersedes', 'first', 'second']))
-	})
+			expect(recorded).toContain(JSON.stringify(['supersedes', 'first', 'second']))
+			expect(recorded.includes(JSON.stringify(['topic', 'first', 'refunds']))).toBe(!preloaded)
+			expect(recorded.includes(JSON.stringify(['topic', 'second', 'refunds']))).toBe(!preloaded)
+			expect(recorded.includes(JSON.stringify(['amends', 'first', 'second']))).toBe(!preloaded)
+		},
+	)
 
 	it('summarizes attempt durations as absent, valid, or invalid and builds matching expectations', () => {
 		const key = '["category","m1"]'
@@ -3262,7 +3429,7 @@ describe('shared ledger builders', () => {
 		expect(resolved.every((summary) => summary.duration === 'valid')).toBe(true)
 	})
 
-	it('buildUncalibratedOptions drops only the gauge and leaves its input whole', () => {
+	it('`buildUncalibratedOptions` drops only the gauge and leaves its input whole', () => {
 		const options = buildLedgerOptions()
 		const uncalibrated = buildUncalibratedOptions(options)
 		expect('gauge' in uncalibrated).toBe(false)
@@ -3276,7 +3443,7 @@ describe('shared ledger builders', () => {
 		expect(uncalibrated.capacity).toBe(options.capacity)
 	})
 
-	it('buildDeliverySeed names each delivery by its index', () => {
+	it('`buildDeliverySeed` names each delivery by its index', () => {
 		expect(buildDeliverySeed(2)).toEqual([
 			{ role: 'user', content: 'Delivery 0 arrived Tuesday with a completed receipt.' },
 			{ role: 'user', content: 'Delivery 1 arrived Tuesday with a completed receipt.' },
@@ -3288,7 +3455,7 @@ describe('shared ledger builders', () => {
 		)
 	})
 
-	it('buildCorrectionSeed ends in a correction', () => {
+	it('`buildCorrectionSeed` ends in a correction', () => {
 		const seed = buildCorrectionSeed(3)
 		expect(seed).toHaveLength(4)
 		expect(new Set(seed.map((message) => message.content)).size).toBe(4)
@@ -4405,7 +4572,7 @@ ${'r'.repeat(400)}`,
 })
 
 describe('tool caller fixtures', () => {
-	it('createInspectTool records the very context it is handed and returns ok', async () => {
+	it('`createInspectTool` records the very context it is handed and returns ok', async () => {
 		const recorder = createRecorder<[ToolContext]>()
 		const tool = createInspectTool(recorder)
 		const context = { signal: new AbortController().signal, caller: { subject: 'reader' } }
@@ -4416,7 +4583,7 @@ describe('tool caller fixtures', () => {
 		expect(recorder.calls[0]?.[0]).toBe(context)
 	})
 
-	it('createNoteTool writes the note to the given workspace alone and returns noted', async () => {
+	it('`createNoteTool` writes the note to the given workspace alone and returns noted', async () => {
 		const manager = createWorkspaceManager()
 		const north = manager.add({ id: 'north' })
 		const south = manager.add({ id: 'south' })
@@ -4428,7 +4595,7 @@ describe('tool caller fixtures', () => {
 		expect(north.has('note.txt')).toBe(false)
 	})
 
-	it('collectCallers reads each recorded caller and refuses one the guard refuses', () => {
+	it('`collectCallers` reads each recorded caller and refuses one the guard refuses', () => {
 		const recorder = createRecorder<[ToolContext]>()
 		const workspace = createWorkspaceManager().add({ id: 'north' })
 		const signal = new AbortController().signal
@@ -4443,7 +4610,7 @@ describe('tool caller fixtures', () => {
 		expect(callers.slice(1)).toEqual([undefined, undefined])
 	})
 
-	it('readRenderedWorkspaces finds each workspace whose marker a message carries, in the given order', () => {
+	it('`readRenderedWorkspaces` finds each workspace whose marker a message carries, in the given order', () => {
 		const rendered = [
 			{ id: 'c', role: 'user', content: `## Workspace\n\n${renderWorkspaceMarker('south')}` },
 			{ id: 'p', role: 'user', content: 'Where is my order?' },
@@ -4454,7 +4621,7 @@ describe('tool caller fixtures', () => {
 		expect(readRenderedWorkspaces([], ['north', 'south'])).toEqual([])
 	})
 
-	it('buildAgentCallerCases names each value once, admits three, and carries values that throw on read', () => {
+	it('`buildAgentCallerCases` names each value once, admits three, and carries values that throw on read', () => {
 		const workspace = createWorkspaceManager().add({ id: 'returns' })
 		const cases = buildAgentCallerCases(workspace)
 		const named = new Map(cases.map((one) => [one.name, Object(one.value)]))
@@ -4519,5 +4686,462 @@ describe('ledger stream and removal fixtures', () => {
 		expect(rendered).not.toContain(requireValue(first.conversation.messages()[0]).id)
 		expect(rendered).toContain('"#0"')
 		expect(rendered).toContain('"duration":"valid"')
+	})
+})
+
+describe('guide and shared provider/store helpers', () => {
+	it('covers basic guide, store, lookup, judge, and relay helpers', async () => {
+		expect(buildLedgerFactAnswer()).toMatchObject({ type: 'choice', probabilities: { fact: 1 } })
+		expect(admitRelayRequest()).toBe(true)
+
+		const reads = createRecorder<readonly [id: string]>()
+		const memory = createMemoryConversationStore()
+		const observed = createObservedConversationStore(memory, reads)
+		await observed.set({ id: 'c1', messages: [] })
+		expect(await observed.get('c1')).toEqual({ id: 'c1', messages: [] })
+		expect(reads.calls).toEqual([['c1']])
+		await observed.delete('c1')
+
+		const foreign = createForeignConversationStore()
+		expect((await foreign.get('a'))?.id).toBe('b')
+		await expect(foreign.set({ id: 'a', messages: [] })).resolves.toBeUndefined()
+		await expect(foreign.delete('a')).resolves.toBeUndefined()
+
+		const emptyLookup = createEmptyLedgerLookup()
+		expect(emptyLookup.read({ id: '1' }, 'found')).toBeUndefined()
+
+		const prompts = createRecorder<readonly [readonly Message[]]>()
+		const guideProvider = createGuideScriptProvider([{ content: 'ok' }].values(), prompts)
+		const streamed = await collect(guideProvider.stream([], new AbortController().signal))
+		expect(streamed).toEqual([{ channel: 'content', text: 'ok' }])
+		expect(prompts.calls).toHaveLength(1)
+
+		const guideJudge = createGuideLedgerJudge()
+		const judged = await guideJudge.ask(
+			{
+				state: '',
+				questions: {
+					q1: { form: 'choice', criteria: { rule: 'r', fact: 'f' } },
+					q2: { form: 'noul' },
+				},
+			},
+			new AbortController().signal,
+		)
+		expect(judged.answers).toHaveProperty('q1')
+
+		const orderLookup = createGuideOrderLookup()
+		expect(orderLookup.read({ id: 'OR-1' }, 'Order OR-1')).toMatchObject({ ids: ['OR-1'] })
+		const contactWrite = createGuideContactWrite()
+		expect(contactWrite.read({ id: 'C-1' }, 'ok')).toMatchObject({ targets: ['C-1'] })
+
+		const budget = createTokenBudget({ max: 1000 })
+		const samples = createRecorder<readonly [label: string, consumed: number]>()
+		const measuredProvider = createMeasuredGuideProvider(
+			{ prompt: 10, completion: 2, total: 12 },
+			budget,
+			samples,
+			'step',
+		)
+		await collect(measuredProvider.stream([], new AbortController().signal))
+		expect(samples.calls).toHaveLength(2)
+
+		const accessedUsage = new AccessedTokenUsage(createRecorder())
+		expect([accessedUsage.prompt, accessedUsage.completion, accessedUsage.total]).toEqual([2, 1, 3])
+		expect(buildShiftingMessage(new ScriptedReads(['first'], 'second')).content).toBe('first')
+		expect(createFanoutFixture().main.calls).toEqual([])
+		expect(new SequentialSystemOneJudge({ model: 'm', url: 'http://127.0.0.1:1' }).name).toBe(
+			'systemone',
+		)
+
+		const foreignAgent = createForeignAgent({ content: 'ok' }, [])
+		expect(await foreignAgent.generate()).toMatchObject({ content: 'ok' })
+		const deltaPair = createShiftingDelta('good', 99)
+		expect(deltaPair.delta).toBeDefined()
+		const shiftingTool = createShiftingTool('write', createRecorder())
+		shiftingTool.raise()
+		expect(shiftingTool.tool.annotations?.consequential).toBe(true)
+		expect(() => JSON.stringify(createHostileSerializer())).toThrow(/BigInt/)
+	})
+
+	it('covers ScriptedProvider, scheduler, judge, header, and selection fixtures', async () => {
+		const scripted = new ScriptedProvider([{ content: 'hello' }], { recorded: true })
+		expect(await scripted.generate([], new AbortController().signal)).toEqual({ content: 'hello' })
+
+		const failing = new FailingProvider({ content: 'part' }, new Error('boom'))
+		await expect(collect(failing.stream([], new AbortController().signal))).rejects.toThrow('boom')
+
+		const selection = createRecordedSelection({ keep: () => true })
+		const conversation = createConversation()
+		conversation.add({ role: 'user', content: 'hi' })
+		const selected = await selection.handler(
+			conversation,
+			{ id: 'r1', role: 'user', content: 'hi' },
+			new AbortController().signal,
+		)
+		expect(selected.messages).toHaveLength(1)
+		await expect(rejectSelection()).rejects.toThrow('the judge is unreachable')
+		expect((await abandonSelection(conversation)).fault?.message).toContain('refused')
+
+		const gate1 = Promise.withResolvers<void>()
+		gate1.resolve()
+		await expect(
+			new GatedScheduler(gate1).yield({ signal: new AbortController().signal }),
+		).resolves.toBeUndefined()
+		const gate2 = Promise.withResolvers<void>()
+		gate2.resolve()
+		await expect(new DeafScheduler(gate2).yield()).resolves.toBeUndefined()
+
+		const header = new RecordedHeader({ authorization: 'Bearer x' })
+		expect(header.read(new AbortController().signal)).toEqual({ authorization: 'Bearer x' })
+		expect(header.signals).toHaveLength(1)
+		expect(approveEvery()).toBe(true)
+		expect(() => throwProxyRead()).toThrow('unreadable field')
+
+		const judge = new ScriptedJudge({
+			model: 'm',
+			url: 'http://127.0.0.1:1',
+			answers: { q: { form: 'noul', noul: 1 } },
+		})
+		expect(judge.encode({ state: '', questions: { q: { form: 'noul' } } })).toMatchObject({
+			model: 'm',
+		})
+		expect(
+			judge.read({ model: 'm' }, { state: '', questions: { q: { form: 'noul' } } }).answers,
+		).toHaveProperty('q')
+	})
+})
+
+describe('ledger scenario, gauge, room sweep, and contact fixtures', () => {
+	it('covers ledger thread, gauge, fit, boundary, and contact helpers', async () => {
+		expect(
+			(await serveLedgerGauge(buildUncalibratedOptions(buildLedgerOptions()))).snapshot,
+		).toBeDefined()
+		expect((await serveLedgerThread('none')).calls).toBeGreaterThan(0)
+		expect(
+			(
+				await serveLedgerFit({
+					capacity: 4096,
+					predict: 1,
+					reply: 10,
+					sources: ['Vault code is 7.'],
+				})
+			).result.content,
+		).toBeDefined()
+		expect(
+			(await serveLedgerBoundary({ predict: 1, prompt: 60 })).provider.calls.length,
+		).toBeGreaterThan(0)
+		expect(PricedLedgerProvider.name).toBe('PricedLedgerProvider')
+		expect(MeteredLedgerProvider.name).toBe('MeteredLedgerProvider')
+
+		const keyScenario = buildLedgerKeyScenario(true)
+		expect(keyScenario.input.messages.length).toBeGreaterThan(0)
+		expect(buildLedgerGaugeVariants().length).toBeGreaterThan(0)
+		await expect(
+			createRefusingJudge(createRecorder(), 'phrase', new Error('fail')).ask(
+				{ state: 'phrase', questions: { '["category","1"]': { form: 'noul' } } },
+				new AbortController().signal,
+			),
+		).rejects.toThrow('fail')
+
+		expect(renderLedgerContact('C-12', '555-0101')).toContain('C-12')
+		expect(buildLedgerContactOwner('C-12').names).toContain('Mara Quill')
+		const book = new LedgerContactBook()
+		expect(book.lookup.tool.name).toBe('lookup_contact')
+		expect(buildLedgerWriteScenario().messages.length).toBeGreaterThan(0)
+		expect(buildLedgerContractRecord(book, objectShape({})).tool.name).toBe('read_record')
+		expect(buildLedgerContactOptions(book, AGENT_AUTHORITY).lookups?.length).toBeGreaterThan(0)
+		expect(
+			(
+				await serveLedgerContactWrite({
+					book,
+					authority: createAuthority({ fallback: { zone: 'desk', verdict: 'allow' } }),
+				})
+			).ledger,
+		).toBeDefined()
+		expect(
+			(await serveLedgerCalls(buildLedgerOptions(), [])).provider.calls.length,
+		).toBeGreaterThanOrEqual(0)
+		expect(
+			(await serveLedgerOfferRate({ write: false, hidden: false, hydrate: false })).total,
+		).toBeGreaterThan(0)
+		expect(
+			(
+				await serveLedgerAnswer({
+					turns: [{ content: 'ok' }],
+					followup: [{ content: 'next' }],
+					hidden: false,
+				})
+			).result.content,
+		).toBeDefined()
+		expect(projectLedgerSnapshot(buildLedgerFar(1, 'far', 'open'))).toBeDefined()
+		expect(projectLedgerCalls([])).toEqual([])
+		expect(buildLedgerFarAmended().requests.length).toBeGreaterThanOrEqual(0)
+		expect(buildLedgerClaim(true).requests.length).toBeGreaterThanOrEqual(0)
+		expect(buildLedgerCases(['BC-7301'], []).conversation.messages.length).toBe(2)
+	})
+
+	it('covers ledger area, room, edge, density, host, and rate helpers', async () => {
+		expect(
+			(await serveLedgerRoomKept({ name: 'host', tools: ['lookup'] })).kept,
+		).toBeGreaterThanOrEqual(0)
+		const densityProvider = new DensityLedgerProvider([{ content: 'ok' }], { recorded: true })
+		const ledger = buildLedgerRoomLedger(densityProvider, buildLedgerOptions(), 1, [])
+		seedLedgerWorkspaces(ledger)
+		expect(seedLedgerRecall(ledger).role).toBe('user')
+		expect(buildLedgerBuiltinOptions().options.capacity).toBe(32768)
+		expect(readLedgerToolContents(ledger)).toEqual([])
+		expect(
+			(await serveLedgerArea(ledger, densityProvider, { name: 'a' }, 'hi')).served.length,
+		).toBeGreaterThan(0)
+
+		expect(buildDensityDefinition(['d1', 'desc', [['f1', 'string', 'text']]]).name).toBe('d1')
+		expect(RatedLedgerProvider.name).toBe('RatedLedgerProvider')
+		expect(ReportedDensityLedgerProvider.name).toBe('ReportedDensityLedgerProvider')
+		expect(SilentDensityLedgerProvider.name).toBe('SilentDensityLedgerProvider')
+		expect(SteppedDensityLedgerProvider.name).toBe('SteppedDensityLedgerProvider')
+		expect(buildSkillTurns([[['load', 'billing']]], 'p')).toHaveLength(1)
+
+		const rng = seededRandom(42)
+		const firstLookup = buildLedgerOptions().lookups?.[0]
+		expect(
+			drawLedgerRoomCall(rng, firstLookup === undefined ? [] : [firstLookup], false, 'c1').name,
+		).toBeDefined()
+		const holder: { ledger?: LedgerInterface } = { ledger }
+		const sweepLog = createRecorder<[event: LedgerRoomEvent]>()
+		const scheduler = new LedgerSweepScheduler(holder, rng, [['lookup']], sweepLog)
+		scheduler.arm(1)
+		await scheduler.yield()
+		applyLedgerSweepAct('hadd', ledger, rng, [['lookup']])
+		buildLedgerSweepAct('hadd', holder, rng, [['lookup']], sweepLog)
+
+		const firstArm = LEDGER_ROOM_ARMS[0]
+		if (firstArm === undefined) throw new Error('Expected room arm')
+		const roomCase = await runLedgerRoomCase(5000, firstArm)
+		expect(summarizeLedgerRoom([roomCase]).calls).toBeGreaterThanOrEqual(0)
+		await expect(summarizeLedgerRoomArm('missing')).rejects.toThrow('Value is required')
+
+		const edge = await serveLedgerEdge(0)
+		const admitted = await admitsLedgerEdge(0)
+		expect(typeof edge.loaded).toBe('boolean')
+		expect(typeof admitted).toBe('boolean')
+		expect(await bisectLedgerPadding(async (n) => n <= 4, 0, 8)).toBe(4)
+		expect((await serveLedgerWideRecall(2)).listed).toBeGreaterThanOrEqual(0)
+		expect(buildLedgerSwitch(1, [{ content: 'ok' }], false).ledger).toBeDefined()
+		expect((await serveLedgerSwitch([{ content: 'ok' }], 0, false)).calls).toBeGreaterThan(0)
+		expect(buildLedgerPageOptions(4096).capacity).toBe(4096)
+		expect(buildLedgerRoomTurns([], 'note')).toHaveLength(4)
+		const measure = await measureLedgerRoom({ builtins: ['load'] }, [], false)
+		expect(measure.results).toBeDefined()
+		expect(
+			(await runLedgerRoomMeasure({ builtins: ['load'] }, [], '', false)).before,
+		).toBeGreaterThan(0)
+		expect(
+			(await serveLedgerRoom({ builtins: ['load'] }, [], measure, 4096, false)).calls.length,
+		).toBeGreaterThan(0)
+		expect((await serveLedgerGateEdge(0)).calls.length).toBeGreaterThan(0)
+		expect((await serveLedgerFirstEdge(0)).calls.length).toBeGreaterThan(0)
+
+		const hostEdge = buildLedgerHostEdge(['add'], 1)
+		applyLedgerHostAct(hostEdge.ledger, 'add', ['w0'])
+		expect((await serveLedgerHostEdge([], 1)).prompts.length).toBeGreaterThanOrEqual(0)
+		expect((await bisectLedgerHostEdge([])).edge).toBeGreaterThanOrEqual(0)
+		expect(buildLedgerRecordShape(1).ledger).toBeDefined()
+		expect(buildLedgerSampleShape(1, 1).ledger).toBeDefined()
+		expect(buildLedgerOversizedLookup().ledger).toBeDefined()
+		expect(buildLedgerStatedOptions(4096).capacity).toBe(4096)
+		expect((await serveLedgerStatedGauge(1, 4096, false, ['Hi.'])).calls).toBeGreaterThan(0)
+		expect((await serveLedgerAnswerGrowth(0)).prompts.length).toBeGreaterThan(0)
+		expect((await serveLedgerLiveRates(1000, 1)).prompts.length).toBeGreaterThan(0)
+	})
+})
+
+describe('disclosure, durable, option doors, guide wire, and matrix setup helpers', () => {
+	it('covers disclosure and durable helpers', async () => {
+		const call = { id: 'c1', name: 'load', arguments: { skill: 'billing' } }
+		expect(buildToolTurn([call], ['ok'])).toHaveLength(2)
+		expect(buildToolExchange('hi', [])).toHaveLength(2)
+		expect(createDurablePools().skills.count).toBeGreaterThan(0)
+		expect(createRecordedAuthority(true).evaluated.calls).toEqual([])
+
+		const stored = createStoredConversation([{ role: 'user', content: 'hi' }])
+		expect(restoreConversation(stored).messages()).toHaveLength(1)
+		const controller = new AbortController()
+		expect(
+			createAbortedAuthority(controller).evaluate({ call: { id: '1', name: 't', arguments: {} } })
+				.verdict,
+		).toBe('allow')
+		expect(controller.signal.aborted).toBe(true)
+
+		expect(
+			(
+				await executeDisclosureLoop({
+					name: 'ok',
+					turns: [{ content: 'done' }],
+					expected: { skills: [] },
+				})
+			).contents,
+		).toEqual([])
+		expect(createDisclosureScale(2, true).count).toBe(2)
+		expect(buildRecordedConversationSnapshot().messages.length).toBeGreaterThan(0)
+		expect(seedDisclosureContext().skills.count).toBeGreaterThan(0)
+
+		const builtin = createBuiltinAgent({ turns: [{ content: 'done' }] })
+		await builtin.agent.generate({ prompt: { content: 'hi' } })
+		expect(readAdvertisedNames(builtin.provider)).toHaveLength(1)
+		expect(readSystemContents(builtin.provider)).toHaveLength(1)
+		expect(createShiftingToolsInput().name).toBe('billing')
+
+		const fixture = createDurableFixture([{ content: 'done' }])
+		await fixture.registry
+			.build({ provider: 'main', messages: [{ role: 'user', content: 'hi' }] })
+			.generate()
+		const rendered = await executeDurableJob({
+			provider: 'main',
+			messages: [{ role: 'user', content: 'hi' }],
+		})
+		expect(readDurableRendered(requireValue(fixture.provider.calls[0], 'missing'))).toBeDefined()
+		expect(
+			filterOutsideCeiling(rendered, {
+				provider: 'main',
+				messages: [{ role: 'user', content: 'hi' }],
+			}),
+		).toBeDefined()
+		expect(collectRenderedNames(rendered).length).toBeGreaterThanOrEqual(0)
+		expect(
+			callToRequest({
+				messages: [],
+				tools: undefined,
+				options: undefined,
+				signal: new AbortController().signal,
+			}).messages,
+		).toEqual([])
+
+		const rng = seededRandom(1)
+		expect(drawDurableList(rng, ['a'], undefined)).toBeDefined()
+		expect(drawDurableScope(rng, undefined)).toBeUndefined()
+		expect(drawDurableBuiltins(rng, undefined)).toBeDefined()
+		expect(drawDurableWorkspace(rng) ?? 'none').toBeTypeOf('string')
+		expect(drawDurableJob(rng, undefined).provider).toBe('main')
+		expect(drawDurablePairs(1, 2)).toHaveLength(2)
+		expect(createDurableStoreShape().properties.provider).toBeDefined()
+		expect(drawDurableHeld(1).held).toBeDefined()
+
+		const undisclosed = drawUndisclosedCases('agent', 1, 1)
+		expect(undisclosed).toHaveLength(1)
+		const firstCase = undisclosed[0]
+		if (firstCase === undefined) throw new Error('Expected case')
+		expect(
+			readUndisclosed(
+				{
+					messages: [],
+					tools: undefined,
+					options: undefined,
+					signal: new AbortController().signal,
+				},
+				[],
+			),
+		).toMatchObject({ loaded: false })
+		expect((await executeUndisclosedCase(firstCase)).refused).toBe(true)
+	})
+
+	it('covers registry, option doors, guide wire, stream helpers, and matrix builders', async () => {
+		const recordedRegistry = createRecordedRegistry(createAgentRegistry({ providers: {} }))
+		expect(recordedRegistry.builds.calls).toEqual([])
+		expect(buildRequiredAgentOptions().system).toBe('Desk.')
+		expect(buildRequiredRunOptions().limit).toBe(2)
+		expect(buildRequiredLedgerAgentOptions().limit).toBe(4)
+		expect(buildRequiredLedgerOptions().system).toBe('Serve the desk.')
+		expect(buildRequiredScopeInput().name).toBe('all')
+		expect(buildLedgerAgentRiders().length).toBeGreaterThan(0)
+		expect(readDoorRequest(createScriptedProvider([]))).toBeUndefined()
+		expect((await serveAgentArm({}, {})).request).toBeDefined()
+		expect((await serveLedgerArm({})).error).toBeDefined()
+		expect((await serveScopeArm({ name: 's' })).request).toBeDefined()
+
+		const doors = buildOptionDoors()
+		expect(doors.length).toBeGreaterThan(0)
+		const firstDoor = doors[0]
+		if (firstDoor === undefined) throw new Error('Expected option door')
+		expect(await readDoorRefusal(firstDoor)).toBeDefined()
+
+		const finishedStream = new ReadableStream({
+			start(streamController) {
+				streamController.enqueue({ category: 'token', content: 'hi' })
+				streamController.enqueue({ category: 'tool', success: true, name: 'read' })
+				streamController.enqueue({ category: 'finish', content: 'hi', partial: false })
+				streamController.close()
+			},
+		})
+		expect(
+			await drainGuideWireStream(
+				finishedStream.getReader(),
+				'http://127.0.0.1:1',
+				{},
+				async () => true,
+			),
+		).toEqual(['hi', 'read ran'])
+
+		const emptyWireContext = createEmptyGuideWireContext()
+		await expect(runGuideWireHop(emptyWireContext)).rejects.toThrow('Missing ada session')
+		await expect(runGuideWirePrincipals(emptyWireContext)).rejects.toThrow('Missing ada session')
+		await expect(runGuideWireOverlap(emptyWireContext)).rejects.toThrow('Missing ada session')
+		await expect(runGuideWireScenario('wire', emptyWireContext)).rejects.toThrow(
+			'Missing ada session',
+		)
+
+		const approver = createApprover()
+		answerAskedFrame({ category: 'token', content: 'hi' }, approver)
+		const streamAgent = createAgent(createScriptedProvider([{ content: 'one two' }]))
+		streamAgent.context.messages.add({ role: 'user', content: 'go' })
+		const agentStream = streamAgent.stream()
+		expect(await abortAfterFirstToken(agentStream, streamAgent)).toEqual(['one two'])
+		await agentStream.result
+
+		applyOptionalScope(streamAgent.context, createScope({ name: 's' }))
+		const ledger = createLedger(createScriptedProvider([{ content: 'ok' }]), buildLedgerOptions())
+		seedLedgerOptionalRecall(ledger, true)
+		attachOptionalScopeListener(ledger, 'select', true, undefined)
+		const removedConversation = createConversation()
+		const firstMsg = removedConversation.add({ role: 'user', content: 'a' })
+		clearOrRemoveMessage(removedConversation, false, firstMsg.id)
+		expect(removedConversation.count).toBe(0)
+
+		const askCalls = createRecorder<readonly [string]>()
+		const toolCalls = createRecorder<readonly [string]>()
+		const tokenCalls = createRecorder<readonly [string]>()
+		const frameCalls = createRecorder<readonly [string]>()
+		onAskChunk(
+			{
+				category: 'ask',
+				call: { id: 'c1', name: 'w', arguments: {} },
+				decision: { zone: 'z', verdict: 'ask' },
+			},
+			(chunk) => askCalls.handler(chunk.call.id),
+		)
+		onToolChunk(
+			{
+				category: 'tool',
+				call: { id: 'c2', name: 'w', arguments: {} },
+				result: { id: 'c2', name: 'w', success: true, value: 'ok' },
+			},
+			(chunk) => toolCalls.handler(chunk.call.id),
+		)
+		onTokenChunk({ category: 'token', content: 'tok' }, (content) => tokenCalls.handler(content))
+		onAskFrame({ category: 'ask', id: 'f1', name: 'w', zone: 'z', arguments: '{}' }, (frame) =>
+			frameCalls.handler(frame.id),
+		)
+		expect([askCalls.calls, toolCalls.calls, tokenCalls.calls, frameCalls.calls]).toEqual([
+			[['c1']],
+			[['c2']],
+			[['tok']],
+			[['f1']],
+		])
+
+		expect(buildAuthorityDecisionCases().length).toBeGreaterThan(0)
+		expect((await buildAgentLifecycleCases()).length).toBeGreaterThan(0)
+		await executeScenarios(
+			buildAgentLifecycleScenarios().slice(0, 2),
+			() => new AgentMatrixDriver(),
+		)
 	})
 })

@@ -253,7 +253,7 @@ describe('AgentContext — build snapshot independence', () => {
 		expect(second.some((message) => message.id === 'rogue')).toBe(false)
 	})
 
-	it('mutating build() output does not corrupt the underlying message store', () => {
+	it('prevents corrupting the underlying message store when build() output is mutated', () => {
 		const context = new AgentContext()
 		context.messages.add({ role: 'user', content: 'kept' })
 
@@ -268,7 +268,7 @@ describe('AgentContext — build snapshot independence', () => {
 		expect(context.build().map((message) => message.content)).toEqual(['kept'])
 	})
 
-	it('build() with no system shares no array with messages() snapshot', () => {
+	it('shares no array between build() with no system and messages() snapshot', () => {
 		const context = new AgentContext()
 		context.messages.add({ role: 'user', content: 'a' })
 
@@ -620,7 +620,7 @@ describe('AgentContext — workspaces render by carrier', () => {
 })
 
 describe('AgentContext — workspaces scope.files filtering', () => {
-	it('an undefined scope.files passes EVERY active file (text + image)', () => {
+	it('passes every active file (text and image) when scope.files is undefined', () => {
 		const context = seedWorkspaceContext()
 
 		const built = context.build()
@@ -632,7 +632,7 @@ describe('AgentContext — workspaces scope.files filtering', () => {
 		expect(built.at(-1)?.images).toEqual(['KEEPIMG', 'DROPIMG'])
 	})
 
-	it('a named allow-list keeps only the listed files (filters BOTH the text section and the image attach)', () => {
+	it('keeps only the listed files (both text section and image attach) for a named allow-list', () => {
 		const context = seedWorkspaceContext()
 		context.apply(new Scope({ name: 'narrowed', files: ['keep.txt', 'keep.png'] }))
 
@@ -645,7 +645,7 @@ describe('AgentContext — workspaces scope.files filtering', () => {
 		expect(built.at(-1)?.images).toEqual(['KEEPIMG'])
 	})
 
-	it('an empty allow-list ([]) drops EVERY workspace file (the whole `## Workspace` section vanishes)', () => {
+	it('drops every workspace file for an empty allow-list', () => {
 		const context = seedWorkspaceContext()
 		context.apply(new Scope({ name: 'no-files', files: [] }))
 
@@ -661,7 +661,7 @@ describe('AgentContext — workspaces scope.files filtering', () => {
 		expect(built.at(-1)?.images).toBeUndefined()
 	})
 
-	it('a narrowed scope filters by the intersected files list (a parent-excluded file never renders)', () => {
+	it('filters by intersected files list so a narrowed scope never renders a parent-excluded file', () => {
 		const context = seedWorkspaceContext()
 		const parent = new Scope({ name: 'p', files: ['keep.txt', 'drop.txt'] })
 		// Only 'drop.txt' is in both lists; 'keep.png' was never in the parent.
@@ -717,7 +717,7 @@ describe('AgentContext — image data attachment (active workspace)', () => {
 		expect(built.at(-1)?.images).toEqual(['OWN', 'CTX'])
 	})
 
-	it('does not mutate the stored message when attaching (immutability)', () => {
+	it('leaves the stored message untouched when attaching', () => {
 		const context = new AgentContext()
 		context.workspaces.add({
 			seed: [createFile({ path: 'x.png', content: createBinaryContent('X', 'image/png') })],
@@ -744,7 +744,7 @@ describe('AgentContext — image data attachment (active workspace)', () => {
 		expect(isContextError(error) && error.code).toBe('IMAGES')
 	})
 
-	it('does not touch messages when there are no images at all', () => {
+	it('leaves messages untouched when there are no images', () => {
 		const context = new AgentContext()
 		context.messages.add({ role: 'user', content: 'hi' })
 
@@ -782,7 +782,7 @@ describe('AgentContext — scope access and application', () => {
 })
 
 describe('AgentContext — scope filtering in build()', () => {
-	it('an undefined scope passes EVERYTHING (no filtering)', () => {
+	it('passes everything when scope is undefined', () => {
 		const context = seedInstructionContext()
 
 		const built = context.build()
@@ -793,7 +793,7 @@ describe('AgentContext — scope filtering in build()', () => {
 		expect(built.filter((message) => message.role === 'user')).toHaveLength(2)
 	})
 
-	it('a named allow-list keeps only the listed instructions', () => {
+	it('keeps only the listed instructions for a named allow-list', () => {
 		const context = seedInstructionContext()
 		context.apply(new Scope({ name: 'narrowed', instructions: ['keep-i'] }))
 
@@ -804,7 +804,7 @@ describe('AgentContext — scope filtering in build()', () => {
 		expect(block).not.toContain('DROPPED INSTRUCTION')
 	})
 
-	it('an empty allow-list ([]) drops EVERY item of that category', () => {
+	it('drops every item of that category for an empty allow-list', () => {
 		const context = seedInstructionContext()
 		context.apply(new Scope({ name: 'no-instructions', instructions: [] }))
 
@@ -834,31 +834,31 @@ describe('AgentContext — scope filtering in build()', () => {
 // instructions section + the built-in regression guard + the per-item round-trip reaching
 // build + the close coverage — real behavior, no mocks.
 describe('AgentContext — format cascade: the instructions open (header)', () => {
-	it('(a) built-in floor — no manager override', () => {
+	it('falls back to the built-in floor without a manager override', () => {
 		expect(resolveSectionOpen()).toBe('## Instructions')
 	})
 
-	it('(b) manager-options override BEATS the built-in', () => {
+	it('prefers a manager-options override over the built-in', () => {
 		expect(resolveSectionOpen({ manager: { open: 'M-HEADER' } })).toBe('M-HEADER')
 	})
 })
 
 describe('AgentContext — format cascade: an instruction item (render)', () => {
-	it('(a) built-in floor — the instruction content', () => {
+	it('falls back to the built-in instruction content floor', () => {
 		expect(resolveSectionRender()).toBe('BUILTIN')
 	})
 
-	it('(b) manager-options override BEATS the built-in', () => {
+	it('prefers a manager-options override over the built-in', () => {
 		expect(resolveSectionRender({ manager: { render: 'M-RENDER' } })).toBe('M-RENDER')
 	})
 
-	it('(c) item override BEATS the manager-options override (and everything below)', () => {
+	it('prefers an item override over the manager-options override', () => {
 		expect(
 			resolveSectionRender({ manager: { render: 'M-RENDER' }, instruction: { override: 'ITEM' } }),
 		).toBe('ITEM')
 	})
 
-	it('an item override alone beats the built-in (no manager override)', () => {
+	it('prefers an item override alone over the built-in', () => {
 		expect(resolveSectionRender({ instruction: { override: 'ITEM' } })).toBe('ITEM')
 	})
 })
@@ -869,7 +869,7 @@ describe('AgentContext — format cascade: an instruction item (render)', () => 
 // These pin the group-wrap assembly, close-without-open, the items-empty guard winning over a
 // set close, and the absent close — real behavior, no mocks.
 describe('AgentContext — format cascade: the close slot (group wrap)', () => {
-	it('open + close WRAP the group — [open, ...items, close] in order, blank-line joined', () => {
+	it('wraps the group with open, items, and close in order', () => {
 		// A two-instruction section framed by a manager-options open/render/close. The whole section
 		// block is exactly the opening tag, each rendered item, then the closing tag — in order.
 		const instructions = new InstructionManager({
@@ -891,7 +891,7 @@ describe('AgentContext — format cascade: the close slot (group wrap)', () => {
 		)
 	})
 
-	it('a close with NO open still appends — the open falls to the built-in header', () => {
+	it('appends close with open falling back to the built-in header when no open is set', () => {
 		// Only `close` is set (no `open`): the open resolves to the built-in header, and the close
 		// is still appended after the items. So a section can close without customizing its open.
 		const instructions = new InstructionManager({ format: { close: '</instructions>' } })
@@ -901,7 +901,7 @@ describe('AgentContext — format cascade: the close slot (group wrap)', () => {
 		expect(requireValue(context.build()[0]).content).toBe('## Instructions\n\nX\n\n</instructions>')
 	})
 
-	it('a close with ZERO items omits the section entirely — no stray open/close', () => {
+	it('omits the section entirely when there are zero items even with close set', () => {
 		// The items-empty guard wins: an empty (or fully scoped-out) section contributes NOTHING,
 		// so neither the open nor the close leaks a dangling wrapper around no content.
 		const instructions = new InstructionManager({
@@ -916,7 +916,7 @@ describe('AgentContext — format cascade: the close slot (group wrap)', () => {
 		expect(requireValue(context.build()[0]).content).toBe('sys')
 	})
 
-	it('no close anywhere ⇒ NO closing line (the built-in floor has no close)', () => {
+	it('adds no closing line when no close is set', () => {
 		// The invariant for the slot: no manager-options close ⇒ the section ends at its last item.
 		const context = new AgentContext()
 		context.instructions.add({ name: 'a', content: 'X' })
@@ -926,7 +926,7 @@ describe('AgentContext — format cascade: the close slot (group wrap)', () => {
 })
 
 describe('AgentContext — format cascade: the built-in regression guard', () => {
-	it('build() with no override reproduces the built-in framing byte-for-byte', () => {
+	it('reproduces the built-in framing byte-for-byte on build() with no override', () => {
 		const context = new AgentContext({ system: 'You are concise.' })
 		context.instructions.add({ name: 'tone', content: 'Be terse.' })
 		context.messages.add({ role: 'user', content: 'hi' })
@@ -936,7 +936,7 @@ describe('AgentContext — format cascade: the built-in regression guard', () =>
 		)
 	})
 
-	it('a per-item override reaches build() and overrides for that item only', () => {
+	it('applies a per-item override to build() for that item only', () => {
 		const context = new AgentContext()
 		context.instructions.add([
 			{ name: 'a', content: 'plain-a', override: 'OVERRIDE-A' },
@@ -994,7 +994,7 @@ describe('AgentContext — the canonical built array (order + exact concatenatio
 		)
 	})
 
-	it('with no system prompt the array is EXACTLY [managers-block, ...conversation]', () => {
+	it('builds [managers-block, ...conversation] in order when there is no system prompt', () => {
 		// The block exists from the instruction manager alone (no system prompt) — still ONE leading
 		// system message, then the conversation, in that fixed order.
 		const context = new AgentContext()
@@ -1024,7 +1024,7 @@ describe('AgentContext — default format snapshot guard (built-ins verbatim)', 
 		expect(requireValue(context.build()[0]).content).toBe('## Instructions\n\nBe terse.')
 	})
 
-	it('workspace text: `## Workspace` header + a fenced `File: <path>` block in the inferred language', () => {
+	it('renders workspace text with `## Workspace` header and fenced `File: <path>` block', () => {
 		const context = new AgentContext()
 		context.workspaces.add().write('README.md', '# Title')
 
@@ -1035,7 +1035,7 @@ describe('AgentContext — default format snapshot guard (built-ins verbatim)', 
 		)
 	})
 
-	it('workspace text: a `.ts` path infers the `typescript` fence language', () => {
+	it('infers the `typescript` fence language for a `.ts` workspace path', () => {
 		const context = new AgentContext()
 		context.workspaces.add().write('src/main.ts', 'const x = 1')
 
@@ -1101,7 +1101,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 		expect(conversations.count).toBe(1)
 	})
 
-	it('build() re-seats a default conversation after the supplied registry is cleared', () => {
+	it('re-seats a default conversation on build() after the supplied registry is cleared', () => {
 		const conversations = new ConversationManager()
 		const context = new AgentContext({ conversations, system: 'sys' })
 		context.messages.add({ role: 'user', content: 'before the clear' })
@@ -1114,7 +1114,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 		expect(conversations.count).toBe(1)
 	})
 
-	it('select() passes its conversation through', async () => {
+	it('passes its conversation through on select()', async () => {
 		const selection = createRecordedSelection()
 		const conversations = new ConversationManager()
 		const context = new AgentContext({ conversations, select: selection.handler })
@@ -1130,7 +1130,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 		expect(selection.calls).toEqual([[conversation, request, signal]])
 	})
 
-	it('build() folds the active conversation messages() after the system message', () => {
+	it('folds the active conversation messages() after the system message on build()', () => {
 		const context = new AgentContext({ system: 'sys' })
 		// Appending through context.messages writes to the active conversation.
 		context.messages.add([
@@ -1145,7 +1145,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 		expect(built.slice(1).map((message) => message.content)).toEqual(['one', 'two'])
 	})
 
-	it('after a remove(), build() reflects what the conversation still holds', () => {
+	it('reflects remaining conversation messages on build() after remove()', () => {
 		const conversations = new ConversationManager()
 		const conversation = conversations.add()
 		const context = new AgentContext({ conversations })
@@ -1163,7 +1163,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 		expect(JSON.stringify(built)).not.toContain('old-1')
 	})
 
-	it('the scope still filters instructions on the conversation path', () => {
+	it('filters instructions by scope on the conversation path', () => {
 		const context = new AgentContext()
 		context.instructions.add([
 			{ name: 'keep', content: 'KEPT' },
@@ -1199,7 +1199,7 @@ describe('AgentContext — the active conversation as the message source', () =>
 })
 
 describe('AgentContext — the default-conversation message path is byte-for-byte the prior output', () => {
-	it('the default active conversation backs context.messages (identity-stable, empty)', () => {
+	it('backs context.messages with the default active conversation', () => {
 		const context = new AgentContext()
 
 		// The auto-added default conversation IS the message source — identity-stable across reads.
@@ -1208,7 +1208,7 @@ describe('AgentContext — the default-conversation message path is byte-for-byt
 		expect(context.messages).toBe(context.messages)
 	})
 
-	it('build() through the default conversation is byte-for-byte the prior plain output', () => {
+	it('produces the established byte-for-byte plain output through the default conversation on build()', () => {
 		const context = new AgentContext({ system: 'You are concise.' })
 		context.instructions.add({ name: 'tone', content: 'Be terse.' })
 		context.messages.add([
@@ -1231,7 +1231,7 @@ describe('AgentContext — the default-conversation message path is byte-for-byt
 // multi-conversation mechanism: ONE agent serving many threads by switching the active conversation
 // between runs — real behavior, no mocks.
 describe('AgentContext — switching the active conversation (multi-conversation)', () => {
-	it('conversations.switch(id) swaps messages to the NEW active conversation (same reference)', () => {
+	it('swaps messages by identity to the new active conversation on conversations.switch(id)', () => {
 		const conversations = new ConversationManager()
 		const a = conversations.add({ id: 'a' }) // auto-activates
 		const b = conversations.add({ id: 'b' })
@@ -1250,7 +1250,7 @@ describe('AgentContext — switching the active conversation (multi-conversation
 		expect(a.count).toBe(0)
 	})
 
-	it('build() reflects whichever conversation is active when it runs (recomputed fresh)', () => {
+	it('reflects whichever conversation is active when build() runs', () => {
 		const conversations = new ConversationManager()
 		const a = conversations.add({ id: 'a' })
 		a.add({ role: 'user', content: 'in-a' })
@@ -1267,7 +1267,7 @@ describe('AgentContext — switching the active conversation (multi-conversation
 		expect(JSON.stringify(built)).not.toContain('in-a')
 	})
 
-	it('after a remove() on a conversation, build() reflects it through the switch', () => {
+	it('reflects a remove() through a switch on build()', () => {
 		const conversations = new ConversationManager()
 		const a = conversations.add({ id: 'a' })
 		const b = conversations.add({ id: 'b' })

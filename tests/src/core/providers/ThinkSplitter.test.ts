@@ -21,7 +21,7 @@ describe('ThinkSplitter', () => {
 		expect(splitter.content).toBe('Here it is.')
 	})
 
-	it('handles the IMPLICIT leading open (the qwen3-template shape) — a bare </think> reclassifies the prefix', () => {
+	it('reclassifies the prefix on an implicit leading open (qwen3-template shape) with bare </think>', () => {
 		const splitter = new ThinkSplitter()
 		// The chat template pre-seeded `<think>` into the prompt scaffold, so the stream BEGINS
 		// mid-reasoning — indistinguishable from content, surfaced live…
@@ -43,7 +43,7 @@ describe('ThinkSplitter', () => {
 		expect(splitter.content).toBe('clean')
 	})
 
-	it('the implicit-open rule is ONE-SHOT — a bare </think> after a tag event is plain text', () => {
+	it('treats the implicit-open rule as one-shot so bare </think> after a tag event is plain text', () => {
 		const splitter = new ThinkSplitter()
 		expect(splitter.split('<think>plan</think>ok ')).toBe('ok ')
 		// Prose QUOTING the close tag stays text after a real tag event has occurred — the
@@ -61,7 +61,7 @@ describe('ThinkSplitter', () => {
 		expect(splitter.thinking).toBe('weigh options')
 	})
 
-	it('handles an OPEN tag split across deltas — a partial "<thi" is held, never leaked', () => {
+	it('holds an open tag split across deltas so partial "<thi" never leaks', () => {
 		const splitter = new ThinkSplitter()
 		// The held '<thi' must surface as NEITHER content NOR thinking until disambiguated.
 		expect(splitter.split('<thi')).toBe('')
@@ -72,7 +72,7 @@ describe('ThinkSplitter', () => {
 		expect(splitter.thinking).toBe('reasoning')
 	})
 
-	it('handles a CLOSE tag split across deltas (the symmetric boundary)', () => {
+	it('holds a close tag split across deltas at the symmetric boundary', () => {
 		const splitter = new ThinkSplitter()
 		expect(splitter.split('<think>deep')).toBe('')
 		expect(splitter.split(' thought</thi')).toBe('')

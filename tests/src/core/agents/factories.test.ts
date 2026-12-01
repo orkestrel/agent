@@ -110,7 +110,7 @@ describe('createAgent', () => {
 		expect(agent.status).toBe('done')
 	})
 
-	it('a passed instructions manager surfaces through agent.context.instructions (visible in build())', () => {
+	it('surfaces a passed instructions manager through agent.context.instructions and build()', () => {
 		const instructions = createInstructionManager()
 		instructions.add({ name: 'tone', content: 'Be terse.' })
 		const agent = createAgent(createScriptedProvider([{ content: 'ok' }]), { instructions })
@@ -121,7 +121,7 @@ describe('createAgent', () => {
 		expect(built[0]?.content).toContain('Be terse.')
 	})
 
-	it('a passed workspaces manager surfaces through agent.context.workspaces (an added text file appears in build())', () => {
+	it('surfaces a passed workspaces manager through agent.context.workspaces and includes an added text file in build()', () => {
 		const workspaces = createWorkspaceManager()
 		workspaces.add()
 		if (workspaces.active === undefined) throw new Error('expected an active workspace')
@@ -134,7 +134,7 @@ describe('createAgent', () => {
 		expect(built[0]?.content).toContain('const x = 1')
 	})
 
-	it('a passed scope filters: no-tools scope empties advertised tool definitions + filters instructions from build()', async () => {
+	it('filters advertised tool definitions and instructions from build() when given a no-tools scope', async () => {
 		const tools = createToolManager()
 		tools.add(
 			createTool({
@@ -188,7 +188,7 @@ describe('createAgent', () => {
 		expect(agent.status).toBe('idle')
 	})
 
-	it('omitted instructions/workspaces/scope still yield working empty managers (regression guard)', () => {
+	it('yields working empty managers when instructions, workspaces, and scope are omitted', () => {
 		const agent = createAgent(createScriptedProvider([{ content: 'ok' }]))
 
 		expect(agent.context.instructions.count).toBe(0)
@@ -258,7 +258,7 @@ describe('createAgentQueue', () => {
 		expect(provider.started).toBe(4)
 	})
 
-	it('a partial result THROWS by default (an AgentJobError carrying the partial)', async () => {
+	it('throws an AgentJobError carrying the partial by default for a partial result', async () => {
 		const provider = createScriptedProvider(PARTIAL_TURNS)
 		const registry = createAgentRegistry({
 			authorities: { allow: AGENT_AUTHORITY },
@@ -282,7 +282,7 @@ describe('createAgentQueue', () => {
 		expect(partial?.content).toBe('a') // turn-1 content accumulated before the cancel
 	})
 
-	it('a partial result RE-RUNS while retries remain (then rejects)', async () => {
+	it('re-runs a partial result while retries remain, then rejects', async () => {
 		const provider = createScriptedProvider(PARTIAL_TURNS)
 		const registry = createAgentRegistry({
 			authorities: { allow: AGENT_AUTHORITY },
@@ -300,7 +300,7 @@ describe('createAgentQueue', () => {
 		expect(provider.started).toBe(2)
 	})
 
-	it('`partial: true` RESOLVES a partial as success (never throws)', async () => {
+	it('resolves a partial as success without throwing when partial is true', async () => {
 		const provider = createScriptedProvider(PARTIAL_TURNS)
 		const registry = createAgentRegistry({
 			authorities: { allow: AGENT_AUTHORITY },
@@ -345,7 +345,7 @@ describe('createAgentQueue — durability (serializable jobs survive a restart)'
 	// stored-payload shape here (the queue ignores `children`); the round-tripped job uses
 	// the plain serializable fields.
 
-	it('an AgentJobInput is JSON-serializable (round-trips through JSON unchanged)', () => {
+	it('round-trips an AgentJobInput through JSON unchanged', () => {
 		const input: AgentJobInput = {
 			provider: 'main',
 			system: 'be brief',
@@ -357,7 +357,7 @@ describe('createAgentQueue — durability (serializable jobs survive a restart)'
 		expect(roundTripped).toEqual(input)
 	})
 
-	it('a memory queue store round-trips a stored agent job', async () => {
+	it('round-trips a stored agent job in a memory queue store', async () => {
 		const store = createMemoryQueueStore(AGENT_JOB_SHAPE)
 		const input: AgentJobInput = { provider: 'main', messages: [{ role: 'user', content: 'hi' }] }
 		await store.save({ id: 'job-1', input, attempts: 0 })
@@ -368,7 +368,7 @@ describe('createAgentQueue — durability (serializable jobs survive a restart)'
 })
 
 describe('createAgentRunner', () => {
-	it('execute([jobA, jobB]) runs both, ordered (declared order)', async () => {
+	it('runs multiple jobs in declared order when executed', async () => {
 		const provider = createScriptedProvider([{ content: 'first' }, { content: 'second' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const runner = createAgentRunner({ registry, concurrency: 2 })
@@ -381,7 +381,7 @@ describe('createAgentRunner', () => {
 		expect(results.every((r) => r.partial === false)).toBe(true)
 	})
 
-	it('fail-fast: a partial job (throwing by default) rejects the whole run', async () => {
+	it('rejects the whole run on a fail-fast partial job throwing by default', async () => {
 		const provider = createScriptedProvider(PARTIAL_TURNS)
 		const registry = createAgentRegistry({
 			authorities: { allow: AGENT_AUTHORITY },
@@ -396,7 +396,7 @@ describe('createAgentRunner', () => {
 		).rejects.toThrow('agent job ended partial')
 	})
 
-	it('a parent job fans out a CHILD sub-agent through controller.spawn — both run', async () => {
+	it('fans out a child sub-agent through controller.spawn and runs both', async () => {
 		// The runner handler spawns each `children` job through the same queue (fire-and-track)
 		// before running the parent. A child's `content` proves the sub-agent genuinely ran.
 		const provider = createScriptedProvider([{ content: 'parent' }, { content: 'child' }])
@@ -453,12 +453,12 @@ describe('AgentJobError / isAgentJobError', () => {
 		expect(error.partial.partial).toBe(true)
 	})
 
-	it('the guard narrows a real AgentJobError to true', () => {
+	it('narrows a real AgentJobError to true', () => {
 		const error = new AgentJobError('x', { content: '', partial: true })
 		expect(isAgentJobError(error)).toBe(true)
 	})
 
-	it('the guard is false for a plain Error, a non-error, null, and undefined', () => {
+	it('returns false for a plain Error, a non-error, null, and undefined', () => {
 		expect(isAgentJobError(new Error('plain'))).toBe(false)
 		expect(isAgentJobError(new ProviderAbortError({ content: '' }))).toBe(false)
 		expect(isAgentJobError('agent job ended partial')).toBe(false)
@@ -479,7 +479,7 @@ describe('AgentJobError / isAgentJobError', () => {
 // get conflated.
 
 describe('createAgentQueue — partial policy (shared settle), extended', () => {
-	it('a budget:0 partial (provider untouched) THROWS an AgentJobError carrying the empty partial', async () => {
+	it('throws an AgentJobError carrying the empty partial when budget is 0', async () => {
 		const provider = createScriptedProvider([{ content: 'unused' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -495,7 +495,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		expect(provider.started).toBe(0)
 	})
 
-	it('`partial: true` RESOLVES the budget:0 partial as success (empty content, no throw)', async () => {
+	it('resolves the budget:0 partial as success when partial is true', async () => {
 		const provider = createScriptedProvider([{ content: 'unused' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry, partial: true })
@@ -505,7 +505,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		expect(provider.started).toBe(0)
 	})
 
-	it('a partial re-runs for the full retry budget (retries: 2 → 3 attempts) then rejects', async () => {
+	it('re-runs a partial for the full retry budget (retries: 2) then rejects', async () => {
 		// `partialJob` enters the provider each attempt (turn 1 charges usage, the budget
 		// then fires before turn 2), so `provider.started` is the honest attempt counter.
 		const provider = createScriptedProvider(PARTIAL_TURNS)
@@ -523,7 +523,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		expect(provider.started).toBe(3) // initial attempt + 2 retries
 	})
 
-	it('a non-partial job RESOLVES normally while a partial sibling THROWS — same queue, same policy', async () => {
+	it('resolves a non-partial job normally while a partial sibling throws on the same queue', async () => {
 		// Two jobs through ONE registry/queue: the budget:0 job is partial (throws), the
 		// plain job finishes naturally (resolves) — the policy discriminates on partiality.
 		const provider = createScriptedProvider([{ content: 'fine', usage: JOB_USAGE }])
@@ -539,7 +539,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		)
 	})
 
-	it('a per-attempt TIMEOUT cancel rejects with "attempt timed out" (the substrate fault, NOT an AgentJobError) and retries', async () => {
+	it('rejects with "attempt timed out" and retries on a per-attempt timeout cancel', async () => {
 		// A slow provider + a tiny per-entry timeout: the deadline fires mid-stream → the
 		// attempt loses the race with the Queue's own deadline fault, so the rejection is the
 		// substrate's `attempt timed out`, not the partial-policy AgentJobError. It still
@@ -561,7 +561,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		expect(provider.started).toBe(2) // retried once
 	})
 
-	it('a construction TIMEOUT bounds every attempt of every job and retries it', async () => {
+	it('bounds every attempt of every job and retries on a construction timeout', async () => {
 		const provider = createScriptedProvider([{ content: 'slow' }], { delay: 50 })
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry, timeout: 5, retries: 1 })
@@ -571,7 +571,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 		expect(provider.started).toBe(2)
 	})
 
-	it('a pre-aborted entry signal HARD-cancels: rejects with the signal reason, never runs, never retries', async () => {
+	it('rejects with the signal reason without running or retrying for a pre-aborted entry signal', async () => {
 		const provider = createScriptedProvider([{ content: 'never' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry, retries: 2 })
@@ -598,7 +598,7 @@ describe('createAgentQueue — partial policy (shared settle), extended', () => 
 // pending jobs, and a large batch all resolves correctly correlated.
 
 describe('createAgentQueue — lifecycle + batch', () => {
-	it('pause parks a job (its agent never starts) until resume', async () => {
+	it('parks a job without starting its agent on pause until resume', async () => {
 		const provider = createScriptedProvider([{ content: 'done' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -615,7 +615,7 @@ describe('createAgentQueue — lifecycle + batch', () => {
 		expect(provider.started).toBe(1)
 	})
 
-	it('stop rejects a pending (not-yet-started) job with "queue is stopped"', async () => {
+	it('rejects a pending job with "queue is stopped" on stop', async () => {
 		// concurrency 1 + a slow first job: the second job is still pending when the runner stops.
 		const provider = createScriptedProvider([{ content: 'ok' }], { delay: 100 })
 		const registry = createAgentRegistry({ providers: { main: provider } })
@@ -663,7 +663,7 @@ describe('createAgentQueue — lifecycle + batch', () => {
 // provider is never run).
 
 describe('createAgentQueue — durability, extended', () => {
-	it('restore() re-runs an outstanding job, settles its REAL result under the stored id, then removes the row', async () => {
+	it('re-runs an outstanding job on restore, settles its result under the stored id, and removes the row', async () => {
 		const provider = createScriptedProvider([{ content: 'rehydrated-answer', usage: JOB_USAGE }], {
 			recorded: true,
 		})
@@ -694,7 +694,7 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(await store.load()).toEqual([])
 	})
 
-	it('a job naming a provider MISSING from the registry rejects loudly on enqueue', async () => {
+	it('rejects loudly on enqueue when a job names a missing provider', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -710,7 +710,7 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('a job naming a missing TOOL rejects loudly on enqueue (rehydration assembles the manager)', async () => {
+	it('rejects loudly on enqueue when a job names a missing tool', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -725,7 +725,7 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('a job naming an AUTHORITY missing from the registry rejects loudly on enqueue', async () => {
+	it('rejects loudly on enqueue when a job names a missing authority', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -738,7 +738,7 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('a job naming a SCHEDULER missing from the registry rejects loudly on enqueue', async () => {
+	it('rejects loudly on enqueue when a job names a missing scheduler', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
@@ -751,7 +751,7 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('a restored job whose provider is MISSING fails terminally — the row is drained, the valid provider never runs', async () => {
+	it('fails terminally and drains the row without running valid providers when a restored job names a missing provider', async () => {
 		// A crash left a row referencing `ghost`, absent from this registry. On restore the
 		// rehydration throws; with the queue default (retries: 0) the entry fails TERMINALLY,
 		// which drains the durable row (at-least-once) — it does NOT loop forever, and the
@@ -779,7 +779,7 @@ describe('createAgentQueue — durability, extended', () => {
 // inline-awaited its spawn).
 
 describe('createAgentRunner — partial policy + fan-out, extended', () => {
-	it('`partial: true` RESOLVES a partial (parity with createAgentQueue)', async () => {
+	it('resolves a partial when partial is true (parity with createAgentQueue)', async () => {
 		const provider = createScriptedProvider([{ content: 'unused' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const runner = createAgentRunner({ registry, partial: true })
@@ -789,7 +789,7 @@ describe('createAgentRunner — partial policy + fan-out, extended', () => {
 		expect(results[0]?.content).toBe('')
 	})
 
-	it('a budget-through-tool partial RESOLVES under partial — the run completes, not fail-fast', async () => {
+	it('resolves a budget-through-tool partial under partial: true without failing fast', async () => {
 		// Contrast with the existing fail-fast test: with partial the same partial job
 		// resolves, so a one-job run completes with a partial result instead of rejecting.
 		const provider = createScriptedProvider(PARTIAL_TURNS)
@@ -807,7 +807,7 @@ describe('createAgentRunner — partial policy + fan-out, extended', () => {
 		expect(results[0]?.content).toBe('a')
 	})
 
-	it('execute([]) resolves to [] without running anything', async () => {
+	it('resolves to an empty array without running anything for an empty input list', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const runner = createAgentRunner({ registry })
@@ -816,7 +816,7 @@ describe('createAgentRunner — partial policy + fan-out, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('a TRANSITIVE spawn runs: parent → child → grandchild, results ordered declared-then-spawns', async () => {
+	it('runs a transitive spawn (parent, child, grandchild) ordered declared-then-spawns', async () => {
 		// The handler reads `controller.input.children` for EVERY unit it runs (declared OR
 		// spawned), so a child carrying its own `children` fans out a grandchild through the
 		// same bounded queue — three agents genuinely run, ordered parent, child, grandchild.
@@ -846,7 +846,7 @@ describe('createAgentRunner — partial policy + fan-out, extended', () => {
 		expect(results.map((r) => r.content)).toEqual(['parent', 'child', 'grand'])
 	})
 
-	it('a parent spawning a child on a concurrency:1 runner does NOT deadlock', async () => {
+	it('completes without deadlocking when a parent spawns a child on a concurrency:1 runner', async () => {
 		// The single slot is held by the parent's handler while it runs the parent agent; the
 		// handler fans the child out through `void controller.spawn(...)` and RETURNS (never
 		// inline-awaiting it), freeing the slot for the child. If the handler inline-awaited

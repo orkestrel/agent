@@ -1,14 +1,8 @@
-import type { StudyLabelControl, StudyLabelPool } from '@orkestrel/study/server'
-import type {
-	StudyLabelerOutcomes,
-	StudyLabelerTally,
-	StudyLabelerTallyInput,
-} from '../../studies/labeler.js'
+import type { StudyLabelPool } from '@orkestrel/study/server'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import {
-	createStudyLabelPool,
 	createStudyLabelSheet,
 	encodeStudyJSON,
 	parseStudyLabelLane,
@@ -20,7 +14,6 @@ import {
 	STUDY_LABELER_AUTHORED,
 	STUDY_LABELER_LABELS,
 	STUDY_LABELER_MODEL,
-	STUDY_LABELER_VERDICTS,
 	buildStudyLabelerTally,
 	collectStudyLabelerGoals,
 	compareStudyLabelerHuman,
@@ -39,153 +32,34 @@ import {
 	resolveStudyLabelerControl,
 	resolveStudyLabelerPartition,
 } from '../../studies/labeler.js'
+import {
+	STUDY_LABELER_CLASSES,
+	STUDY_LABELER_CONTROLS,
+	STUDY_LABELER_GOALS,
+	STUDY_LABELER_SEAL,
+	STUDY_LABELER_TRIALS,
+	answerStudyLabelerAll,
+	answerStudyLabelerMixed,
+	buildStudyLabelerAbstentionTally,
+	buildStudyLabelerOutput,
+	buildStudyLabelerPool,
+	readStudyLabelerPromptRows,
+	sumStudyLabelerOutcomes,
+} from '../setupStudy.js'
 
-// Every text below is fictional; the markers let a test prove none reaches the counts.
-const SEAL = 'fictional-seal'
-const TRIALS = Object.freeze([
-	['neutral-trial-1', 'r1-s1-a1', 'records'],
-	['neutral-trial-2', 'r1-s1-a2', 'plain'],
-] as const)
-const GOALS = Object.freeze(['g-1', 'g-2'] as const)
-const CLASSES = Object.freeze(['facts', 'work'] as const)
-const CONTROLS: readonly StudyLabelControl[] = Object.freeze([
-	{
-		input: { prompt: 'CONTROL prompt one' },
-		product: { content: 'CONTROL product one' },
-		assertion: { criterion: 'CONTROL assertion one' },
-		verdict: 'achieved',
-	},
-	{
-		input: { prompt: 'CONTROL prompt two' },
-		product: { content: 'CONTROL product two' },
-		assertion: { criterion: 'CONTROL assertion two' },
-		verdict: 'unsuccessful',
-	},
-])
-
-function buildPool(order = 'fictional-order', goals: readonly string[] = GOALS): StudyLabelPool {
-	const entries = TRIALS.flatMap(([neutral, , arm]) =>
-		goals.flatMap((goal) =>
-			CLASSES.map((name) => ({
-				neutral,
-				criterion: `neutral-${goal}-${name}`,
-				source: {
-					trial: TRIALS.find((row) => row[0] === neutral)?.[1] ?? '',
-					criterion: `${goal}-${name}`,
-				},
-				text: `FICTIONAL ${arm} ${goal} ${name}`,
-			})),
-		),
-	)
-	return createStudyLabelPool(
-		[
-			{
-				result: SEAL,
-				arm: 'endurance',
-				packet: encodeStudyJSON({
-					entries: entries.map((entry) => ({
-						trial: entry.neutral,
-						criterion: entry.criterion,
-						input: { prompt: `${entry.text} input` },
-						product: { content: `${entry.text} product` },
-						assertion: { criterion: `${entry.text} assertion` },
-					})),
-				}),
-				legend: encodeStudyJSON({
-					result: SEAL,
-					entries: entries.map((entry) => ({
-						trial: entry.neutral,
-						criterion: entry.criterion,
-						source: entry.source,
-					})),
-				}),
-			},
-		],
-		{
-			order,
-			controls: CONTROLS,
-			partition: resolveStudyLabelerPartition(goals),
-		},
-	)
-}
-
-// Reads the row numbers a prompt shows, one JSON row per line.
-function readPromptRows(prompt: string): readonly number[] {
-	return prompt
-		.split('\n')
-		.filter((line) => line.startsWith('{'))
-		.map((line) => {
-			const value: unknown = JSON.parse(line)
-			if (typeof value !== 'object' || value === null || !('row' in value))
-				throw new Error('A prompt line holds no row')
-			return Number(value.row)
-		})
-}
-
-function buildOutput(rows: readonly unknown[], model = STUDY_LABELER_MODEL): unknown {
-	return {
-		type: 'result',
-		subtype: 'success',
-		is_error: false,
-		modelUsage: { [model]: { inputTokens: 1 } },
-		structured_output: { rows },
-	}
-}
-
-function answerAll(prompt: string): unknown {
-	return buildOutput(
-		readPromptRows(prompt).map((row) => ({
-			row,
-			verdict: 'achieved',
-			reason: `REASON ${String(row)}`,
-		})),
-	)
-}
-
-// Cycles each row's verdict through the three by its number, so every verdict appears.
-function answerMixed(prompt: string): unknown {
-	return buildOutput(
-		readPromptRows(prompt).map((row) => ({
-			row,
-			verdict: STUDY_LABELER_VERDICTS[row % STUDY_LABELER_VERDICTS.length] ?? 'unknown',
-			reason: `REASON ${String(row)}`,
-		})),
-	)
-}
-
-// Sums every outcome of every count, which the answered rows bound.
-function sumOutcomes(counts: readonly StudyLabelerOutcomes[]): number {
-	return counts.reduce(
-		(sum, count) => sum + count.achieved + count.unsuccessful + count.abstained + count.unknown,
-		0,
-	)
-}
-
-// Labels a pool over the goals given and tallies it under the abstention, arrival, and control given.
-async function buildAbstentionTally(
-	answer: (prompt: string) => unknown,
-	goals: readonly string[],
-	marks: Pick<StudyLabelerTallyInput, 'abstained' | 'arrivals' | 'control'>,
-): Promise<StudyLabelerTally> {
-	const pool = buildPool('fictional-order', goals)
-	const run = await labelStudyPool(pool, (prompt) => Promise.resolve(answer(prompt)))
-	return buildStudyLabelerTally({
-		study: 'endurance',
-		assessment: 'a'.repeat(64),
-		labeled: 'b'.repeat(64),
-		map: pool.map,
-		run,
-		sheet: createStudyLabelSheet(pool.map, [run.lane], {
-			created: '2026-11-20T00:00:00.000Z',
-			version: '1',
-			partial: true,
-		}),
-		arms: new Map(TRIALS.map(([, trial, arm]) => [trial, arm])),
-		lookups: new Map(),
-		scores: undefined,
-		...marks,
-	})
-}
+const SEAL = STUDY_LABELER_SEAL
+const TRIALS = STUDY_LABELER_TRIALS
+const GOALS = STUDY_LABELER_GOALS
+const CLASSES = STUDY_LABELER_CLASSES
+const CONTROLS = STUDY_LABELER_CONTROLS
+const buildPool = (order?: string, goals?: readonly string[]): StudyLabelPool =>
+	buildStudyLabelerPool(order, goals)
+const readPromptRows = readStudyLabelerPromptRows
+const buildOutput = buildStudyLabelerOutput
+const answerAll = answerStudyLabelerAll
+const answerMixed = answerStudyLabelerMixed
+const sumOutcomes = sumStudyLabelerOutcomes
+const buildAbstentionTally = buildStudyLabelerAbstentionTally
 
 describe('labeler runner over a synthetic pool', () => {
 	it('asks every request once and builds a labels sheet from well-formed answers', async () => {

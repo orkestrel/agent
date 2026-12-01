@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { cpus } from 'node:os'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import { isLedgerSnapshot } from '@src/core'
@@ -24,6 +26,7 @@ import {
 	readHostTimes,
 	readLedgerCell,
 	readLedgerHeartbeat,
+	resolveAgentMatrixDirectory,
 	runLedgerCell,
 	stopTimed,
 	takeLedgerSample,
@@ -559,5 +562,13 @@ describe('runLedgerCell', () => {
 		} finally {
 			scratch.destroy()
 		}
+	})
+})
+
+describe('resolveAgentMatrixDirectory', () => {
+	it('resolves the tracked agent matrix fixtures directory', () => {
+		const directory = resolveAgentMatrixDirectory()
+		expect(readFileSync(join(directory, 'agent.md'), 'utf8')).toContain('# Agent')
+		expect(readFileSync(join(directory, 'authority.md'), 'utf8')).toContain('# Authority')
 	})
 })

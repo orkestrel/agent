@@ -86,7 +86,7 @@ describe('Scope — the workspaces list', () => {
 		expect(new Scope({ name: 'none', workspaces: [] }).workspaces).toEqual([])
 	})
 
-	it('narrow intersects workspaces and keeps an unconstrained side open', () => {
+	it('intersects workspaces on narrow while keeping an unconstrained side open', () => {
 		const scope = new Scope({ name: 'r', workspaces: ['north', 'south'] })
 
 		expect(scope.narrow({ workspaces: ['south', 'east'] }).workspaces).toEqual(['south'])
@@ -153,7 +153,7 @@ describe('Scope — narrow (set-intersection)', () => {
 		expect(parent.narrow({ tools: ['a'] }).tools).toEqual([])
 	})
 
-	it('can only TIGHTEN — a parent-excluded key never returns through narrowing', () => {
+	it('tightens only so a parent-excluded key never returns through narrowing', () => {
 		const parent = new Scope({ name: 'p', tools: ['a'] })
 
 		// 'b' was never in the parent, so it cannot be re-admitted by a child.
