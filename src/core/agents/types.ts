@@ -18,7 +18,13 @@ import type { ProviderInterface, ProviderRequest } from '../providers/index.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { QueueStoreInterface } from '@orkestrel/queue'
-import type { ToolCall, ToolInterface, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
+import type {
+	ToolCall,
+	ToolDefinition,
+	ToolInterface,
+	ToolManagerInterface,
+	ToolResult,
+} from '@orkestrel/tool'
 import type { SchedulerInterface } from '@orkestrel/workflow'
 import type { WorkspaceInterface, WorkspaceManagerInterface } from '@orkestrel/workspace'
 
@@ -955,15 +961,21 @@ export interface AgentInterface {
 
 /**
  * Carries what an {@link AuthorityInterface} evaluates for one tool call — the call under
- * consideration.
+ * consideration, with the advertised tool definition, run id, and conversation id when an agent
+ * loop supplies them.
  *
  * @remarks
- * Lean by design: it carries the {@link ToolCall} (the tool `name` and its
- * parsed `arguments`), which is enough for a rule to branch on what is being called
- * and with what.
+ * `call` is always present (the {@link ToolCall} with its `name` and parsed `arguments`). The loop
+ * also populates `tool` (the advertised {@link ToolDefinition}, including any `annotations`), `run`
+ * (the run's unique id), and `conversation` (the bound conversation's id), and forwards the same
+ * context object to `ask`. Direct callers such as `authority.evaluate({ call })` can omit the
+ * optional members.
  */
 export interface AuthorityContext {
 	readonly call: ToolCall
+	readonly tool?: ToolDefinition
+	readonly run?: string
+	readonly conversation?: string
 }
 
 /** Names an authority's verdict on one tool call. */

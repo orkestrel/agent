@@ -50,6 +50,7 @@ import { filterAllowList } from '../helpers.js'
  * The `caller` each call receives reads the ceiling the same way, as the call starts.
  */
 export class AgentRun {
+	readonly #id: string
 	readonly #context: AgentContextInterface
 	readonly #conversation: ConversationInterface
 	readonly #scope: ScopeInterface | undefined
@@ -97,6 +98,7 @@ export class AgentRun {
 		workspace: string | undefined,
 		builtins: readonly AgentBuiltin[],
 	) {
+		this.#id = crypto.randomUUID()
 		this.#context = context
 		this.#conversation = conversation
 		this.#scope = scope
@@ -107,6 +109,15 @@ export class AgentRun {
 		this.#tools.add(
 			builtins.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
 		)
+	}
+
+	/**
+	 * Returns the run's unique id.
+	 *
+	 * @returns The run id
+	 */
+	get id(): string {
+		return this.#id
 	}
 
 	/**

@@ -1,13 +1,14 @@
 import type { AgentEventName } from '../../../setup.js'
 import type { TokenUsage } from '@orkestrel/budget'
 import type { ProviderRequest, ProviderResult } from '@src/core'
-import type { ToolCall, ToolContext } from '@orkestrel/tool'
+import type { ToolCall, ToolContext, ToolDefinition } from '@orkestrel/tool'
 import type {
 	AgentErrorCode,
 	AgentEventMap,
 	AgentFrame,
 	AgentResult,
 	AgentStreamInterface,
+	AuthorityContext,
 	AuthorityDecision,
 	MessageInput,
 	ProviderDelta,
@@ -11510,5 +11511,163 @@ describe('Agent — turn and call progress frames', () => {
 		expect(frames.filter((frame) => frame.category === 'tool')).toEqual([
 			{ category: 'tool', success: false },
 		])
+	})
+})
+
+describe('Agent — authority context identity and advertised definition', () => {
+	it('passes the advertised definition, run id, and conversation id to evaluate and ask', async () => {
+		const tools = createToolManager()
+		tools.add([
+			createTool({
+				name: 'read',
+				description: 'Read a note.',
+				annotations: { pure: true },
+				execute: () => 'ok',
+			}),
+			createTool({
+				name: 'write',
+				description: 'Write a note.',
+				annotations: { consequential: true },
+				execute: () => 'written',
+			}),
+		])
+		const evaluated = createRecorder<[AuthorityContext]>()
+		const asked = createRecorder<[AuthorityContext]>()
+		const authority = createAuthority({
+			rules: [
+				{
+					match: (context) => {
+						evaluated.handler(context)
+						return context.tool?.annotations?.pure === true
+					},
+					zone: 'read',
+					verdict: 'allow',
+				},
+			],
+			fallback: { zone: 'write', verdict: 'allow' },
+			ask: (context) => {
+				asked.handler(context)
+				return true
+			},
+		})
+		const firstRead = createToolCall({ id: 'r1', name: 'read' })
+		const firstWrite = createToolCall({ id: 'w1', name: 'write' })
+		const secondRead = createToolCall({ id: 'r2', name: 'read' })
+		const nextRunRead = createToolCall({ id: 'r3', name: 'read' })
+		const provider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [firstRead, firstWrite] } },
+				{ result: { content: '', tools: [secondRead] } },
+				{ result: { content: 'first done' } },
+				{ result: { content: '', tools: [nextRunRead] } },
+				{ result: { content: 'second done' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, { tools, authority })
+		const advertised = createRecorder<[readonly ToolDefinition[] | undefined]>()
+		agent.emitter.on('request', (_index, request) => advertised.handler(request.tools))
+		const conversation = createConversation({ id: 'thread-alpha' })
+
+		const first = await agent.generate({
+			conversation,
+			prompt: { content: 'First request.' },
+		})
+		const second = await agent.generate({
+			conversation,
+			prompt: { content: 'Second request.' },
+		})
+
+		expect([first.content, second.content]).toEqual(['first done', 'second done'])
+		expect(evaluated.count).toBe(4)
+		expect(asked.count).toBe(1)
+
+		const turnTools = advertised.calls[0]?.[0]
+		const readDefinition = turnTools?.find((definition) => definition.name === 'read')
+		const writeDefinition = turnTools?.find((definition) => definition.name === 'write')
+		const readContext = evaluated.calls[0]?.[0]
+		const writeContext = evaluated.calls[1]?.[0]
+		const secondTurnContext = evaluated.calls[2]?.[0]
+		const secondRunContext = evaluated.calls[3]?.[0]
+		const askedContext = asked.calls[0]?.[0]
+
+		expect(readContext?.call).toBe(firstRead)
+		expect(readContext?.tool).toBe(readDefinition)
+		expect(readContext?.tool?.annotations).toEqual({ pure: true })
+		expect(readContext?.conversation).toBe('thread-alpha')
+		expect(typeof readContext?.run).toBe('string')
+		expect(readContext?.run?.length).toBeGreaterThan(0)
+
+		expect(writeContext?.call).toBe(firstWrite)
+		expect(writeContext?.tool).toBe(writeDefinition)
+		expect(writeContext?.tool?.annotations).toEqual({ consequential: true })
+		expect(writeContext?.run).toBe(readContext?.run)
+		expect(writeContext?.conversation).toBe('thread-alpha')
+
+		expect(askedContext).toBe(writeContext)
+		expect(askedContext?.call).toBe(firstWrite)
+
+		expect(secondTurnContext?.run).toBe(readContext?.run)
+		expect(secondTurnContext?.conversation).toBe('thread-alpha')
+
+		expect(typeof secondRunContext?.run).toBe('string')
+		expect(secondRunContext?.run?.length).toBeGreaterThan(0)
+		expect(secondRunContext?.run).not.toBe(readContext?.run)
+		expect(secondRunContext?.conversation).toBe('thread-alpha')
+	})
+
+	it('preserves the call reference through Approver when framing an asked call', async () => {
+		const approver = createApprover()
+		const executed = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const asked = createRecorder<[AuthorityContext]>()
+		const tools = createToolManager()
+		tools.add(
+			createTool({
+				name: 'write',
+				description: 'Write a record.',
+				contract: objectShape({ id: numberShape() }),
+				annotations: { consequential: true },
+				execute: (args) => {
+					executed.handler(args)
+					return 'saved'
+				},
+			}),
+		)
+		const writeCall = createToolCall({ id: 'w1', name: 'write', arguments: { id: 7 } })
+		const provider = createScriptedProvider(
+			[{ result: { content: '', tools: [writeCall] } }, { result: { content: 'done' } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const authority = createAuthority({
+			fallback: { zone: 'writes', verdict: 'allow' },
+			ask: (context, decision, signal) => {
+				asked.handler(context)
+				return approver.ask(context, decision, signal)
+			},
+		})
+		const agent = createAgent(provider, { tools, authority })
+		const conversation = createConversation({ id: 'thread-approver' })
+		const frames: AgentFrame[] = []
+
+		const run = agent.stream({
+			conversation,
+			prompt: { content: 'Save record 7.' },
+			timeout: 2_000,
+		})
+		for await (const frame of agentStreamToFrames(run, approver)) {
+			frames.push(frame)
+			onAskFrame(frame, (askFrame) => {
+				approver.answer({ id: askFrame.id, approved: true })
+			})
+		}
+
+		expect(asked.count).toBe(1)
+		expect(asked.calls[0]?.[0]?.call).toBe(writeCall)
+		expect(asked.calls[0]?.[0]?.tool?.annotations).toEqual({ consequential: true })
+		expect(typeof asked.calls[0]?.[0]?.run).toBe('string')
+		expect(asked.calls[0]?.[0]?.run?.length).toBeGreaterThan(0)
+		expect(asked.calls[0]?.[0]?.conversation).toBe('thread-approver')
+		expect(executed.calls).toEqual([[{ id: 7 }]])
+		expect(frames.at(-1)).toEqual({ category: 'finish', content: 'done', partial: false })
 	})
 })

@@ -175,6 +175,50 @@ describe('Authority — match receives the { call } context', () => {
 		// A different tool with a large amount also matches no rule → allowed.
 		expect(authority.evaluate(createAuthorityContext('add', { amount: 500 })).verdict).toBe('allow')
 	})
+
+	it('evaluates a direct call context when optional members are omitted', () => {
+		const authority = createAuthority({
+			rules: [{ match: (c) => c.call.name === 'add', zone: 'math', verdict: 'allow' }],
+			fallback: { zone: 'default', verdict: 'deny' },
+		})
+		expect(authority.evaluate({ call: { id: 'c1', name: 'add', arguments: {} } })).toEqual({
+			zone: 'math',
+			verdict: 'allow',
+		})
+	})
+
+	it('branches a rule on tool annotations, run, and conversation when supplied', () => {
+		const authority = createAuthority({
+			rules: [
+				{
+					match: (c) =>
+						c.tool?.annotations?.consequential === true &&
+						c.run === 'run-1' &&
+						c.conversation === 'conv-1',
+					zone: 'gated',
+					verdict: 'ask',
+				},
+			],
+			fallback: { zone: 'default', verdict: 'allow' },
+		})
+		const call = { id: 'c1', name: 'delete', arguments: {} }
+		expect(
+			authority.evaluate({
+				call,
+				tool: { name: 'delete', annotations: { consequential: true } },
+				run: 'run-1',
+				conversation: 'conv-1',
+			}),
+		).toEqual({ zone: 'gated', verdict: 'ask' })
+		expect(
+			authority.evaluate({
+				call,
+				tool: { name: 'delete', annotations: { consequential: true } },
+				run: 'run-2',
+				conversation: 'conv-1',
+			}),
+		).toEqual({ zone: 'default', verdict: 'allow' })
+	})
 })
 
 describe('Authority — ask answers through the approver', () => {

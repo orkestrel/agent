@@ -9,6 +9,7 @@ import type {
 	AgentStatus,
 	AgentStreamInterface,
 	AgentTurn,
+	AuthorityContext,
 	AuthorityDecision,
 	AuthorityInterface,
 	AgentRunResult,
@@ -612,7 +613,7 @@ export class Agent implements AgentInterface {
 			}
 			if (result.tools !== undefined && result.tools.length > 0) {
 				const admittedCalls = filterAllowList(names, result.tools, (call) => call.name)
-				const authorization = this.#authorize(result.tools, admittedCalls, advertised, held)
+				const authorization = this.#authorize(run, result.tools, admittedCalls, advertised, held)
 				// The ask pass runs only for an asked call, so a turn with no `ask` verdict adds no `await`.
 				if (authorization.asked.length > 0 && !abort.signal.aborted) {
 					yield* this.#approve(run, authorization, abort.signal)
@@ -863,6 +864,7 @@ export class Agent implements AgentInterface {
 	// advertised the call; an asked call is queued with that same instance, so a decision applies to
 	// that instance alone and a tool replaced later is refused.
 	#authorize(
+		run: AgentRun,
 		calls: readonly ToolCall[],
 		admitted: readonly ToolCall[],
 		advertised: readonly ToolDefinition[],
@@ -876,22 +878,23 @@ export class Agent implements AgentInterface {
 		const asked: Array<{
 			readonly index: number
 			readonly call: ToolCall
+			readonly context: AuthorityContext
 			readonly decision: AuthorityDecision
 			readonly tool: ToolInterface | undefined
 		}> = []
 		// `entries()` visits a hole as `undefined`, as a `for…of` over the calls does.
 		for (const [index, call] of calls.entries()) {
-			const decided = this.#decide(call, admitted, advertised)
+			const decided = this.#decide(run, call, admitted, advertised)
 			if (!decided.success) {
 				denials.set(index, decided.error)
 				continue
 			}
-			const decision = decided.value
+			const { decision, context } = decided.value
 			if (decision.verdict === 'allow') {
 				allowed.set(index, { call, tool: held.get(call.name) })
 				this.#emitter.emit('allow', call, decision)
 			} else if (decision.verdict === 'ask') {
-				asked.push({ index, call, decision, tool: held.get(call.name) })
+				asked.push({ index, call, context, decision, tool: held.get(call.name) })
 			} else {
 				denials.set(index, denyCall(call, decision.reason))
 				this.#emitter.emit('deny', call, decision.reason, decision)
@@ -903,13 +906,18 @@ export class Agent implements AgentInterface {
 	// Decides one call — scope, then authority, then the `consequential` floor. A scope miss (a call
 	// the allow-list excludes, or whose name no definition advertises this turn), an evaluate throw,
 	// and an invalid decision emit `deny` with no decision and fail with the denial; otherwise the
-	// owned copy of the decision, raised by the advertised definition, succeeds. The scope miss is
-	// decided before the authority is read, so it never sees a name no definition advertises.
+	// owned copy of the decision, raised by the advertised definition, succeeds with the frozen
+	// authority context forwarded unchanged to `ask`. The scope miss is decided before the authority
+	// is read, so it never sees a name no definition advertises.
 	#decide(
+		run: AgentRun,
 		call: ToolCall,
 		admitted: readonly ToolCall[],
 		advertised: readonly ToolDefinition[],
-	): Result<AuthorityDecision, ToolResult> {
+	): Result<
+		{ readonly decision: AuthorityDecision; readonly context: AuthorityContext },
+		ToolResult
+	> {
 		const definition = admitted.includes(call)
 			? advertised.find((advertisement) => advertisement.name === call.name)
 			: undefined
@@ -924,12 +932,18 @@ export class Agent implements AgentInterface {
 			this.#emitter.emit('deny', call, 'no authority is set', undefined)
 			return failure(denial)
 		}
+		const context: AuthorityContext = Object.freeze({
+			call,
+			tool: definition,
+			run: run.id,
+			conversation: run.conversation.id,
+		})
 		// A security gate must fail closed: if a policy `evaluate` throws, or a member read of its
 		// decision throws, the call is not cleared, so it must not run. Synthesize a denial instead of
 		// letting the throw reject the whole run — the tool stays unexecuted and the model still
 		// receives a denial it can react to, exactly like an explicit `deny`.
 		const evaluated = attempt(() => {
-			const decision = authority.evaluate({ call })
+			const decision = authority.evaluate(context)
 			if (!isObject(decision)) return undefined
 			// The decision is foreign: read each member once into an owned copy, then validate the copy.
 			const { zone, verdict, reason } = decision
@@ -952,7 +966,7 @@ export class Agent implements AgentInterface {
 			this.#emitter.emit('deny', call, 'invalid decision', undefined)
 			return failure(denial)
 		}
-		return success(evaluated.value)
+		return success({ decision: evaluated.value, context })
 	}
 
 	// Hands each asked call to the approver in call order, entering handler k+1 only after handler k
@@ -972,6 +986,7 @@ export class Agent implements AgentInterface {
 			readonly asked: ReadonlyArray<{
 				readonly index: number
 				readonly call: ToolCall
+				readonly context: AuthorityContext
 				readonly decision: AuthorityDecision
 				readonly tool: ToolInterface | undefined
 			}>
@@ -979,7 +994,7 @@ export class Agent implements AgentInterface {
 		signal: AbortSignal,
 	): AsyncGenerator<AgentChunk, void> {
 		const authority = this.#authority
-		for (const { index, call, decision, tool } of authorization.asked) {
+		for (const { index, call, context, decision, tool } of authorization.asked) {
 			if (signal.aborted) return
 			this.#emitter.emit('ask', call, decision)
 			// An `ask` listener can cancel the run before the handler is entered.
@@ -996,7 +1011,7 @@ export class Agent implements AgentInterface {
 				resolve(
 					ask === undefined
 						? { approved: false, reason: undefined, note: AUTHORITY_NOTES.unanswered }
-						: Promise.resolve(ask.call(authority, { call }, decision, signal)).then((value) => ({
+						: Promise.resolve(ask.call(authority, context, decision, signal)).then((value) => ({
 								approved: value === true,
 								reason: undefined,
 								note: value === true ? AUTHORITY_NOTES.unanswered : AUTHORITY_NOTES.refused,

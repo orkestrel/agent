@@ -1,6 +1,7 @@
 import type { LedgerRoomSummary } from '../../../setup.js'
 import type {
 	AgentEventMap,
+	AuthorityContext,
 	ConversationInterface,
 	LedgerBudget,
 	LedgerInterface,
@@ -64,7 +65,7 @@ import { createTokenBudget } from '@orkestrel/budget'
 import { canonicalStringify, isContractError, isString, parseJSONAs } from '@orkestrel/contract'
 import { OllamaProvider } from '@orkestrel/ollama'
 import { hashStudyBytes } from '@orkestrel/study/server'
-import type { ToolCall, ToolResult } from '@orkestrel/tool'
+import type { ToolCall, ToolDefinition, ToolResult } from '@orkestrel/tool'
 import { CLOSED_PARAMETERS, createTool, ToolError } from '@orkestrel/tool'
 import {
 	createBinaryContent,
@@ -14409,5 +14410,113 @@ describe('Ledger — ThinkHandler, truncated recovery, and budget()', () => {
 		ledger.destroy()
 		const destroyedError = captureError(() => ledger.budget())
 		expect(isLedgerError(destroyedError) && destroyedError.code === 'DESTROYED').toBe(true)
+	})
+})
+
+describe('Ledger — authority context forwarding and request attribution', () => {
+	it('forwards the full authority context unchanged to host evaluate and ask', async () => {
+		const evaluated = createRecorder<[AuthorityContext]>()
+		const asked = createRecorder<[AuthorityContext]>()
+		const advertised = createRecorder<[readonly ToolDefinition[] | undefined]>()
+		const hostAuthority = createAuthority({
+			rules: [
+				{
+					match: (context) => {
+						evaluated.handler(context)
+						return context.tool?.annotations?.consequential === true
+					},
+					zone: 'writes',
+					verdict: 'allow',
+				},
+			],
+			fallback: { zone: 'default', verdict: 'deny' },
+			ask: (context) => {
+				asked.handler(context)
+				return true
+			},
+		})
+		const writeCall: ToolCall = {
+			id: 'w1',
+			name: 'update_contact',
+			arguments: { id: 'C-1', email: 'ada@example.test' },
+		}
+		const provider = createScriptedProvider(
+			[{ content: '', tools: [writeCall] }, { content: 'Updated contact C-1.' }],
+			{ recorded: true },
+		)
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				writes: [
+					{
+						tool: {
+							name: 'update_contact',
+							description: 'Update a contact email.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' }, email: { type: 'string' } },
+								required: ['id', 'email'],
+							},
+							annotations: { consequential: true },
+							execute: () => 'Contact C-1 email updated.',
+						},
+						read: (args) => ({ ids: [String(args.id)], owners: [], targets: [String(args.id)] }),
+					},
+				],
+				agent: { authority: hostAuthority },
+			}),
+		)
+		ledger.agent.emitter.on('request', (_index, request) => advertised.handler(request.tools))
+
+		const result = await ledger.respond('Update contact C-1 email to ada@example.test.')
+
+		expect(result.content).toBe('Updated contact C-1.')
+		expect(evaluated.count).toBe(1)
+		expect(asked.count).toBe(1)
+
+		const evaluatedContext = evaluated.calls[0]?.[0]
+		const askedContext = asked.calls[0]?.[0]
+		const writeDefinition = advertised.calls[0]?.[0]?.find(
+			(definition) => definition.name === 'update_contact',
+		)
+
+		expect(askedContext).toBe(evaluatedContext)
+		expect(evaluatedContext?.call).toBe(writeCall)
+		expect(evaluatedContext?.tool).toBe(writeDefinition)
+		expect(evaluatedContext?.tool?.annotations).toEqual({ consequential: true })
+		expect(typeof evaluatedContext?.run).toBe('string')
+		expect(evaluatedContext?.run?.length).toBeGreaterThan(0)
+		expect(evaluatedContext?.conversation).toBe(ledger.conversation.id)
+	})
+
+	it('ignores request events emitted for another conversation', async () => {
+		const aborts = createRecorder<[reason: unknown]>()
+		const provider = createScriptedProvider([{ content: 'Answered cleanly.' }], { recorded: true })
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				capacity: 800,
+				predict: 100,
+				gauge: { scale: 1, overhead: 100 },
+			}),
+		)
+		ledger.agent.emitter.on('abort', aborts.handler)
+		ledger.agent.emitter.once('select', () => {
+			ledger.agent.emitter.emit(
+				'request',
+				0,
+				{
+					messages: [{ id: 'foreign', role: 'user', content: 'x'.repeat(20_000) }],
+				},
+				createConversation(),
+			)
+		})
+
+		const result = await ledger.respond('Check status.')
+
+		expect(aborts.calls).toEqual([])
+		expect(result.content).toBe('Answered cleanly.')
+		expect(result.partial).toBe(false)
+		expect(result.passes).toHaveLength(1)
 	})
 })

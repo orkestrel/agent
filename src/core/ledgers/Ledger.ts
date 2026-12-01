@@ -444,9 +444,9 @@ export class Ledger implements LedgerInterface {
 		// The ledger prices each request as the loop composed it, before the provider receives it: one
 		// it prices over `capacity - predict` is not sent, and its pass ends. A request it sends is
 		// recorded as dispatched, so a scope a later listener changed counts as the provider receives
-		// it. Every run on the agent is a pass of the active call.
-		this.#agent.emitter.on('request', (index, sent) => {
-			if (this.#gate(index, sent)) this.#observeRequest(sent)
+		// it. Events emitted for another conversation are ignored.
+		this.#agent.emitter.on('request', (index, sent, conversation) => {
+			if (conversation === this.#conversation && this.#gate(index, sent)) this.#observeRequest(sent)
 		})
 		this.#agent.emitter.on('usage', (usage) => this.#current()?.spend(usage))
 		// A removed message takes its marks at the removal.
