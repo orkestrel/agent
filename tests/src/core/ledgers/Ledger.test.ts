@@ -15332,3 +15332,414 @@ describe('Ledger — built-in delegates (phase 5, ROADMAP 9)', () => {
 		).toBe(true)
 	})
 })
+
+describe('Ledger — derived replaced recall state (ROADMAP 1)', () => {
+	it('reports replaced without Keys you can use when a lookup finding is replaced by an empty lookup or superseded by a write across id, owner, and word keys', async () => {
+		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: () => 'ok',
+						}),
+						read: (args, text) => {
+							const id = String(args.id).trim().toUpperCase()
+							return text.startsWith('No record')
+								? undefined
+								: {
+										ids: [id],
+										owners:
+											id === 'HID-77'
+												? []
+												: [
+														{
+															id,
+															names: text.includes('Odile Marlow') ? ['Odile Marlow'] : [],
+														},
+													],
+									}
+						},
+					},
+				],
+				writes: [
+					{
+						tool: createTool({
+							name: 'archive_order',
+							description: 'Archive an order.',
+							parameters: {
+								type: 'object',
+								properties: { ref: { type: 'string' } },
+								required: ['ref'],
+							},
+							annotations: { consequential: true },
+							execute: () => 'Archived.',
+						}),
+						read: (args) => ({
+							ids: [],
+							owners: [],
+							targets: [String(args.ref) === '99' ? 'WR-200' : 'NONE'],
+						}),
+					},
+				],
+				agent: { authority: AGENT_AUTHORITY },
+			}),
+		)
+		// Seed a live lookup (`OR-9`) so `#miss` has recallable keys to suggest, proving `replaced` suppresses `Keys you can use:`.
+		ledger.conversation.add([
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'c1', name: 'lookup', arguments: { id: 'BW-5512' } },
+					{ id: 'c2', name: 'lookup', arguments: { id: 'WR-200' } },
+					{ id: 'c3', name: 'lookup', arguments: { id: 'OR-9' } },
+					{ id: 'c3b', name: 'lookup', arguments: { id: 'HID-77' } },
+				],
+			},
+			{ role: 'tool', content: 'Order BW-5512: $148.50 (Odile Marlow).', call: 'c1' },
+			{ role: 'tool', content: 'Order WR-200: awaiting archive.', call: 'c2' },
+			{ role: 'tool', content: 'Order OR-9: live balance $50.', call: 'c3' },
+			// Text does not spell HID-77; only `finding.result.ids` carries it.
+			{ role: 'tool', content: 'Status: pending.', call: 'c3b' },
+			// Replace BW-5512 and HID-77 with empty lookups and supersede WR-200 with a write carrying no WR-200 id or text.
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'c4', name: 'lookup', arguments: { id: 'BW-5512' } },
+					{ id: 'c4b', name: 'lookup', arguments: { id: 'HID-77' } },
+					{ id: 'c5', name: 'archive_order', arguments: { ref: '99' } },
+				],
+			},
+			{ role: 'tool', content: 'No record found.', call: 'c4' },
+			{ role: 'tool', content: 'No record found.', call: 'c4b' },
+			{ role: 'tool', content: 'Archived.', call: 'c5' },
+		])
+
+		const byId = await ledger.agent.context.tools.execute(
+			{ id: 'r1', name: 'recall', arguments: { key: 'BW-5512' } },
+			{ signal: new AbortController().signal },
+		)
+		const byResultIdOnly = await ledger.agent.context.tools.execute(
+			{ id: 'r1b', name: 'recall', arguments: { key: 'HID-77' } },
+			{ signal: new AbortController().signal },
+		)
+		const byOwner = await ledger.agent.context.tools.execute(
+			{ id: 'r2', name: 'recall', arguments: { key: 'Odile Marlow' } },
+			{ signal: new AbortController().signal },
+		)
+		const byWord = await ledger.agent.context.tools.execute(
+			{ id: 'r3', name: 'recall', arguments: { key: '148.50' } },
+			{ signal: new AbortController().signal },
+		)
+		const byWriteSupersededWord = await ledger.agent.context.tools.execute(
+			{ id: 'r4', name: 'recall', arguments: { key: 'awaiting' } },
+			{ signal: new AbortController().signal },
+		)
+		const byWriteLiveOwner = await ledger.agent.context.tools.execute(
+			{ id: 'r5', name: 'recall', arguments: { key: 'WR-200' } },
+			{ signal: new AbortController().signal },
+		)
+		const genuineMiss = await ledger.agent.context.tools.execute(
+			{ id: 'r6', name: 'recall', arguments: { key: 'nonexistent-key' } },
+			{ signal: new AbortController().signal },
+		)
+
+		expect(byId).toEqual({
+			id: 'r1',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "BW-5512" were replaced; use the messages you can see or look up current state',
+		})
+		expect(byResultIdOnly).toEqual({
+			id: 'r1b',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "HID-77" were replaced; use the messages you can see or look up current state',
+		})
+		expect(byOwner).toEqual({
+			id: 'r2',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "Odile Marlow" were replaced; use the messages you can see or look up current state',
+		})
+		expect(byWord).toEqual({
+			id: 'r3',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "148.50" were replaced; use the messages you can see or look up current state',
+		})
+		expect(byWriteSupersededWord).toEqual({
+			id: 'r4',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "awaiting" were replaced; use the messages you can see or look up current state',
+		})
+		// A live superseding write joined owner:WR-200 behind the window, so recalling WR-200 lists the write (`listed` > `replaced`).
+		expect(byWriteLiveOwner).toEqual({
+			id: 'r5',
+			name: 'recall',
+			success: true,
+			value: 'archive_order {"ref":"99"}: Archived.',
+		})
+		expect(genuineMiss.success ? String(genuineMiss.value) : '').toContain('Keys you can use:')
+		expect(genuineMiss.success ? String(genuineMiss.value) : '').toContain('OR-9')
+	})
+
+	it('enforces strict listed > shown > replaced > missed precedence and composes multi-part keys accurately', async () => {
+		const recalledResults = createRecorder<[string]>()
+		const provider = createScriptedProvider(
+			[
+				// Request 1: lookup SHOWN-1 so it lands in the newest shown exchange for Request 2.
+				{
+					content: '',
+					tools: [{ id: 's1', name: 'lookup', arguments: { id: 'SHOWN-1' } }],
+				},
+				{ content: 'SHOWN-1 is active.' },
+				// Request 2: recall across mixed multi-part combinations.
+				{
+					content: '',
+					tools: [
+						{ id: 'q1', name: 'recall', arguments: { key: 'SHOWN-1' } },
+						{ id: 'q2', name: 'recall', arguments: { key: 'LIVE-1' } },
+						{ id: 'q3', name: 'recall', arguments: { key: 'GONE-1, LIVE-1' } },
+						{ id: 'q4', name: 'recall', arguments: { key: 'GONE-1, SHOWN-1, ABSENT-1' } },
+					],
+				},
+				{ content: 'Done.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: (args) => `Order ${String(args.id)}: active in newest exchange.`,
+						}),
+						read: (args, text) => {
+							const id = String(args.id).trim().toUpperCase()
+							return text.startsWith('No record')
+								? undefined
+								: { ids: [id], owners: [{ id, names: [] }] }
+						},
+					},
+				],
+			}),
+		)
+		// Seed behind-window lookup pairs:
+		// - SHOWN-1: older retired lookup, superseded by Request 1's shown lookup -> `shown` must win over `replaced`.
+		// - LIVE-1: older retired lookup + newer live behind-window lookup -> `listed` must win over `replaced`.
+		// - GONE-1 & GONE-2: lookup replaced by empty lookup -> `replaced` only.
+		ledger.conversation.add([
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'b1', name: 'lookup', arguments: { id: 'SHOWN-1' } },
+					{ id: 'b2', name: 'lookup', arguments: { id: 'LIVE-1' } },
+					{ id: 'b3', name: 'lookup', arguments: { id: 'GONE-1' } },
+					{ id: 'b4', name: 'lookup', arguments: { id: 'GONE-2' } },
+				],
+			},
+			{ role: 'tool', content: 'Order SHOWN-1: stale draft.', call: 'b1' },
+			{ role: 'tool', content: 'Order LIVE-1: stale v1.', call: 'b2' },
+			{ role: 'tool', content: 'Order GONE-1: removed later.', call: 'b3' },
+			{ role: 'tool', content: 'Order GONE-2: removed later.', call: 'b4' },
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'b5', name: 'lookup', arguments: { id: 'LIVE-1' } },
+					{ id: 'b6', name: 'lookup', arguments: { id: 'GONE-1' } },
+					{ id: 'b7', name: 'lookup', arguments: { id: 'GONE-2' } },
+				],
+			},
+			{ role: 'tool', content: 'Order LIVE-1: current v2.', call: 'b5' },
+			{ role: 'tool', content: 'No record found.', call: 'b6' },
+			{ role: 'tool', content: 'No record found.', call: 'b7' },
+		])
+		await ledger.respond('Check SHOWN-1.')
+		ledger.agent.emitter.on('tool', (call, result) => {
+			if (call.name === 'recall' && result.success) recalledResults.handler(String(result.value))
+		})
+		await ledger.respond('Check all recall states.')
+
+		const [shownRes, listedRes, listedPlusReplaced, tripleMix] = recalledResults.calls.map(
+			([text]) => text,
+		)
+		// `shown` beats `replaced` when a newer live finding for SHOWN-1 is in the prompt.
+		expect(shownRes).toBe('nothing else stored matches "SHOWN-1"; use the messages you can see')
+		// `listed` beats `replaced` when a newer live finding for LIVE-1 is behind the window.
+		expect(listedRes).toBe('lookup {"id":"LIVE-1"}: Order LIVE-1: current v2.')
+		// Multi-part `replaced` + `listed`: lists live item, appends replaced line, no Keys you can use.
+		expect(listedPlusReplaced).toBe(
+			'lookup {"id":"LIVE-1"}: Order LIVE-1: current v2.\nearlier lookup results for "GONE-1" were replaced; use the messages you can see or look up current state',
+		)
+		// Multi-part `shown` + `replaced` + `missed`: each part gets its own note, and `#miss` names only ABSENT-1.
+		expect(tripleMix).toContain(
+			'nothing else stored matches "SHOWN-1"; use the messages you can see',
+		)
+		expect(tripleMix).toContain(
+			'earlier lookup results for "GONE-1" were replaced; use the messages you can see or look up current state',
+		)
+		expect(tripleMix).toContain('nothing stored matches "ABSENT-1".')
+		expect(tripleMix).not.toContain('nothing stored matches "GONE-1"')
+
+		// Multi-part where every part is `replaced` quotes the whole key once with no Keys you can use.
+		const allReplaced = await ledger.agent.context.tools.execute(
+			{ id: 'r-all', name: 'recall', arguments: { key: 'GONE-1, GONE-2' } },
+			{ signal: new AbortController().signal },
+		)
+		expect(allReplaced).toEqual({
+			id: 'r-all',
+			name: 'recall',
+			success: true,
+			value:
+				'earlier lookup results for "GONE-1, GONE-2" were replaced; use the messages you can see or look up current state',
+		})
+	})
+
+	it('keeps replaced-only recall results out of the Pass-2 answer digest and does not treat retired write findings as replaced lookups', async () => {
+		const provider = createScriptedProvider(
+			[
+				// Pass 1 turn 0: recall a replaced lookup, then repeat it to close Pass 1 into Pass 2.
+				{
+					content: '',
+					tools: [{ id: 'q1', name: 'recall', arguments: { key: 'BW-5512' } }],
+				},
+				{
+					content: '',
+					tools: [{ id: 'q2', name: 'recall', arguments: { key: 'BW-5512' } }],
+				},
+				{ content: 'Recovered without empty recall digest.' },
+			],
+			{ recorded: true, repeat: false },
+		)
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				lookups: [
+					{
+						tool: createTool({
+							name: 'lookup',
+							description: 'Look up an order.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							execute: () => 'ok',
+						}),
+						read: (args, text) => {
+							const id = String(args.id).trim().toUpperCase()
+							return text.startsWith('No record')
+								? undefined
+								: { ids: [id], owners: [{ id, names: [] }] }
+						},
+					},
+				],
+				writes: [
+					{
+						tool: createTool({
+							name: 'update_note',
+							description: 'Update a note.',
+							parameters: {
+								type: 'object',
+								properties: { id: { type: 'string' } },
+								required: ['id'],
+							},
+							annotations: { consequential: true },
+							execute: () => 'Updated.',
+						}),
+						read: (args, text) =>
+							text.startsWith('Cleared')
+								? undefined
+								: {
+										ids: [String(args.id).trim().toUpperCase()],
+										owners: [],
+										targets: [String(args.id).trim().toUpperCase()],
+									},
+					},
+				],
+				agent: { authority: AGENT_AUTHORITY },
+			}),
+		)
+		ledger.conversation.add([
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'c1', name: 'lookup', arguments: { id: 'BW-5512' } },
+					{ id: 'c2', name: 'lookup', arguments: { id: 'OR-9' } },
+					{ id: 'c-emp1', name: 'lookup', arguments: { id: 'EMP-1' } },
+					{ id: 'w1', name: 'update_note', arguments: { id: 'NT-1' } },
+				],
+			},
+			{ role: 'tool', content: 'Order BW-5512: old.', call: 'c1' },
+			{ role: 'tool', content: 'Order OR-9: live.', call: 'c2' },
+			{ role: 'tool', content: 'No record: phantom-word.', call: 'c-emp1' },
+			{ role: 'tool', content: 'Note NT-1: v1.', call: 'w1' },
+			{
+				role: 'assistant',
+				content: '',
+				calls: [
+					{ id: 'c3', name: 'lookup', arguments: { id: 'BW-5512' } },
+					{ id: 'c-emp2', name: 'lookup', arguments: { id: 'EMP-1' } },
+					{ id: 'w2', name: 'update_note', arguments: { id: 'NT-1' } },
+				],
+			},
+			{ role: 'tool', content: 'No record found.', call: 'c3' },
+			{ role: 'tool', content: 'No record again.', call: 'c-emp2' },
+			{ role: 'tool', content: 'Cleared.', call: 'w2' },
+		])
+
+		const result = await ledger.respond('Check BW-5512.')
+		expect(result.passes).toHaveLength(2)
+		expect(result.content).toBe('Recovered without empty recall digest.')
+		// Replaced-only recall listed nothing, so Pass 2 carries no LEDGER_NOTES.results digest.
+		const passTwoUserTexts =
+			provider.calls[2]?.messages.filter((m) => m.role === 'user').map((m) => m.content) ?? []
+		expect(passTwoUserTexts.some((text) => text.includes(LEDGER_NOTES.results))).toBe(false)
+
+		// Retired empty lookup (`result === undefined`) must report a miss on word recall, not `replaced`.
+		const retiredEmptyWord = await ledger.agent.context.tools.execute(
+			{ id: 're1', name: 'recall', arguments: { key: 'phantom-word' } },
+			{ signal: new AbortController().signal },
+		)
+		expect(retiredEmptyWord.success ? String(retiredEmptyWord.value) : '').toContain(
+			'nothing stored matches "phantom-word".',
+		)
+
+		// Retired write (`NT-1` had targets, not a lookup finding) must not report `earlier lookup results`.
+		const retiredWrite = await ledger.agent.context.tools.execute(
+			{ id: 'rw1', name: 'recall', arguments: { key: 'NT-1' } },
+			{ signal: new AbortController().signal },
+		)
+		expect(retiredWrite.success ? String(retiredWrite.value) : '').toContain(
+			'nothing stored matches "NT-1".',
+		)
+	})
+})

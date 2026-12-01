@@ -2656,7 +2656,8 @@ export class Ledger implements LedgerInterface {
 			// rules record, and every other part to the search, which reads them together and lists newest
 			// first at the first searched part. Each exchange, `rules`, and each searched part resolve
 			// once, at their first part, and the listings join in that order. Each part also reads its own
-			// state: it lists, the prompt shows every match it has, or it misses.
+			// state: it lists, the prompt shows every match it has, its earlier lookup results were
+			// replaced, or it misses.
 			const parts = splitKey(key)
 			const searched = parts.filter(
 				(part) =>
@@ -2734,7 +2735,9 @@ export class Ledger implements LedgerInterface {
 								? ('listed' as const)
 								: own?.shown === true
 									? ('shown' as const)
-									: ('missed' as const),
+									: own?.replaced === true
+										? ('replaced' as const)
+										: ('missed' as const),
 					},
 				]
 			})
@@ -2743,9 +2746,12 @@ export class Ledger implements LedgerInterface {
 			const kind = resolved.some((one) => one.listed.length > 0 && one.kind === 'more')
 				? 'more'
 				: 'older'
-			// A part whose every match is in the prompt is no miss: the model reads it there. Each part
-			// says so for itself, so a shown part never hides another part's listing or miss.
+			// A part whose every match is in the prompt, or whose earlier lookup results were replaced,
+			// is no miss: each part says so for itself, so none hides another part's listing or miss.
 			const shownParts = resolved.filter((one) => one.state === 'shown').map((one) => one.part)
+			const replacedParts = resolved
+				.filter((one) => one.state === 'replaced')
+				.map((one) => one.part)
 			const missedParts = resolved.filter((one) => one.state === 'missed').map((one) => one.part)
 			const requestId = request?.message?.id ?? ''
 			const notes = [
@@ -2753,6 +2759,11 @@ export class Ledger implements LedgerInterface {
 					? []
 					: [
 							`nothing else stored matches ${shownParts.map((part) => JSON.stringify(part.slice(0, 64))).join(', ')}; use the messages you can see`,
+						]),
+				...(replacedParts.length === 0
+					? []
+					: [
+							`earlier lookup results for ${replacedParts.map((part) => JSON.stringify(part.slice(0, 64))).join(', ')} were replaced; use the messages you can see or look up current state`,
 						]),
 				...(missedParts.length === 0
 					? []
@@ -2777,11 +2788,19 @@ export class Ledger implements LedgerInterface {
 							),
 							...(notes === '' ? [] : [notes]),
 						].join('\n')
-					: shownParts.length > 0 && missedParts.length === 0
+					: shownParts.length > 0 && replacedParts.length === 0 && missedParts.length === 0
 						? `nothing else stored matches ${JSON.stringify(key.slice(0, 64))}; use the messages you can see`
-						: shownParts.length === 0
-							? this.#miss(JSON.stringify(key.slice(0, 64)), input, projection, requestId, excluded)
-							: notes
+						: replacedParts.length > 0 && shownParts.length === 0 && missedParts.length === 0
+							? `earlier lookup results for ${JSON.stringify(key.slice(0, 64))} were replaced; use the messages you can see or look up current state`
+							: shownParts.length === 0 && replacedParts.length === 0
+								? this.#miss(
+										JSON.stringify(key.slice(0, 64)),
+										input,
+										projection,
+										requestId,
+										excluded,
+									)
+								: notes
 			request?.list(result, recalled, listed)
 			return result
 		} finally {
@@ -2878,6 +2897,7 @@ export class Ledger implements LedgerInterface {
 		readonly recalled: ReadonlyMap<string, string>
 		readonly kind: 'older' | 'more'
 		readonly shown: boolean
+		readonly replaced: boolean
 	} {
 		const registry = scan.registry
 		const searches = parts.map((part) => {
@@ -3033,14 +3053,43 @@ export class Ledger implements LedgerInterface {
 			behind.has(message.id) ? [this.#labelEarlier(message) ?? ''] : [],
 		)
 		const listed = [...gathered.listed, ...followed.listed, ...earlier]
+		const shown =
+			listed.length === 0 &&
+			(gathered.seen || conversation.some((message) => !behind.has(message.id)))
+		// A retired lookup finding (replaced by a later lookup or superseded by a write) enters the
+		// derived `replaced` state only when nothing live lists or shows for the searched part.
+		const replaced =
+			listed.length === 0 &&
+			!shown &&
+			input.messages.some((message, at) => {
+				if (
+					this.#requests.has(message.id) ||
+					!retired.has(message.id) ||
+					!(at < start || (message.role === 'tool' && at > start))
+				)
+					return false
+				const finding = scan.finding(message.id)
+				if (finding === undefined || finding.result === undefined || finding.targets !== undefined)
+					return false
+				const topics = new Set([
+					...(input.entities.get(message.id) ?? []),
+					...finding.result.ids,
+					...finding.result.owners.map((owner) => owner.id),
+					...this.#classifier.topics(message.id),
+				])
+				const onTopic = [...matched].some((match) => topics.has(match))
+				const worded = unmatched.some((search) =>
+					search.words.every((word) => message.content.toLowerCase().includes(word)),
+				)
+				return onTopic || worded
+			})
 		// Statements list ahead of conversation messages, so an omitted message can be newer than a kept one.
 		return {
 			listed,
 			recalled: new Map([...gathered.recalled, ...followed.recalled]),
 			kind: earlier.length > 0 ? 'more' : 'older',
-			shown:
-				listed.length === 0 &&
-				(gathered.seen || conversation.some((message) => !behind.has(message.id))),
+			shown,
+			replaced,
 		}
 	}
 
