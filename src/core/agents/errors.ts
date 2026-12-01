@@ -65,13 +65,11 @@ export class AgentJobError extends Error {
  */
 export function isAgentJobError(value: unknown): value is AgentJobError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.AgentJobError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.AgentJobError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
 		if (!(code === 'PARTIAL')) return false
@@ -197,26 +195,22 @@ export class AgentError extends Error {
  */
 export function isAgentError(value: unknown): value is AgentError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.AgentError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.AgentError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
-		if (
-			!(
-				code === 'APPROVER' ||
-				code === 'AUTHORITY' ||
-				code === 'BUILTIN' ||
-				code === 'CONCURRENCY' ||
-				code === 'LIMIT' ||
-				code === 'REGISTRY' ||
-				code === 'SCHEMA'
-			)
-		)
+		if (!(
+			code === 'APPROVER' ||
+			code === 'AUTHORITY' ||
+			code === 'BUILTIN' ||
+			code === 'CONCURRENCY' ||
+			code === 'LIMIT' ||
+			code === 'REGISTRY' ||
+			code === 'SCHEMA'
+		))
 			return false
 		const context = INTRINSICS.reflect.read(value, 'context')
 		return context === undefined || isObject(context) || isFunction(context)

@@ -59,14 +59,11 @@ export class ProviderAbortError extends Error {
  */
 export function isProviderAbortError(value: unknown): value is ProviderAbortError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ProviderAbortError'))?.value ===
-					value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ProviderAbortError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
 		if (!(code === 'ABORT')) return false
@@ -139,13 +136,11 @@ export class ProviderError extends Error {
  */
 export function isProviderError(value: unknown): value is ProviderError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ProviderError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ProviderError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
 		if (!(code === 'HTTP' || code === 'PROTOCOL' || code === 'PROVIDER')) return false
@@ -197,13 +192,11 @@ export class JudgeError extends Error {
  */
 export function isJudgeError(value: unknown): value is JudgeError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.JudgeError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.JudgeError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
 		if (!(code === 'HTTP' || code === 'PROTOCOL' || code === 'QUESTION')) return false

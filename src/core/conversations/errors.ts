@@ -65,26 +65,21 @@ export class ConversationError extends Error {
  */
 export function isConversationError(value: unknown): value is ConversationError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ConversationError'))?.value ===
-					value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ConversationError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
-		if (
-			!(
-				code === 'JUDGMENT' ||
-				code === 'ROLE' ||
-				code === 'MESSAGE' ||
-				code === 'SNAPSHOT' ||
-				code === 'ID' ||
-				code === 'LABEL'
-			)
-		)
+		if (!(
+			code === 'JUDGMENT' ||
+			code === 'ROLE' ||
+			code === 'MESSAGE' ||
+			code === 'SNAPSHOT' ||
+			code === 'ID' ||
+			code === 'LABEL'
+		))
 			return false
 		const context = INTRINSICS.reflect.read(value, 'context')
 		return context === undefined || isObject(context) || isFunction(context)

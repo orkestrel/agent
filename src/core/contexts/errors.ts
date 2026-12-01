@@ -57,13 +57,11 @@ export class ContextError extends Error {
  */
 export function isContextError(value: unknown): value is ContextError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ContextError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.ContextError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
 		if (code !== 'SNAPSHOT' && code !== 'IMAGES') return false

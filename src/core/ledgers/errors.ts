@@ -57,33 +57,29 @@ export class LedgerError extends Error {
  */
 export function isLedgerError(value: unknown): value is LedgerError {
 	return holds(() => {
-		if (
-			!(
-				value instanceof Error &&
-				INTRINSICS.prototype(value) !== Error.prototype &&
-				INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.LedgerError'))?.value === value
-			)
-		)
+		if (!(
+			value instanceof Error &&
+			INTRINSICS.prototype(value) !== Error.prototype &&
+			INTRINSICS.describe(value, Symbol.for('@orkestrel/agent.LedgerError'))?.value === value
+		))
 			return false
 		const code = INTRINSICS.reflect.read(value, 'code')
-		if (
-			!(
-				code === 'REQUEST' ||
-				code === 'HOLD' ||
-				code === 'THRESHOLD' ||
-				code === 'SHARE' ||
-				code === 'CAPACITY' ||
-				code === 'LIMIT' ||
-				code === 'TOPIC' ||
-				code === 'LOOKUP' ||
-				code === 'GAUGE' ||
-				code === 'SNAPSHOT' ||
-				code === 'QUESTION' ||
-				code === 'WRITE' ||
-				code === 'OVERFLOW' ||
-				code === 'DESTROYED'
-			)
-		)
+		if (!(
+			code === 'REQUEST' ||
+			code === 'HOLD' ||
+			code === 'THRESHOLD' ||
+			code === 'SHARE' ||
+			code === 'CAPACITY' ||
+			code === 'LIMIT' ||
+			code === 'TOPIC' ||
+			code === 'LOOKUP' ||
+			code === 'GAUGE' ||
+			code === 'SNAPSHOT' ||
+			code === 'QUESTION' ||
+			code === 'WRITE' ||
+			code === 'OVERFLOW' ||
+			code === 'DESTROYED'
+		))
 			return false
 		const context = INTRINSICS.reflect.read(value, 'context')
 		return context === undefined || isObject(context) || isFunction(context)
