@@ -185,6 +185,7 @@ export const AGENT_OPTION_KEYS = Object.freeze([
 	'select',
 	'builtins',
 	'workspace',
+	'think',
 ] as const) satisfies ReadonlyArray<keyof AgentOptions>
 
 /**

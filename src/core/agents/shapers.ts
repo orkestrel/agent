@@ -62,18 +62,23 @@ export const agentJobShape = objectShape({
  * `category`.
  *
  * @remarks
- * A `tool` frame carries the tool `name` on success and nothing on failure; an `ask` frame carries
- * the minted `id`, the tool `name`, the decision's `zone`, and the `arguments` text; a `finish` frame
- * carries the result's `content`, `partial`, `usage`, and stop `layer`; an `error` frame carries
- * nothing. The guard refuses every extra member; the contract parser drops extra members.
+ * A `turn` frame carries its zero-based provider call `index`; a `call` frame carries the started
+ * tool's `id` and `name`; an executed `tool` frame carries `id`, `name`, and `success`, while a
+ * denied or refused `tool` frame carries only `success: false`; an `ask` frame carries the minted
+ * `id`, the tool `name`, the decision's `zone`, and the `arguments` text; a `finish` frame carries
+ * the result's `content`, `partial`, `usage`, and stop `layer`; an `error` frame carries nothing.
+ * The guard refuses every extra member; the contract parser drops extra members.
  */
 export const agentFrameShape = unionShape(
+	objectShape({ category: literalShape(['turn']), index: integerShape({ min: 0 }) }),
 	objectShape({ category: literalShape(['token']), content: stringShape() }),
 	objectShape({ category: literalShape(['think']), content: stringShape() }),
+	objectShape({ category: literalShape(['call']), id: stringShape(), name: stringShape() }),
 	objectShape({
 		category: literalShape(['tool']),
-		success: literalShape([true]),
+		id: stringShape(),
 		name: stringShape(),
+		success: booleanShape(),
 	}),
 	objectShape({ category: literalShape(['tool']), success: literalShape([false]) }),
 	objectShape({

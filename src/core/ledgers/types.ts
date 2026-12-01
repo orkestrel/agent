@@ -4,6 +4,7 @@ import type {
 	AgentOptions,
 	AgentResult,
 	StreamInterface,
+	ThinkHandler,
 } from '../agents/index.js'
 import type { AgentDisclosure, ScopeFilter, ScopeInterface, Selection } from '../contexts/index.js'
 import type { ConversationInterface, ConversationSnapshot } from '../conversations/index.js'
@@ -179,7 +180,8 @@ export type LedgerLookupHandler = (
  * The repeat stop compares the tool name and canonical arguments without normalizing strings.
  * A call the tool refuses for its arguments never counts as a run: when `execute` throws, or
  * returns a promise that rejects with, an error `isToolError` admits whose code is `'ARGUMENTS'`,
- * the request releases the call, so the identical call runs again. Every other failure counts.
+ * or an `Error` whose `cause` chain holds one, the request releases the call, so the identical call
+ * runs again. Every other failure counts.
  * A call the authority denies, or whose ask is declined or left unanswered, never runs, and the
  * request records it. Its identical retry in a later turn of the same request is denied with the
  * {@link LedgerNote} `repeat` text before the authority evaluates or asks it, and ends the pass as a
@@ -424,9 +426,9 @@ export type LedgerAgentOptions = Pick<
  * `max(0, (capacity - predict) * share.prompt - (overhead - spared + added) - holdback) / (1 + LEDGER_SCALE_DRIFT)`.
  * `spared` and `added` are what `computeToolPrice` returns for the definitions the first pass
  * advertises with the thread's shown skills, against the calibrated set. While that pass advertises
- * `load`, `holdback` is the `computeSkillPrice` of the largest skill the ceiling admits and the
- * thread does not show, plus the price of one result: the longer of the longest stored tool result
- * and the gauge's reply reserve. Otherwise it is 0.
+ * `load`, `holdback` is the `computeSkillPrice` of the largest skill the ceiling admits, the thread
+ * does not show, and the `skills` share can still admit, plus the price of one result: the longer
+ * of the longest stored tool result and the gauge's reply reserve. Otherwise it is 0.
  * The ledger sends no request it prices over `capacity - predict`. A first pass or a later turn that
  * does not fit ends with the agent's `abort` reason `overflow`, and the answer pass answers; an
  * answer pass that does not fit with its note left out rejects `respond` with `LedgerError` code
@@ -454,13 +456,13 @@ export interface LedgerOptions {
 	readonly capacity: number
 	readonly predict: number
 	/**
-	 * Selects thinking for the first pass; the answer pass always runs with thinking off.
-	 * If `true`, the first pass requests thinking; if `false`, it suppresses thinking; omission
-	 * leaves the provider's default in effect.
+	 * Selects thinking for the first pass; the answer pass always sends thinking `false`.
+	 * A boolean fixes thinking for every turn of the first pass; a {@link ThinkHandler} resolves
+	 * thinking per turn from {@link ThinkContext}; omission leaves the provider's default in effect.
 	 * A thinking model asked for a reply with no tools might end its turn inside its reasoning or
 	 * think to the generation cap, and the answer pass exists to produce the reply.
 	 */
-	readonly think?: boolean
+	readonly think?: boolean | ThinkHandler
 	readonly gauge?: LedgerGauge
 	readonly lookups?: readonly LedgerLookup[]
 	readonly writes?: readonly LedgerWrite[]
@@ -894,6 +896,24 @@ export interface LedgerInterface {
 	 * @throws {AgentError} Thrown when a request or calibration is active (code `'CONCURRENCY'`)
 	 */
 	destroy(): void
+	/**
+	 * Reads the prompt budget and holdback terms for the current scope, optionally narrowed by `scope`,
+	 * or returns `undefined` while `gauge` is uncalibrated.
+	 *
+	 * @remarks
+	 * Prices the exact same formula the planner uses under `intersectFilters(agent.context.scope, scope)`:
+	 * `prompt` is `(capacity - predict) * share.prompt`, `overhead`, `spared`, and `added` come from
+	 * the calibrated definitions against the ceiling's advertised set (including `recall` when admitted),
+	 * `holdback` is the `share.skills`-bounded reservation for an unshown skill plus one result reserve
+	 * while `load` is advertised, and `total` is `Math.max(0, prompt - (overhead - spared + added) - holdback) / (1 + LEDGER_SCALE_DRIFT)`.
+	 *
+	 * @param scope - An optional scope narrowing `agent.context.scope` for this reading
+	 * @returns The budget breakdown, or `undefined` when uncalibrated
+	 * @throws {AgentError} Thrown when a request or calibration is active (code `'CONCURRENCY'`)
+	 * @throws {LedgerError} Thrown after `destroy`, or after the host destroyed the emitter of `agent` or of `conversation` (code `'DESTROYED'`)
+	 * @throws {ContractError} Thrown when `scope` is defined and does not implement `ScopeInterface` (code `'placement'`)
+	 */
+	budget(scope?: ScopeInterface): LedgerBudget | undefined
 }
 
 /**
@@ -1045,6 +1065,26 @@ export interface LedgerSurvey {
 	readonly older: ReadonlyArray<readonly LedgerMember[]>
 	readonly spared: ReadonlyArray<readonly LedgerMember[]>
 	readonly far: readonly LedgerMember[]
+}
+
+/**
+ * Holds the drift-adjusted prompt budget and its pricing terms for one scope.
+ *
+ * @remarks
+ * `prompt` is `(capacity - predict) * share.prompt`; `overhead`, `spared`, and `added` are the
+ * calibrated definition prices against the scope's advertised tools; `holdback` is the reservation
+ * kept for an unshown skill load and one tool result; and `total` is
+ * `Math.max(0, prompt - (overhead - spared + added) - holdback) / (1 + LEDGER_SCALE_DRIFT)`.
+ */
+export interface LedgerBudget {
+	readonly capacity: number
+	readonly predict: number
+	readonly prompt: number
+	readonly overhead: number
+	readonly spared: number
+	readonly added: number
+	readonly holdback: number
+	readonly total: number
 }
 
 /**

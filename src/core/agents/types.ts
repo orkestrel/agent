@@ -59,10 +59,32 @@ export interface AgentCaller {
 }
 
 /**
+ * Carries the turn inputs passed to a {@link ThinkHandler} before each provider call in a run.
+ *
+ * @remarks
+ * `index` is the zero-based turn number, `tools` counts the definitions the turn advertises,
+ * `schema` reports whether a response schema constrains the run, and `failed` reports whether any
+ * tool call in turn `index - 1` settled with `success: false` (`false` on turn `0`).
+ */
+export interface ThinkContext {
+	readonly index: number
+	readonly tools: number
+	readonly schema: boolean
+	readonly failed: boolean
+}
+
+/**
+ * Resolves the reasoning preference for one turn of an agent run: `true` requests thinking,
+ * `false` suppresses it, and `undefined` omits the override so the provider's own default applies.
+ */
+export type ThinkHandler = (context: ThinkContext) => boolean | undefined
+
+/**
  * Represents a streamed step of an agent turn — the union the loop yields as it runs, discriminated
  * by the `category` of step it carries, and the pull surface beside the push {@link AgentEventMap}.
  *
  * @remarks
+ * - `turn` — one provider call starting at its zero-based turn `index`.
  * - `token` — a content delta the provider streamed (the `'content'`
  *   {@link ProviderDelta} values the `stream` method of a {@link ProviderInterface} yields), re-surfaced for
  *   live rendering of the assistant answer.
@@ -70,8 +92,9 @@ export interface AgentCaller {
  *   values of {@link ProviderDelta}, the daemon's native `message.thinking` channel), surfaced so a
  *   consumer can stream the model's reasoning live into a collapsible; never answer content
  *   (it is never fed into the accumulated `content`).
- * - `tool` — a {@link ToolCall} the loop dispatched paired with its {@link ToolResult},
- *   emitted after the tool runs (so a consumer sees what was called and what came back).
+ * - `call` — an authorized {@link ToolCall} starting execution (emitted when each cleared call enters dispatch; denied and changed calls emit none).
+ * - `tool` — a {@link ToolCall} the loop dispatched or denied, paired with its {@link ToolResult} and
+ *   whether `denied` blocked it before execution, emitted after the tool runs or denies.
  * - `usage` — one provider call's {@link TokenUsage}, emitted after each turn's
  *   provider response that reported it (folded into the running total + any budget).
  *   `estimate` is the token estimate of the answer the call streamed, the meter layer's reading
@@ -81,9 +104,16 @@ export interface AgentCaller {
  *   answer is awaited.
  */
 export type AgentChunk =
+	| { readonly category: 'turn'; readonly index: number }
 	| { readonly category: 'token'; readonly content: string }
 	| { readonly category: 'think'; readonly content: string }
-	| { readonly category: 'tool'; readonly call: ToolCall; readonly result: ToolResult }
+	| { readonly category: 'call'; readonly call: ToolCall }
+	| {
+			readonly category: 'tool'
+			readonly call: ToolCall
+			readonly result: ToolResult
+			readonly denied: boolean
+	  }
 	| { readonly category: 'usage'; readonly usage: TokenUsage; readonly estimate: number }
 	| { readonly category: 'ask'; readonly call: ToolCall; readonly decision: AuthorityDecision }
 
@@ -175,7 +205,7 @@ export interface AgentRunResult {
  * flag if the run ends after this turn. `estimate` is the token estimate of the content this turn's
  * call streamed, `undefined` on a turn a cancel stopped before its call. `interrupted` reports that
  * the run's signal had aborted when this turn's call returned, before its usage was reconciled.
- * `truncated` reports that the model ended this turn's final answer at its own token limit.
+ * `truncated` reports that the model ended this turn at its own token limit.
  */
 export interface AgentTurn {
 	readonly content: string
@@ -425,9 +455,12 @@ export type AgentStreamInterface = StreamInterface<AgentChunk, AgentResult>
  * {@link AgentChunk}, then exactly one terminal `finish` or `error`.
  *
  * @remarks
+ * - `turn` — a provider call starting at its zero-based turn `index`.
  * - `token` and `think` — a content or reasoning delta.
- * - `tool` — a dispatched call's outcome: `success: true` with the tool `name`, or `success: false`
- *   with nothing of the denial or the error.
+ * - `call` — an authorized tool call starting execution with its `id` and `name`.
+ * - `tool` — a call's outcome: an executed call carries `id`, `name`, and `success` (`true` or
+ *   `false`); a denied or refused call carries only `success: false`, with nothing of the tool's
+ *   `id`, `name`, value, or denial text.
  * - `usage` — one provider call's usage and its streamed-answer `estimate`.
  * - `ask` — a call waiting for the page's {@link AgentAnswer}: the approver's minted `id`, the tool
  *   `name`, the decision's `zone`, and the call's `arguments` as escaped canonical JSON text.
@@ -436,9 +469,16 @@ export type AgentStreamInterface = StreamInterface<AgentChunk, AgentResult>
  * - `error` — the run failed; the frame carries no message.
  */
 export type AgentFrame =
+	| { readonly category: 'turn'; readonly index: number }
 	| { readonly category: 'token'; readonly content: string }
 	| { readonly category: 'think'; readonly content: string }
-	| { readonly category: 'tool'; readonly success: true; readonly name: string }
+	| { readonly category: 'call'; readonly id: string; readonly name: string }
+	| {
+			readonly category: 'tool'
+			readonly id: string
+			readonly name: string
+			readonly success: boolean
+	  }
 	| { readonly category: 'tool'; readonly success: false }
 	| { readonly category: 'usage'; readonly usage: TokenUsage; readonly estimate: number }
 	| {
@@ -581,6 +621,9 @@ export interface ApproverInterface {
  *   the `workspaces` manager's active pointer, which every conversation of the agent reads.
  *   Construction throws a `ContractError` with code `'placement'` for a value that is not a string.
  *   Omitted ⇒ the active workspace.
+ * - `think` — the default reasoning preference forwarded per turn as
+ *   {@link ProviderStreamOptions.think}: a boolean fixes it for every turn, a {@link ThinkHandler}
+ *   evaluates per turn from {@link ThinkContext}, and omission leaves the provider's own default in effect.
  * - `on` — the reserved {@link EmitterHooks} key: initial listeners for the agent's
  *   {@link AgentEventMap}, wired at construction (for example `{ finish: (r) => log(r) }`).
  */
@@ -691,6 +734,8 @@ export interface AgentOptions {
 	readonly builtins?: readonly AgentBuiltin[]
 	/** Names the workspace every run renders in place of the active one, until the thread's own `switch`. Default: the active workspace. */
 	readonly workspace?: string
+	/** Sets the default reasoning preference: a fixed boolean or a per-turn {@link ThinkHandler}. Omitted ⇒ provider default. */
+	readonly think?: boolean | ThinkHandler
 }
 
 /**
@@ -714,12 +759,14 @@ export interface AgentOptions {
  */
 export interface AgentRunOptions {
 	/**
-	 * Sets the per-run reasoning preference forwarded to the provider's `stream` as
-	 * {@link ProviderStreamOptions.think} — `true` asks the backend to separate reasoning
+	 * Overrides {@link AgentOptions.think} for this run — a boolean fixed for every turn or a
+	 * {@link ThinkHandler} called per turn with {@link ThinkContext}, forwarded to `provider.stream`
+	 * as {@link ProviderStreamOptions.think}: `true` asks the backend to separate reasoning
 	 * (surfaced as `think` values of {@link AgentChunk} + the settled `thinking`), `false` suppresses
-	 * it. Omitted ⇒ the loop sends no reasoning preference and the provider's own default applies.
+	 * it, and `undefined` omits the override so the provider's own default applies. Omitted ⇒ the
+	 * agent's constructed `think` applies.
 	 */
-	readonly think?: boolean
+	readonly think?: boolean | ThinkHandler
 	/**
 	 * Constrains the response to this JSON-Schema shape, forwarded to the provider's `stream`
 	 * as {@link ProviderStreamOptions.schema} — a per-run structured-output request, and enforced: the
@@ -853,8 +900,9 @@ export interface AgentInterface {
 	 * holds, or when a live run is bound to the run's conversation; a run whose `limit` is not a positive safe
 	 * integer throws one with `code: 'LIMIT'`. A `prompt` that `agentPromptContract` refuses, a
 	 * `budget` or `allowance` that does not implement `BudgetInterface`, a `conversation` that does
-	 * not implement `ConversationInterface`, a `scope` that does not implement `ScopeInterface`, or a
-	 * `workspace` that is not a string throws a `ContractError` with code
+	 * not implement `ConversationInterface`, a `scope` that does not implement `ScopeInterface`, a
+	 * `workspace` that is not a string, or a `think` that is neither a boolean nor a
+	 * {@link ThinkHandler} throws a `ContractError` with code
 	 * `'placement'` before either bound starts. Each throws synchronously, before any `Promise` is returned, and
 	 * leaves the run's conversation unchanged. A fire-and-forget `agent.generate().catch(...)`
 	 * therefore will not catch them (the throw happens on the call itself, ahead of the `.catch` ever
@@ -864,7 +912,7 @@ export interface AgentInterface {
 	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`); omitted ⇒ defaults
 	 * @returns The settled {@link AgentResult} (`partial: true` when cancelled)
 	 * @throws {AgentError} Thrown when a live run shares a budget or allowance instance or the run's conversation (`code: 'CONCURRENCY'`) or the `limit` is not a positive safe integer (`code: 'LIMIT'`), synchronously before a handle returns.
-	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, or the `workspace` is not a string (`code: 'placement'`), synchronously before a handle returns.
+	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
 	 */
 	generate(options?: AgentRunOptions): Promise<AgentResult>
 	/**
@@ -878,7 +926,8 @@ export interface AgentInterface {
 	 * `code: 'CONCURRENCY'`, a `limit` that is not a positive safe integer throws one with `code: 'LIMIT'`, and a `prompt` that
 	 * `agentPromptContract` refuses, a `budget` or `allowance` that does not implement
 	 * `BudgetInterface`, a `conversation` that does not implement `ConversationInterface`, a `scope`
-	 * that does not implement `ScopeInterface`, or a `workspace` that is not a string throws a
+	 * that does not implement `ScopeInterface`, a `workspace` that is not a string, or a `think` that
+	 * is neither a boolean nor a {@link ThinkHandler} throws a
 	 * `ContractError` with code `'placement'`, synchronously — before the
 	 * {@link AgentStreamInterface} handle is even returned, so it cannot be caught by chaining
 	 * off the (never-produced) handle; wrap the call itself in `try`/`catch`. Each of those leaves
@@ -892,7 +941,7 @@ export interface AgentInterface {
 	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`); omitted ⇒ defaults
 	 * @returns A live {@link AgentStreamInterface} handle (events + result + abort)
 	 * @throws {AgentError} Thrown when a live run shares a budget or allowance instance or the run's conversation (`code: 'CONCURRENCY'`) or the `limit` is not a positive safe integer (`code: 'LIMIT'`), synchronously before a handle returns.
-	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, or the `workspace` is not a string (`code: 'placement'`), synchronously before a handle returns.
+	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
 	 */
 	stream(options?: AgentRunOptions): AgentStreamInterface
 	/**

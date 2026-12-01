@@ -61,6 +61,7 @@ import {
 	requireBudget,
 	requireConversation,
 	requireScope,
+	requireThink,
 	requireWorkspace,
 	scanJobTree,
 	collectJobRefusals,
@@ -1679,37 +1680,65 @@ describe('agentChunkToFrame — the page projection of one chunk', () => {
 		const usage = { prompt: 12, completion: 4, total: 16 }
 
 		expect([
+			agentChunkToFrame({ category: 'turn', index: 0 }),
 			agentChunkToFrame({ category: 'token', content: 'The invoice' }),
 			agentChunkToFrame({ category: 'think', content: 'Check the total.' }),
+			agentChunkToFrame({ category: 'call', call }),
 			agentChunkToFrame({
 				category: 'tool',
 				call,
 				result: { success: true, id: 'c9', name: 'read', value: 'paid' },
+				denied: false,
 			}),
-			agentChunkToFrame({ category: 'tool', call, result: denyCall(call, 'read-only') }),
+			agentChunkToFrame({
+				category: 'tool',
+				call,
+				result: { success: false, id: 'c9', name: 'read', error: 'disk offline' },
+				denied: false,
+			}),
+			agentChunkToFrame({
+				category: 'tool',
+				call,
+				result: denyCall(call, 'read-only'),
+				denied: true,
+			}),
 			agentChunkToFrame({ category: 'usage', usage, estimate: 4 }),
 			agentChunkToFrame({ category: 'ask', call, decision: { zone: 'files', verdict: 'ask' } }),
 		]).toEqual([
+			{ category: 'turn', index: 0 },
 			{ category: 'token', content: 'The invoice' },
 			{ category: 'think', content: 'Check the total.' },
-			{ category: 'tool', success: true, name: 'read' },
+			{ category: 'call', id: 'c9', name: 'read' },
+			{ category: 'tool', id: 'c9', name: 'read', success: true },
+			{ category: 'tool', id: 'c9', name: 'read', success: false },
 			{ category: 'tool', success: false },
 			{ category: 'usage', usage, estimate: 4 },
 			undefined,
 		])
 	})
 
-	it('drops the name and reason of a denial', () => {
-		const call = createToolCall({ name: CANARY_SENTINELS.name })
-		const frame = agentChunkToFrame({
+	it('drops the id, name, and reason of a denial and fails closed when denied is absent', () => {
+		const call = createToolCall({ id: 'c-canary', name: CANARY_SENTINELS.name })
+		const denied = agentChunkToFrame({
 			category: 'tool',
 			call,
 			result: denyCall(call, CANARY_SENTINELS.reason),
+			denied: true,
 		})
 
-		expect(frame).toEqual({ category: 'tool', success: false })
-		expect(JSON.stringify(frame)).not.toContain(CANARY_SENTINELS.name)
-		expect(JSON.stringify(frame)).not.toContain(CANARY_SENTINELS.reason)
+		expect(denied).toEqual({ category: 'tool', success: false })
+		expect(JSON.stringify(denied)).not.toContain('c-canary')
+		expect(JSON.stringify(denied)).not.toContain(CANARY_SENTINELS.name)
+		expect(JSON.stringify(denied)).not.toContain(CANARY_SENTINELS.reason)
+
+		const missingDenied = Reflect.apply(agentChunkToFrame, undefined, [
+			{
+				category: 'tool',
+				call,
+				result: { success: true, id: 'c-canary', name: CANARY_SENTINELS.name, value: 'ok' },
+			},
+		])
+		expect(missingDenied).toEqual({ category: 'tool', success: false })
 	})
 })
 
@@ -1793,9 +1822,12 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 
 		expect(frames.every((frame) => agentFrameContract.is(frame))).toBe(true)
 		expect(frames.map((frame) => frame.category)).toEqual([
+			'turn',
 			'token',
 			'usage',
+			'call',
 			'tool',
+			'turn',
 			'token',
 			'finish',
 		])
@@ -1820,6 +1852,7 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 		const frames = await collect(agentStreamToFrames(run, undefined))
 
 		expect(frames).toEqual([
+			{ category: 'turn', index: 0 },
 			{ category: 'token', content: 'The invoice is paid.' },
 			{ category: 'finish', content: 'The invoice is paid.', partial: false },
 		])
@@ -1831,7 +1864,7 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 
 		const frames = await collect(agentStreamToFrames(agent.stream(), undefined))
 
-		expect(frames).toEqual([{ category: 'error' }])
+		expect(frames).toEqual([{ category: 'turn', index: 0 }, { category: 'error' }])
 		expect(JSON.stringify(frames)).not.toContain(CANARY_SENTINELS.body)
 	})
 
@@ -1863,10 +1896,18 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 		}
 
 		const seen = frames.calls.map(([frame]) => frame)
-		expect(seen.map((frame) => frame.category)).toEqual(['ask', 'tool', 'token', 'finish'])
-		expect(seen[0]).toEqual({
+		expect(seen.map((frame) => frame.category)).toEqual([
+			'turn',
+			'ask',
+			'call',
+			'tool',
+			'turn',
+			'token',
+			'finish',
+		])
+		expect(seen[1]).toEqual({
 			category: 'ask',
-			id: seen[0]?.category === 'ask' ? seen[0].id : '',
+			id: seen[1]?.category === 'ask' ? seen[1].id : '',
 			name: 'write',
 			zone: 'files',
 			arguments: '{"path":"a.txt"}',
@@ -1883,7 +1924,10 @@ describe('agentStreamToFrames — the page projection of one run', () => {
 		const frames = await collect(agentStreamToFrames(asked.agent.stream(), undefined))
 
 		expect(frames).toEqual([
-			{ category: 'tool', success: true, name: 'write' },
+			{ category: 'turn', index: 0 },
+			{ category: 'call', id: asked.call.id, name: 'write' },
+			{ category: 'tool', id: asked.call.id, name: 'write', success: true },
+			{ category: 'turn', index: 1 },
 			{ category: 'token', content: 'done' },
 			{ category: 'finish', content: 'done', partial: false },
 		])
@@ -2352,4 +2396,31 @@ describe('collectDisclosure — only the built-ins a run enables count', () => {
 			)
 		},
 	)
+})
+
+describe('requireThink', () => {
+	it('returns undefined, booleans, and functions unchanged', () => {
+		expect(requireThink(undefined)).toBeUndefined()
+		expect(requireThink(true)).toBe(true)
+		expect(requireThink(false)).toBe(false)
+		expect(requireThink(Boolean)).toBe(Boolean)
+		expect(requireThink((context) => context.index === 0)).toEqual(expect.any(Function))
+	})
+
+	it('refuses non-boolean non-function values with a placement ContractError', () => {
+		for (const [value, received] of [
+			['auto', '"auto"'],
+			[1, '1'],
+			[null, 'null'],
+			[{ think: true }, 'object'],
+		] as const) {
+			const error = captureError(() => invokeUnchecked(undefined, requireThink, [value]))
+			if (!isContractError(error)) throw new Error('expected a ContractError')
+			expect([error.code, error.message, error.context]).toEqual([
+				'placement',
+				'Agent: think must be a boolean or ThinkHandler',
+				{ path: ['options', 'think'], limit: 'boolean | ThinkHandler', received },
+			])
+		}
+	})
 })

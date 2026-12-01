@@ -2,12 +2,14 @@ import type { LedgerRoomSummary } from '../../../setup.js'
 import type {
 	AgentEventMap,
 	ConversationInterface,
+	LedgerBudget,
 	LedgerInterface,
 	LedgerSnapshot,
 	Message,
 	MessageInput,
 	ProviderRequest,
 	Selection,
+	ThinkContext,
 	ThinkingReplay,
 } from '@src/core'
 import {
@@ -63,7 +65,7 @@ import { canonicalStringify, isContractError, isString, parseJSONAs } from '@ork
 import { OllamaProvider } from '@orkestrel/ollama'
 import { hashStudyBytes } from '@orkestrel/study/server'
 import type { ToolCall, ToolResult } from '@orkestrel/tool'
-import { createTool } from '@orkestrel/tool'
+import { CLOSED_PARAMETERS, createTool, ToolError } from '@orkestrel/tool'
 import {
 	createBinaryContent,
 	createFile,
@@ -4270,7 +4272,14 @@ describe('Ledger — writes through the host authority', () => {
 				createAuthority({ fallback: { zone: 'records', verdict: 'allow' }, ask: approver.ask }),
 				{
 					lookups: [
-						{ ...book.lookup, tool: { ...book.lookup.tool, annotations: { consequential: true } } },
+						{
+							...book.lookup,
+							tool: {
+								...book.lookup.tool,
+								annotations: { consequential: true },
+								execute: (args, context) => book.lookup.tool.execute(args, context),
+							},
+						},
 					],
 				},
 			),
@@ -4828,7 +4837,7 @@ describe('Ledger — a call its tool refuses for its arguments', () => {
 		['lookup', 'lookup_contact', { name: 'Mara Quill' }],
 		['write', 'update_contact', { id: 'C-12' }],
 	] as const)(
-		'leaves a typed %s refused at the ledger door as it was: its identical retry is refused there again',
+		'leaves a typed %s refused at its tool door as it was: its identical retry is refused there again',
 		async (_label, name, args) => {
 			const book = new LedgerContactBook()
 			const { ledger, tools, aborts } = await serveLedgerCalls(
@@ -5009,6 +5018,250 @@ describe('Ledger — a call its tool refuses for its arguments', () => {
 			expect(book.runs).toEqual([])
 		},
 	)
+
+	it('preserves strict false on wrapped lookup and write tools with strict parameters', async () => {
+		const book = new LedgerContactBook()
+		const received =
+			createRecorder<readonly [name: string, args: Readonly<Record<string, unknown>>]>()
+		const strictParameters = {
+			type: 'object',
+			properties: { id: { type: 'string' } },
+			required: ['id'],
+			additionalProperties: false,
+		}
+		const { ledger, tools, aborts } = await serveLedgerCalls(
+			buildLedgerContactOptions(
+				book,
+				createAuthority({ fallback: { zone: 'records', verdict: 'allow' }, ask: () => true }),
+				{
+					lookups: [
+						{
+							tool: createTool({
+								name: 'lookup_loose',
+								description: 'Read with a permissive inner handler.',
+								strict: false,
+								parameters: strictParameters,
+								execute: (args) => {
+									received.handler('lookup_loose', args)
+									return 'Account C-12'
+								},
+							}),
+							read: () => ({ ids: ['C-12'], owners: [] }),
+						},
+					],
+					writes: [
+						{
+							tool: createTool({
+								name: 'write_loose',
+								description: 'Write with a permissive inner handler.',
+								strict: false,
+								parameters: strictParameters,
+								annotations: { consequential: true },
+								execute: (args) => {
+									received.handler('write_loose', args)
+									return 'Saved C-12'
+								},
+							}),
+							read: () => ({ ids: ['C-12'], owners: [], targets: ['C-12'] }),
+						},
+					],
+				},
+			),
+			[
+				{ id: 'loose-read', name: 'lookup_loose', arguments: { id: null, extra: 'kept' } },
+				{ id: 'loose-write', name: 'write_loose', arguments: { id: null, extra: 'kept' } },
+			],
+		)
+		expect(received.calls).toEqual([
+			['lookup_loose', { id: null, extra: 'kept' }],
+			['write_loose', { id: null, extra: 'kept' }],
+		])
+		expect(tools.calls.map(([one, outcome]) => [one.id, outcome.success])).toEqual([
+			['loose-read', true],
+			['loose-write', true],
+		])
+		expect(ledger.conversation.messages().find((m) => m.call === 'loose-read')?.content).toBe(
+			'Account C-12',
+		)
+		expect(aborts.calls).toEqual([])
+	})
+
+	it('keeps strict validation and advertises CLOSED_PARAMETERS for parameterless tools', async () => {
+		const book = new LedgerContactBook()
+		const { ledger, provider, tools, aborts } = await serveLedgerCalls(
+			buildLedgerContactOptions(
+				book,
+				createAuthority({ fallback: { zone: 'records', verdict: 'allow' } }),
+				{
+					lookups: [
+						{
+							tool: {
+								name: 'ping_contact',
+								description: 'Ping without parameters.',
+								execute: () => 'pong',
+							},
+							read: () => undefined,
+						},
+						{
+							tool: createTool({
+								name: 'strict_contact',
+								description: 'Strict contact lookup.',
+								parameters: {
+									type: 'object',
+									properties: { id: { type: 'string' } },
+									required: ['id'],
+									additionalProperties: false,
+								},
+								execute: () => 'ok',
+							}),
+							read: () => undefined,
+						},
+					],
+					writes: [],
+				},
+			),
+			[
+				{ id: 'bad-1', name: 'strict_contact', arguments: { id: { bad: true } } },
+				{ id: 'bad-2', name: 'strict_contact', arguments: { id: { bad: true } } },
+			],
+		)
+		expect(
+			provider.calls[0]?.tools?.find((definition) => definition.name === 'ping_contact')
+				?.parameters,
+		).toEqual(CLOSED_PARAMETERS)
+		const first = requireValue(
+			ledger.conversation.messages().find((message) => message.call === 'bad-1'),
+		).content
+		expect(first).not.toBe('ok')
+		expect(first).not.toBe(LEDGER_NOTES.repeat)
+		expect(
+			ledger.conversation.messages().find((message) => message.call === 'bad-2')?.content,
+		).toBe(first)
+		expect(tools.calls.map(([one, outcome]) => [one.id, outcome.success])).toEqual([
+			['bad-1', false],
+			['bad-2', false],
+		])
+		expect(aborts.calls).toEqual([])
+	})
+
+	it.each([
+		['synchronously', false],
+		['asynchronously', true],
+	] as const)(
+		'releases a lookup or write whose handler fails %s with an Error.cause chain holding an ARGUMENTS ToolError',
+		async (_mode, asyncFailure) => {
+			const book = new LedgerContactBook()
+			const inner = new ToolError('ARGUMENTS', 'inner argument refusal')
+			const wrapped = new Error('outer wrapper', {
+				cause: new Error('mid wrapper', { cause: inner }),
+			})
+			const { ledger, tools, aborts } = await serveLedgerCalls(
+				buildLedgerContactOptions(
+					book,
+					createAuthority({ fallback: { zone: 'records', verdict: 'allow' }, ask: () => true }),
+					{
+						lookups: [
+							{
+								...book.record,
+								tool: {
+									...book.record.tool,
+									execute: () => {
+										if (asyncFailure) return Promise.reject(wrapped)
+										throw wrapped
+									},
+								},
+							},
+						],
+						writes: [
+							{
+								...book.change,
+								tool: {
+									...book.change.tool,
+									execute: () => {
+										if (asyncFailure) return Promise.reject(wrapped)
+										throw wrapped
+									},
+								},
+							},
+						],
+					},
+				),
+				[
+					{
+						id: 'read-1',
+						name: 'read_record',
+						arguments: { kind: 'contact', input: { id: 'C-12' } },
+					},
+					{
+						id: 'read-2',
+						name: 'read_record',
+						arguments: { kind: 'contact', input: { id: 'C-12' } },
+					},
+					{
+						id: 'write-1',
+						name: 'write_record',
+						arguments: { kind: 'contact', input: { id: 'C-12', phone: '555-0102' } },
+					},
+					{
+						id: 'write-2',
+						name: 'write_record',
+						arguments: { kind: 'contact', input: { id: 'C-12', phone: '555-0102' } },
+					},
+				],
+			)
+			const messages = ledger.conversation.messages()
+			for (const id of ['read-1', 'read-2', 'write-1', 'write-2']) {
+				expect(messages.find((message) => message.call === id)?.content).toBe('outer wrapper')
+			}
+			expect(tools.calls.map(([one, outcome]) => [one.id, outcome.success])).toEqual([
+				['read-1', false],
+				['read-2', false],
+				['write-1', false],
+				['write-2', false],
+			])
+			expect(aborts.calls).toEqual([])
+		},
+	)
+
+	it('counts wrapped non-ARGUMENTS errors, cyclic causes, and throwing cause getters as runs', async () => {
+		const book = new LedgerContactBook()
+		const schemaWrapped = new Error('schema wrapped', {
+			cause: new ToolError('SCHEMA', 'wrong schema'),
+		})
+		const cycleA: Error & { cause?: unknown } = new Error('cycle A')
+		const cycleB: Error & { cause?: unknown } = new Error('cycle B', { cause: cycleA })
+		cycleA.cause = cycleB
+		const throwingCause = new Error('throwing cause getter')
+		Object.defineProperty(throwingCause, 'cause', {
+			configurable: true,
+			get: () => {
+				throw new Error('cause getter threw')
+			},
+		})
+		for (const fault of [schemaWrapped, cycleA, throwingCause]) {
+			const call = {
+				name: 'write_record',
+				arguments: { kind: 'contact', input: { id: 'C-12', phone: '555-0102' } },
+			}
+			const { ledger, aborts } = await serveLedgerCalls(
+				buildLedgerContactOptions(
+					book,
+					createAuthority({ fallback: { zone: 'records', verdict: 'allow' }, ask: () => true }),
+					{ writes: [book.fail(fault)] },
+				),
+				[
+					{ id: 'write-1', ...call },
+					{ id: 'write-2', ...call },
+				],
+			)
+			const messages = ledger.conversation.messages()
+			expect(messages.find((message) => message.call === 'write-1')?.content).toBe(fault.message)
+			expect(messages.find((message) => message.call === 'write-2')?.content).toBe(
+				LEDGER_NOTES.repeat,
+			)
+			expect(aborts.calls).toEqual([['repeat']])
+		}
+	})
 })
 
 describe('Ledger — a call the authority denied', () => {
@@ -8976,6 +9229,114 @@ describe('Ledger — disclosure: the plan and room', () => {
 		expect(kept).toBe(fit)
 	})
 
+	it('caps holdback by the skills share so an unshown skill over the share does not starve the window', async () => {
+		const gauge = { scale: 1.25, overhead: 120 }
+		const skills = createSkillManager()
+		const smallSkill = {
+			name: 'small',
+			description: 'Small skill',
+			content: 'Check status.',
+		}
+		const oversizedSkill = {
+			name: 'oversized',
+			description: 'Oversized skill',
+			content: 'Oversized skill guidance. '.repeat(40),
+		}
+		skills.add([smallSkill, oversizedSkill])
+		const { options } = buildLedgerBuiltinOptions(
+			{ builtins: ['load', 'unload'], skills },
+			{ capacity: 1600, predict: 1, share: { prompt: 1, skills: 0.05 }, gauge },
+		)
+		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
+		const ledger = createLedger(provider, options)
+		ledger.conversation.add(LEDGER_PLAN_SEED)
+		await ledger.respond('Check the desk.')
+		const definitions = [
+			...ledger.agent.context.tools.definitions(),
+			...collectBuiltinDefinitions({ builtins: ['load', 'unload'] }),
+		]
+		const { spared, added } = computeToolPrice(definitions, definitions, gauge)
+		const reserve = new Gauge({ ...gauge, capacity: 1600, predict: 1 }).reserve([], 'Noted.')
+		const cappedHoldback = computeSkillPrice(smallSkill, [], definitions, gauge) + reserve
+		const uncappedHoldback = computeSkillPrice(oversizedSkill, [], definitions, gauge) + reserve
+		const firstMessages = requireValue(provider.calls[0]).messages
+		const cappedFit = countLedgerPlanFit(
+			firstMessages,
+			ledger.conversation.messages(),
+			'Check the desk.',
+			1.25,
+			Math.max(0, 1600 - 1 - (gauge.overhead - spared + added) - cappedHoldback) /
+				(1 + LEDGER_SCALE_DRIFT),
+		)
+		const uncappedFit = countLedgerPlanFit(
+			firstMessages,
+			ledger.conversation.messages(),
+			'Check the desk.',
+			1.25,
+			Math.max(0, 1600 - 1 - (gauge.overhead - spared + added) - uncappedHoldback) /
+				(1 + LEDGER_SCALE_DRIFT),
+		)
+		expect(cappedFit.fit).toBeGreaterThan(uncappedFit.fit)
+		expect(cappedFit.kept).toBe(cappedFit.fit)
+	})
+
+	it('drops holdback to zero when remaining skills share cannot admit any unshown skill', async () => {
+		const gauge = { scale: 1.25, overhead: 120 }
+		const skills = createSkillManager()
+		const smallSkill = {
+			name: 'small',
+			description: 'Small skill',
+			content: 'Check status.',
+		}
+		const oversizedSkill = {
+			name: 'oversized',
+			description: 'Oversized skill',
+			content: 'Oversized skill guidance. '.repeat(40),
+		}
+		skills.add([smallSkill, oversizedSkill])
+		const { options } = buildLedgerBuiltinOptions(
+			{ builtins: ['load', 'unload'], skills },
+			{ capacity: 1600, predict: 1, share: { prompt: 1, skills: 0.05 }, gauge },
+		)
+		const provider = createScriptedProvider([{ content: 'Done.' }], { recorded: true })
+		const ledger = createLedger(provider, options)
+		ledger.conversation.add([
+			{
+				role: 'assistant',
+				content: '',
+				calls: [{ id: 'load-small', name: 'load', arguments: { skill: 'small' } }],
+			},
+			{ role: 'tool', content: BUILTIN_NOTES.loaded, call: 'load-small' },
+			...LEDGER_PLAN_SEED,
+		])
+		await ledger.respond('Check the desk.')
+		const definitions = [
+			...ledger.agent.context.tools.definitions(),
+			...collectBuiltinDefinitions({ builtins: ['load', 'unload'] }),
+		]
+		const { spared, added } = computeToolPrice(definitions, definitions, gauge)
+		const reserve = new Gauge({ ...gauge, capacity: 1600, predict: 1 }).reserve([], 'Noted.')
+		const uncappedHoldback = computeSkillPrice(oversizedSkill, [], definitions, gauge) + reserve
+		const firstMessages = requireValue(provider.calls[0]).messages
+		const zeroHoldbackFit = countLedgerPlanFit(
+			firstMessages,
+			ledger.conversation.messages(),
+			'Check the desk.',
+			1.25,
+			Math.max(0, 1600 - 1 - (gauge.overhead - spared + added)) / (1 + LEDGER_SCALE_DRIFT),
+		)
+		const uncappedFit = countLedgerPlanFit(
+			firstMessages,
+			ledger.conversation.messages(),
+			'Check the desk.',
+			1.25,
+			Math.max(0, 1600 - 1 - (gauge.overhead - spared + added) - uncappedHoldback) /
+				(1 + LEDGER_SCALE_DRIFT),
+		)
+		expect(zeroHoldbackFit.fit).toBeGreaterThan(uncappedFit.fit)
+		expect(zeroHoldbackFit.kept).toBe(zeroHoldbackFit.fit)
+	})
+
 	it('prices the definitions a skill an earlier request loaded adds to the first call, read from its stored load', async () => {
 		const gauge = { scale: 1.25, overhead: 120 }
 		const { options } = buildLedgerBuiltinOptions(
@@ -10365,11 +10726,15 @@ describe('Ledger — the stream', () => {
 		const result = await handle.result
 
 		expect(chunks.map(renderAgentChunk)).toEqual([
+			'turn:0',
 			'think:check ',
 			'think:the account',
 			'usage:40/3',
+			'call:lookup',
 			'tool:lookup:ok',
+			'turn:1',
 			'usage:60/1',
+			'turn:0',
 			'token:The refund ',
 			'token:is $148.50.',
 			'usage:70/6',
@@ -10485,9 +10850,11 @@ describe('Ledger — the stream', () => {
 
 		expect([reply.partial, reply.passes.length]).toEqual([true, 1])
 		expect(chunks.map(renderAgentChunk)).toEqual([
+			'turn:0',
 			'think:check ',
 			'think:the account',
 			'usage:40/3',
+			'call:lookup',
 			'tool:lookup:ok',
 		])
 		expect(renderLedgerOutcome(await handle.result, streamed)).toBe(
@@ -10532,10 +10899,12 @@ describe('Ledger — the stream', () => {
 		const ledger = createLedger(provider, buildLedgerOptions())
 		const handle = ledger.stream('What is the Brightwater refund?')
 		const iterator = handle.events[Symbol.asyncIterator]()
+		const turn = await iterator.next()
 		const first = await iterator.next()
 		await iterator.return?.()
 		const result = await handle.result
 
+		expect(turn).toEqual({ done: false, value: { category: 'turn', index: 0 } })
 		expect(first).toEqual({ done: false, value: { category: 'think', content: 'check ' } })
 		expect([result.partial, result.passes.length, provider.calls.length]).toEqual([true, 1, 1])
 		expect(ledger.conversation.messages().map((message) => message.content)).not.toContain(
@@ -13870,5 +14239,175 @@ describe('Ledger — the brief', () => {
 		const shown = readLedgerOpening(requireValue(provider.calls[0]).messages).shown
 		expect(shown).toContain('note')
 		expect(shown.filter((id) => id.startsWith('match-'))).toHaveLength(LEDGER_RELEVANT_LIMIT)
+	})
+})
+
+describe('Ledger — ThinkHandler, truncated recovery, and budget()', () => {
+	it('validates LedgerOptions.think, evaluates ThinkHandler per turn on pass 1, and sends think: false on pass 2', async () => {
+		const refused = captureError(() =>
+			createLedger(
+				createScriptedProvider([{ content: 'never' }]),
+				buildLedgerOptions({
+					think: invokeUnchecked(undefined, () => 'auto', []),
+				}),
+			),
+		)
+		expect(isContractError(refused) && refused.code === 'placement').toBe(true)
+
+		const contexts: ThinkContext[] = []
+		const provider = createScriptedProvider(
+			[
+				{ content: '', tools: [{ id: 'c1', name: 'lookup', arguments: { id: 'BW-20931' } }] },
+				{ content: '', tools: [{ id: 'c2', name: 'recall', arguments: { key: 'x' } }] },
+				{ content: 'Pass 2 answer.' },
+			],
+			{ recorded: true },
+		)
+		const ledger = createLedger(
+			provider,
+			buildLedgerOptions({
+				agent: { limit: 2 },
+				think: (context) => {
+					contexts.push(context)
+					return context.index === 0
+				},
+			}),
+		)
+		const result = await ledger.respond('Check BW-20931.')
+
+		expect(result.passes).toHaveLength(2)
+		expect(result.content).toBe('Pass 2 answer.')
+		expect(contexts).toEqual([
+			{ index: 0, tools: 1, schema: false, failed: false },
+			{ index: 1, tools: 1, schema: false, failed: false },
+		])
+		expect(provider.calls.map((call) => call.options)).toEqual([
+			{ think: true },
+			{ think: false },
+			{ think: false },
+		])
+	})
+
+	it('recovers via pass 2 when pass 1 truncates inside thinking with empty content', async () => {
+		const provider = createScriptedProvider(
+			[
+				{
+					result: { content: '', thinking: 'long thought', truncated: true },
+				},
+				{ content: 'Recovered final answer.' },
+			],
+			{ recorded: true },
+		)
+		const ledger = createLedger(provider, buildLedgerOptions({ think: true }))
+		const result = await ledger.respond('Answer cleanly.')
+
+		expect(result.passes).toHaveLength(2)
+		expect(result.passes[0]?.stop).toMatchObject({ layer: 'model' })
+		expect(result.content).toBe('Recovered final answer.')
+		expect(result.partial).toBe(false)
+		expect('stop' in result).toBe(false)
+		expect(provider.calls[1]?.options).toEqual({ think: false })
+	})
+
+	it('exposes calibrated budget and holdback terms, honors scope narrowing, and enforces guards', async () => {
+		const skills = createSkillManager()
+		const smallSkill = {
+			name: 'small',
+			description: 'Small skill',
+			content: 'Check status.',
+		}
+		const oversizedSkill = {
+			name: 'oversized',
+			description: 'Oversized skill',
+			content: 'Oversized skill guidance. '.repeat(40),
+		}
+		skills.add([smallSkill, oversizedSkill])
+
+		const gauge = { scale: 1.25, overhead: 120 }
+		const uncalibrated = createLedger(
+			createScriptedProvider([{ content: 'Ok.' }], { recorded: true }),
+			buildUncalibratedOptions(buildLedgerOptions()),
+		)
+		expect(uncalibrated.budget()).toBeUndefined()
+
+		const { options } = buildLedgerBuiltinOptions(
+			{ builtins: ['load', 'unload'], skills },
+			{ capacity: 1600, predict: 1, share: { prompt: 0.8, skills: 0.05 }, gauge },
+		)
+		const gate = Promise.withResolvers<void>()
+		const busyLedger = createLedger(createGatedProvider(gate), options)
+		const active = busyLedger.respond('Check the desk.')
+		const busyError = captureError(() => busyLedger.budget())
+		expect(isAgentError(busyError) && busyError.code === 'CONCURRENCY').toBe(true)
+		gate.resolve()
+		await active
+
+		const loadedLedger = createLedger(
+			createScriptedProvider(
+				[
+					{ content: '', tools: [{ id: 'l1', name: 'load', arguments: { skill: 'small' } }] },
+					{ content: 'Loaded small.' },
+				],
+				{ recorded: true },
+			),
+			options,
+		)
+		expect(loadedLedger.budget()?.holdback).toBeGreaterThan(0)
+		await loadedLedger.respond('Load small.')
+		expect(loadedLedger.budget()?.holdback).toBe(0)
+
+		const ledger = createLedger(createScriptedProvider([{ content: 'Ok.' }]), options)
+		const invalidScope = captureError(() =>
+			invokeUnchecked<LedgerBudget | undefined>(ledger, ledger.budget, [{ name: 'bad' }]),
+		)
+		expect(isContractError(invalidScope) && invalidScope.code === 'placement').toBe(true)
+
+		const definitions = [
+			...ledger.agent.context.tools.definitions(),
+			...collectBuiltinDefinitions({ builtins: ['load', 'unload'] }),
+		]
+		const prompt = (1600 - 1) * 0.8
+		const fullPrice = computeToolPrice(definitions, definitions, gauge)
+		const fullReserve = new Gauge({ ...gauge, capacity: 1600, predict: 1 }).reserve([], '')
+		const smallHoldback = computeSkillPrice(smallSkill, [], definitions, gauge) + fullReserve
+
+		const fullBudget = requireValue(ledger.budget())
+		expect(fullBudget).toEqual({
+			capacity: 1600,
+			predict: 1,
+			prompt,
+			overhead: 120,
+			spared: fullPrice.spared,
+			added: fullPrice.added,
+			holdback: smallHoldback,
+			total:
+				Math.max(0, prompt - (120 - fullPrice.spared + fullPrice.added) - smallHoldback) /
+				(1 + LEDGER_SCALE_DRIFT),
+		})
+
+		const narrowed = ledger.budget(createScope({ name: 'no-load', tools: ['lookup'] }))
+		const noLoadAds = definitions.filter((tool) => tool.name === 'lookup')
+		const noLoadPrice = computeToolPrice(definitions, noLoadAds, gauge)
+		expect(narrowed).toEqual({
+			capacity: 1600,
+			predict: 1,
+			prompt,
+			overhead: 120,
+			spared: noLoadPrice.spared,
+			added: noLoadPrice.added,
+			holdback: 0,
+			total:
+				Math.max(0, prompt - (120 - noLoadPrice.spared + noLoadPrice.added)) /
+				(1 + LEDGER_SCALE_DRIFT),
+		})
+
+		ledger.agent.context.apply(createScope({ name: 'small-only', skills: ['small'] }))
+		expect(ledger.budget()?.holdback).toBe(smallHoldback)
+		ledger.agent.context.apply(createScope({ name: 'none-left', skills: ['oversized'] }))
+		expect(ledger.budget()?.holdback).toBe(0)
+
+		ledger.destroy()
+		const destroyedError = captureError(() => ledger.budget())
+		expect(isLedgerError(destroyedError) && destroyedError.code === 'DESTROYED').toBe(true)
 	})
 })

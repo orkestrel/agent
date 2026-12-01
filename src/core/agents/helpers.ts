@@ -27,6 +27,7 @@ import type {
 	AuthorityRule,
 	MessageMeasure,
 	RequestMeasure,
+	ThinkHandler,
 } from './types.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { AuditFault, JSONValue } from '@orkestrel/contract'
@@ -203,10 +204,13 @@ export function tokenUsageToJSON(value: unknown): TokenUsage | undefined {
  * returns `undefined` for an `ask` chunk.
  *
  * @remarks
- * A `tool` chunk projects to `{ category: 'tool', success: true, name }` only when its result
- * succeeded, and to `{ category: 'tool', success: false }` otherwise, so neither the tool's value nor
- * a denial's text crosses. An `ask` chunk returns `undefined`, because only the approver holding the
- * ask knows its id: read its frame through the `frame` method of an {@link ApproverInterface}.
+ * A `turn` chunk projects to `{ category: 'turn', index }`, and a `call` chunk projects to
+ * `{ category: 'call', id, name }`. A `tool` chunk projects to `{ category: 'tool', id, name, success }`
+ * only when `denied === false` (fail-closed: a denied call or a chunk missing `denied` projects to
+ * `{ category: 'tool', success: false }`, so neither the call's `id`, its `name`, the tool's value,
+ * nor a denial's text crosses). An `ask` chunk returns `undefined`, because only the approver
+ * holding the ask knows its id: read its frame through the `frame` method of an
+ * {@link ApproverInterface}.
  *
  * @param chunk - The chunk the run yielded
  * @returns The chunk's frame, or `undefined` for an `ask` chunk
@@ -218,14 +222,23 @@ export function tokenUsageToJSON(value: unknown): TokenUsage | undefined {
  */
 export function agentChunkToFrame(chunk: AgentChunk): AgentFrame | undefined {
 	switch (chunk.category) {
+		case 'turn':
+			return { category: 'turn', index: chunk.index }
 		case 'token':
 			return { category: 'token', content: chunk.content }
 		case 'think':
 			return { category: 'think', content: chunk.content }
+		case 'call':
+			return { category: 'call', id: chunk.call.id, name: chunk.call.name }
 		case 'tool':
-			return chunk.result.success === true
-				? { category: 'tool', success: true, name: chunk.call.name }
-				: { category: 'tool', success: false }
+			return chunk.denied !== false
+				? { category: 'tool', success: false }
+				: {
+						category: 'tool',
+						id: chunk.call.id,
+						name: chunk.call.name,
+						success: chunk.result.success === true,
+					}
 		case 'usage':
 			return {
 				category: 'usage',
@@ -1352,6 +1365,40 @@ export function requireWorkspace(value: unknown): string | undefined {
 	throw new ContractError('Agent: workspace must be a string', {
 		code: 'placement',
 		context: { path: ['options', 'workspace'], limit: 'string', received: preview(value) },
+	})
+}
+
+/**
+ * Returns a `think` option unchanged after checking it is `undefined`, a boolean, or a
+ * {@link ThinkHandler} function, or throws a `ContractError` coded `'placement'`.
+ *
+ * @remarks
+ * Synchronous placement check for `AgentOptions.think`, `AgentRunOptions.think`, and
+ * `LedgerOptions.think`. A handler's return value is checked separately when called per turn. The
+ * error's `context` carries the option path `['options', 'think']`, the limit
+ * `'boolean | ThinkHandler'`, and a preview of the refused value.
+ *
+ * @param value - The `think` option of an agent, a run, or a ledger, or `undefined`
+ * @returns The value unchanged
+ * @throws {ContractError} Thrown when `value` is defined and neither a boolean nor a function (code `'placement'`)
+ *
+ * @example
+ * ```ts
+ * requireThink(false) // false
+ * requireThink('auto') // throws ContractError ('placement')
+ * ```
+ */
+export function requireThink(
+	value: boolean | ThinkHandler | undefined,
+): boolean | ThinkHandler | undefined {
+	if (value === undefined || isBoolean(value) || typeof value === 'function') return value
+	throw new ContractError('Agent: think must be a boolean or ThinkHandler', {
+		code: 'placement',
+		context: {
+			path: ['options', 'think'],
+			limit: 'boolean | ThinkHandler',
+			received: preview(value),
+		},
 	})
 }
 

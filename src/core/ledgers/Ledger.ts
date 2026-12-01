@@ -9,6 +9,7 @@ import type {
 	AuthorityInterface,
 	ChannelInterface,
 	StreamInterface,
+	ThinkHandler,
 } from '../agents/types.js'
 import type {
 	AgentDisclosure,
@@ -25,6 +26,7 @@ import type {
 	LedgerCategory,
 	LedgerAgentInterface,
 	GaugeCall,
+	LedgerBudget,
 	LedgerCommit,
 	LedgerExchange,
 	LedgerGauge,
@@ -59,7 +61,7 @@ import {
 	objectShape,
 	stringShape,
 } from '@orkestrel/contract'
-import { createTool, createToolManager, isToolError } from '@orkestrel/tool'
+import { CLOSED_PARAMETERS, createTool, createToolManager, isToolError } from '@orkestrel/tool'
 import { isTextContent } from '@orkestrel/workspace'
 import { Authority } from '../agents/Authority.js'
 import { builtinToolContracts } from '../agents/contracts.js'
@@ -72,6 +74,8 @@ import {
 	filterAdvertisedTools,
 	filterBuiltinCandidates,
 	requireBuiltins,
+	requireScope,
+	requireThink,
 	requireWorkspace,
 	resolveDisclosure,
 	settleToolResult,
@@ -213,12 +217,13 @@ export class Ledger implements LedgerInterface {
 	 * @throws {LedgerError} Thrown when `questions` fails `isLedgerQuestion` (code `'QUESTION'`)
 	 * @throws {LedgerError} Thrown when `snapshot` is malformed or marks an id its conversation does not hold (code `'SNAPSHOT'`, its faults under `context.faults`)
 	 * @throws {ConversationError} Thrown when `isLedgerSnapshot` admits `snapshot` but its conversation holds a `system` message (code `'ROLE'`) or repeats an id (code `'SNAPSHOT'`)
-	 * @throws {ContractError} Thrown when the provider's `model` is missing, not a string, or empty (code `'placement'`)
+	 * @throws {ContractError} Thrown when the provider's `model` is missing, not a string, or empty, or `options.think` is neither `undefined`, a boolean, nor a `ThinkHandler` (code `'placement'`)
 	 */
 	constructor(provider: ProviderInterface, options: LedgerOptions) {
 		refuseOptionKeys(options, LEDGER_OPTION_KEYS, 'Ledger', 'LedgerOptions')
 		refuseOptionKeys(options.agent, LEDGER_AGENT_KEYS, 'Ledger agent', 'LedgerAgentOptions')
 		refuseOptionKeys(options.share, LEDGER_SHARE_KEYS, 'Ledger share', 'LedgerShare')
+		requireThink(options.think)
 		this.#model = requireProviderModel(provider, 'Ledger')
 		for (const key of ['category', 'topic', 'correction', 'amends', 'supersedes'] as const) {
 			const value = options.thresholds[key]
@@ -317,7 +322,8 @@ export class Ledger implements LedgerInterface {
 			tools.add(
 				createTool({
 					name: tool.name,
-					...(tool.parameters === undefined ? {} : { parameters: tool.parameters }),
+					strict: false,
+					parameters: tool.parameters ?? CLOSED_PARAMETERS,
 					...(tool.description === undefined ? {} : { description: tool.description }),
 					...(tool.summary === undefined ? {} : { summary: tool.summary }),
 					...(tool.title === undefined ? {} : { title: tool.title }),
@@ -578,7 +584,27 @@ export class Ledger implements LedgerInterface {
 	}
 
 	/**
-	 * Destroys the conversation's emitter and the agent's emitter, ending every subscription on them, and refuses each later call with `LedgerError` code `'DESTROYED'`; a second call changes nothing.
+	 * Reads the prompt budget and holdback terms for the current scope, optionally narrowed by `scope`,
+	 * or returns `undefined` while `gauge` is uncalibrated.
+	 * @param scope - An optional scope narrowing `agent.context.scope` for this reading
+	 * @returns The budget breakdown, or `undefined` when uncalibrated
+	 * @throws {AgentError} Thrown when a request or calibration is active (code `'CONCURRENCY'`)
+	 * @throws {LedgerError} Thrown after `destroy`, or after the host destroyed the emitter of the agent or the conversation (code `'DESTROYED'`)
+	 * @throws {ContractError} Thrown when `scope` is defined and does not implement `ScopeInterface` (code `'placement'`)
+	 */
+	budget(scope?: ScopeInterface): LedgerBudget | undefined {
+		this.#refuseDestroyed()
+		this.#refuseBusy()
+		const narrowed = requireScope(scope)
+		if (this.#gauge === undefined) return undefined
+		const ceiling = intersectFilters(this.#agent.context.scope, narrowed)
+		const disclosure = this.#show(ceiling)
+		const advertised = this.#advertise(ceiling, disclosure.skills)
+		return this.#budget(ceiling, disclosure, advertised)
+	}
+
+	/**
+	 * Tears the ledger down: destroys the conversation's emitter and the agent's emitter, ending every subscription on them, and refuses each later call with `LedgerError` code `'DESTROYED'`; a second call changes nothing.
 	 * @throws {AgentError} Thrown when a request or calibration is active (code `'CONCURRENCY'`)
 	 */
 	destroy(): void {
@@ -811,7 +837,7 @@ export class Ledger implements LedgerInterface {
 	async #generatePass(
 		request: LedgerRequest,
 		signal: AbortSignal,
-		think: boolean | undefined,
+		think: boolean | ThinkHandler | undefined,
 		scope: ScopeInterface | undefined,
 		sink: ChannelInterface<AgentChunk> | undefined,
 	): Promise<AgentResult> {
@@ -1499,6 +1525,31 @@ export class Ledger implements LedgerInterface {
 		return { messages: this.#buildOpening(request, built, plan.shown, plan.keys).messages }
 	}
 
+	// Computes the drift-adjusted prompt budget and its pricing terms for one scope and advertised set.
+	#budget(
+		ceiling: ScopeFilter,
+		disclosure: AgentDisclosure,
+		advertised: readonly ToolDefinition[],
+	): LedgerBudget {
+		const gauge = this.#priced()
+		const price = computeToolPrice(this.#measuredSet(), advertised, gauge)
+		const prompt = (this.#options.capacity - this.#predict) * this.#share.prompt
+		const holdback = this.#holdback(ceiling, disclosure, advertised, [])
+		const total =
+			Math.max(0, prompt - (gauge.overhead - price.spared + price.added) - holdback) /
+			(1 + LEDGER_SCALE_DRIFT)
+		return {
+			capacity: this.#options.capacity,
+			predict: this.#predict,
+			prompt,
+			overhead: gauge.overhead,
+			spared: price.spared,
+			added: price.added,
+			holdback,
+			total,
+		}
+	}
+
 	// One plan of an opening at one advertised set, whose price sets the plan's `total`. The newest
 	// exchange takes the first form of its ladder that fits the window's and the retrieval's shares
 	// together, whole, then less its all-`recall` groups, then the pair; when even the pair is over,
@@ -1509,15 +1560,7 @@ export class Ledger implements LedgerInterface {
 		advertised: readonly ToolDefinition[],
 		admits: boolean,
 	): LedgerPlanResult {
-		const price = computeToolPrice(this.#measuredSet(), advertised, this.#priced())
-		const total =
-			Math.max(
-				0,
-				(this.#options.capacity - this.#predict) * this.#share.prompt -
-					(this.#priced().overhead - price.spared + price.added) -
-					this.#holdback(survey.lists, survey.disclosure, advertised, []),
-			) /
-			(1 + LEDGER_SCALE_DRIFT)
+		const { total } = this.#budget(survey.lists, survey.disclosure, advertised)
 		const form = survey.ladder.find(
 			(rung) =>
 				this.#priceRecent(scan, survey, [rung]) <=
@@ -2407,8 +2450,8 @@ export class Ledger implements LedgerInterface {
 		)
 	}
 
-	// The room the plan keeps for a later load: the largest price of a skill the ceiling admits and
-	// the turn does not show, and one result, while the turn advertises `load`.
+	// The room the plan keeps for a later load: the largest price of a skill the ceiling admits,
+	// the turn does not show, and the skills share can still admit, plus one result, while `load` is advertised.
 	#holdback(
 		ceiling: ScopeFilter,
 		shown: AgentDisclosure,
@@ -2416,15 +2459,17 @@ export class Ledger implements LedgerInterface {
 		calls: readonly GaugeCall[],
 	): number {
 		if (!advertised.some((tool) => tool.name === 'load')) return 0
-		const loadable = filterAllowList(
+		const budget = (this.#options.capacity - this.#predict) * this.#share.prompt
+		const remaining = this.#share.skills * budget - this.#priceShown(shown, ceiling)
+		const prices = filterAllowList(
 			ceiling.skills,
 			this.#agent.context.skills.skills(),
 			(skill) => skill.name,
-		).filter((skill) => !shown.skills.includes(skill.name))
-		return loadable.length === 0
-			? 0
-			: Math.max(...loadable.map((skill) => this.#priceSkill(skill, ceiling, advertised))) +
-					this.#priceResult(calls)
+		)
+			.filter((skill) => !shown.skills.includes(skill.name))
+			.map((skill) => this.#priceSkill(skill, ceiling, advertised))
+			.filter((price) => price <= remaining)
+		return prices.length === 0 ? 0 : Math.max(...prices) + this.#priceResult(calls)
 	}
 
 	#findLongest(): string {
@@ -2453,16 +2498,29 @@ export class Ledger implements LedgerInterface {
 			: ran.value
 	}
 
-	// A call its tool refuses for its arguments, from the tool's door or its handler, leaves the repeat
-	// stop, so the identical call runs again and the model can repair it. Every other failure stays a run.
+	// A call its tool refuses for its arguments, from the tool's door or its handler, or through
+	// an Error.cause chain holding an ARGUMENTS refusal, leaves the repeat stop, so the identical
+	// call runs again and the model can repair it. Every other failure stays a run.
 	#reject(
 		request: LedgerRequest | undefined,
 		name: string,
 		args: Readonly<Record<string, unknown>>,
 		error: unknown,
 	): never {
-		if (isToolError(error) && error.code === 'ARGUMENTS') request?.release(name, args)
+		if (this.#matchesArgumentRefusal(error)) request?.release(name, args)
 		throw error
+	}
+
+	#matchesArgumentRefusal(
+		error: unknown,
+		seen: ReadonlySet<unknown> = new Set(),
+		depth = 0,
+	): boolean {
+		if (isToolError(error) && error.code === 'ARGUMENTS') return true
+		if (depth >= 32 || !isError(error) || seen.has(error)) return false
+		const next = attempt(() => error.cause)
+		if (!next.success) return false
+		return this.#matchesArgumentRefusal(next.value, new Set([...seen, error]), depth + 1)
 	}
 
 	#recall(args: Readonly<Record<string, unknown>>): string {

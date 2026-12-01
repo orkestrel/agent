@@ -4153,10 +4153,13 @@ export const CANARY_FRAME_SOURCES = Object.freeze([
  * distinct.
  */
 export const AGENT_WIRE_FRAMES: ReadonlyArray<readonly [string, AgentFrame]> = Object.freeze([
+	['a turn', { category: 'turn', index: 0 }],
 	['a token', { category: 'token', content: 'The invoice' }],
 	['a think', { category: 'think', content: 'Check the total first.' }],
-	['a tool success', { category: 'tool', success: true, name: 'read' }],
-	['a tool failure', { category: 'tool', success: false }],
+	['a call', { category: 'call', id: 'c1', name: 'read' }],
+	['a tool success', { category: 'tool', id: 'c1', name: 'read', success: true }],
+	['a tool execution failure', { category: 'tool', id: 'c1', name: 'read', success: false }],
+	['a tool denial', { category: 'tool', success: false }],
 	['a usage', { category: 'usage', usage: { prompt: 12, completion: 4, total: 16 }, estimate: 4 }],
 	[
 		'an ask',
@@ -4193,11 +4196,22 @@ export const AGENT_WIRE_FRAMES: ReadonlyArray<readonly [string, AgentFrame]> = O
 
 /** Names frames the exact frame contract refuses, each title distinct. */
 export const REFUSED_WIRE_FRAMES: ReadonlyArray<readonly [string, unknown]> = Object.freeze([
-	['a tool with arguments', { category: 'tool', success: true, name: 'read', arguments: {} }],
-	['a tool with a value', { category: 'tool', success: true, name: 'read', value: 'paid' }],
+	['a turn with negative index', { category: 'turn', index: -1 }],
+	['a turn with fractional index', { category: 'turn', index: 1.5 }],
+	['a call without id', { category: 'call', name: 'read' }],
+	['a call with arguments', { category: 'call', id: 'c1', name: 'read', arguments: {} }],
+	[
+		'a tool with arguments',
+		{ category: 'tool', id: 'c1', name: 'read', success: true, arguments: {} },
+	],
+	[
+		'a tool with a value',
+		{ category: 'tool', id: 'c1', name: 'read', success: true, value: 'paid' },
+	],
 	['a tool with an error', { category: 'tool', success: false, error: 'not allowed' }],
-	['a tool with an id', { category: 'tool', success: true, name: 'read', id: 'c1' }],
-	['a failed tool with a name', { category: 'tool', success: false, name: 'read' }],
+	['a tool with id without name', { category: 'tool', success: false, id: 'c1' }],
+	['a tool with name without id', { category: 'tool', success: false, name: 'read' }],
+	['a succeeded tool without id', { category: 'tool', success: true, name: 'read' }],
 	['a finish with thinking', { category: 'finish', content: '', partial: false, thinking: 'x' }],
 	[
 		'a finish with another layer',
@@ -7435,7 +7449,7 @@ export class LedgerContactBook {
 	/** The lookup `lookup_contact`, which reads one contact by its id. */
 	get lookup(): LedgerLookup {
 		return {
-			tool: {
+			tool: createTool({
 				name: 'lookup_contact',
 				description: 'Read a contact by its id.',
 				parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
@@ -7443,7 +7457,7 @@ export class LedgerContactBook {
 					this.#runs.handler('lookup_contact', String(args.id))
 					return this.#describe(String(args.id))
 				},
-			},
+			}),
 			read: (args) => ({
 				ids: [String(args.id)],
 				owners: [buildLedgerContactOwner(String(args.id))],
@@ -7454,7 +7468,7 @@ export class LedgerContactBook {
 	/** The lookup `list_contacts`, which reads every contact. */
 	get list(): LedgerLookup {
 		return {
-			tool: {
+			tool: createTool({
 				name: 'list_contacts',
 				description: 'Read every contact.',
 				parameters: { type: 'object', properties: {} },
@@ -7462,7 +7476,7 @@ export class LedgerContactBook {
 					this.#runs.handler('list_contacts', '')
 					return [...this.#phones.keys()].map((id) => this.#describe(id)).join('\n')
 				},
-			},
+			}),
 			read: () => ({
 				ids: [...this.#phones.keys()],
 				owners: [...this.#phones.keys()].map((id) => buildLedgerContactOwner(id)),
@@ -7473,7 +7487,7 @@ export class LedgerContactBook {
 	/** The `consequential` write `update_contact`, which sets one contact's phone. */
 	get write(): LedgerWrite {
 		return {
-			tool: {
+			tool: createTool({
 				name: 'update_contact',
 				description: "Set a contact's phone.",
 				parameters: {
@@ -7487,7 +7501,7 @@ export class LedgerContactBook {
 					this.#phones.set(String(args.id), String(args.phone))
 					return this.#describe(String(args.id))
 				},
-			},
+			}),
 			read: (args) => ({
 				ids: [String(args.id)],
 				owners: [buildLedgerContactOwner(String(args.id))],
@@ -7530,7 +7544,7 @@ export class LedgerContactBook {
 	 */
 	get record(): LedgerLookup {
 		const lookup = this.lookup
-		const typed = createTool(lookup.tool)
+		const typed = lookup.tool
 		return {
 			tool: {
 				name: 'read_record',
@@ -7553,7 +7567,7 @@ export class LedgerContactBook {
 	 */
 	get change(): LedgerWrite {
 		const write = this.write
-		const typed = createTool(write.tool)
+		const typed = write.tool
 		return {
 			tool: {
 				name: 'write_record',
@@ -7620,7 +7634,7 @@ export class LedgerContactBook {
 	get routed(): LedgerWrite {
 		const change = this.change
 		const registry = createToolManager()
-		registry.add(createTool(this.write.tool))
+		registry.add(this.write.tool)
 		return {
 			...change,
 			tool: {
@@ -17691,6 +17705,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		select: async (conversation) => ({ messages: conversation.messages(), judgments: [] }),
 		builtins: ['memo'],
 		workspace: 'north',
+		think: false,
 	}
 }
 
@@ -18683,8 +18698,10 @@ export const LEDGER_STREAM_REPLACED_TURNS: readonly ScriptedTurn[] = Object.free
  * @returns The rendered chunk
  */
 export function renderAgentChunk(chunk: AgentChunk): string {
+	if (chunk.category === 'turn') return `turn:${String(chunk.index)}`
 	if (chunk.category === 'token' || chunk.category === 'think')
 		return `${chunk.category}:${chunk.content}`
+	if (chunk.category === 'call') return `call:${chunk.call.name}`
 	if (chunk.category === 'tool')
 		return `tool:${chunk.call.name}:${chunk.result.success ? 'ok' : 'failed'}`
 	if (chunk.category === 'usage')
@@ -19034,7 +19051,10 @@ export async function runGuideWireOverlap(
 			remaining,
 		},
 		expected: {
-			firstToken: [{ category: 'token', content: 'part' }],
+			firstToken: [
+				{ category: 'turn', index: 0 },
+				{ category: 'token', content: 'part' },
+			],
 			overlapStatus: 409,
 			countUnchanged: true,
 			finishCount: 1,

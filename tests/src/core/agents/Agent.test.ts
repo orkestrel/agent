@@ -13,6 +13,7 @@ import type {
 	ProviderDelta,
 	ProviderIncrement,
 	Selection,
+	ThinkContext,
 	ThinkingReplay,
 } from '@src/core'
 import { getEventListeners } from 'node:events'
@@ -455,6 +456,7 @@ describe('Agent — single turn', () => {
 		const events = await collect(stream.events)
 		const result = await stream.result
 		expect(events).toEqual([
+			{ category: 'turn', index: 0 },
 			{ category: 'think', content: 'plan ' },
 			{ category: 'token', content: 'answer' },
 			{ category: 'think', content: 'check' },
@@ -615,11 +617,13 @@ describe('Agent — scope filters the advertised tool definitions', () => {
 					name: 'secret',
 					error: `"secret" did not run: ${SCOPE_NOTE}`,
 				},
+				denied: true,
 			},
 			{
 				category: 'tool',
 				call: calls[1],
 				result: { success: true, id: 'c1', name: 'safe', value: 'ok' },
+				denied: false,
 			},
 		])
 		expect(
@@ -1239,6 +1243,7 @@ describe('Agent — authority gate', () => {
 			category: 'tool',
 			call: { id: 'c1', name: 'add', arguments: { a: 2, b: 3 } },
 			result: { success: true, id: 'c1', name: 'add', value: 5 },
+			denied: false,
 		})
 	})
 
@@ -1277,6 +1282,7 @@ describe('Agent — authority gate', () => {
 			category: 'tool',
 			call: { id: 'c1', name: 'add', arguments: { a: 2, b: 3 } },
 			result: { success: false, id: 'c1', name: 'add', error: '"add" did not run: blocked' },
+			denied: true,
 		})
 		// The loop continued: a SECOND provider call happened, and it SAW the denial as the
 		// last (tool) message — so the model can react to it.
@@ -1316,6 +1322,7 @@ describe('Agent — authority gate', () => {
 				error:
 					'"add" did not run: it is not allowed. Do not call it again; answer with what you have.',
 			},
+			denied: true,
 		})
 	})
 
@@ -1599,13 +1606,25 @@ describe('Agent — chunk sequence', () => {
 		const stream = agent.stream()
 		const chunks = await collect(stream.events)
 		const types = chunks.map((c) => c.category)
-		expect(types).toEqual(['token', 'token', 'usage', 'tool', 'token', 'token', 'usage'])
+		expect(types).toEqual([
+			'turn',
+			'token',
+			'token',
+			'usage',
+			'call',
+			'tool',
+			'turn',
+			'token',
+			'token',
+			'usage',
+		])
 		// The tool chunk carries the dispatched call + its executed result.
 		const toolChunk = chunks.find((c) => c.category === 'tool')
 		expect(toolChunk).toEqual({
 			category: 'tool',
 			call: { id: 'c1', name: 'add', arguments: {} },
 			result: { success: true, id: 'c1', name: 'add', value: 5 },
+			denied: false,
 		})
 		const tokens = chunks.filter((c) => c.category === 'token').map((c) => c.content)
 		expect(tokens).toEqual(['call', 'ing', 'fin', 'al'])
@@ -1941,6 +1960,10 @@ describe('Agent — stream drive (result settles independently of events)', () =
 		const iterator = stream.events[Symbol.asyncIterator]()
 		expect(await iterator.next()).toEqual({
 			done: false,
+			value: { category: 'turn', index: 0 },
+		})
+		expect(await iterator.next()).toEqual({
+			done: false,
 			value: { category: 'token', content: 'a' },
 		})
 		await iterator.return?.()
@@ -1967,10 +1990,19 @@ describe('Agent — stream drive (result settles independently of events)', () =
 		const iterator = stream.events[Symbol.asyncIterator]()
 		expect(await iterator.next()).toEqual({
 			done: false,
+			value: { category: 'turn', index: 0 },
+		})
+		expect(await iterator.next()).toEqual({
+			done: false,
+			value: { category: 'call', call: createToolCall() },
+		})
+		expect(await iterator.next()).toEqual({
+			done: false,
 			value: {
 				category: 'tool',
 				call: createToolCall(),
 				result: { id: 'c1', name: 'add', success: true, value: 5 },
+				denied: false,
 			},
 		})
 		await iterator.return?.()
@@ -2058,7 +2090,7 @@ describe('Agent — channel internals (through stream.events)', () => {
 		const stream = agent.stream()
 		const chunks = await collect(stream.events)
 		const types = chunks.map((c) => c.category)
-		expect(types).toEqual(['token', 'token', 'token', 'token', 'token', 'token', 'usage'])
+		expect(types).toEqual(['turn', 'token', 'token', 'token', 'token', 'token', 'token', 'usage'])
 		const tokens = chunks.flatMap((c) => (c.category === 'token' ? [c.content] : []))
 		expect(tokens).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
 	})
@@ -2244,6 +2276,7 @@ describe('Agent — cancellation timing matrix', () => {
 				category: 'tool',
 				call,
 				result: { id: call.id, name: call.name, success: true, value: 'entered' },
+				denied: false,
 			})
 			expect(await stream.result).toMatchObject({ content: 'done', partial: false })
 		},
@@ -2485,6 +2518,7 @@ describe('Agent — cancellation timing matrix', () => {
 				category: 'tool',
 				call: createToolCall({ name: 'wait' }),
 				result: { id: 'c1', name: 'wait', success: true, value: 'finished work' },
+				denied: false,
 			})
 			expect(provider.calls).toHaveLength(1)
 			expect(finished.calls).toEqual([[await stream.result]])
@@ -3136,6 +3170,7 @@ describe('Agent — authority deeper', () => {
 				name: 'add',
 				error: `"add" did not run: ${AUTHORITY_NOTES.denied}`,
 			},
+			denied: true,
 		})
 		// The run continued and settled (not rejected) — the model saw the denial.
 		expect(result.partial).toBe(false)
@@ -3190,6 +3225,7 @@ describe('Agent — authority deeper', () => {
 				name: 'add',
 				error: `"add" did not run: ${AUTHORITY_NOTES.denied}`,
 			},
+			denied: true,
 		})
 	})
 
@@ -8182,7 +8218,19 @@ describe('Agent — the ask chunk and the approver', () => {
 		const categories = (await collect(run.events)).map((chunk) => chunk.category)
 
 		expect(categories.filter((category) => category === 'ask')).toHaveLength(1)
-		expect(categories).toEqual(['token', 'token', 'usage', 'ask', 'tool', 'tool', 'token'])
+		expect(categories).toEqual([
+			'turn',
+			'token',
+			'token',
+			'usage',
+			'ask',
+			'call',
+			'call',
+			'tool',
+			'tool',
+			'turn',
+			'token',
+		])
 		expect(await run.result).toEqual({ content: 'done', partial: false, usage: AGENT_USAGE })
 	})
 
@@ -8223,7 +8271,12 @@ describe('Agent — the ask chunk and the approver', () => {
 		const categories = (await collect(run.events)).map((chunk) => chunk.category)
 
 		expect(categories.filter((category) => category === 'ask')).toHaveLength(1)
-		expect(categories.slice(0, categories.indexOf('ask'))).toEqual(['token', 'token', 'usage'])
+		expect(categories.slice(0, categories.indexOf('ask'))).toEqual([
+			'turn',
+			'token',
+			'token',
+			'usage',
+		])
 		expect(await run.result).toEqual({ content: 'done', partial: false, usage: AGENT_USAGE })
 	})
 
@@ -8244,7 +8297,12 @@ describe('Agent — the ask chunk and the approver', () => {
 		expect(events.deny.calls).toEqual([[guard.call, 'erase is not in the active scope', undefined]])
 		expect(chunks.filter((chunk) => chunk.category === 'ask')).toEqual([])
 		expect(chunks.filter((chunk) => chunk.category === 'tool')).toEqual([
-			{ category: 'tool', call: guard.call, result: denyCall(guard.call, SCOPE_NOTE) },
+			{
+				category: 'tool',
+				call: guard.call,
+				result: denyCall(guard.call, SCOPE_NOTE),
+				denied: true,
+			},
 		])
 		const replies = requireValue(guard.provider.calls[1]).messages.filter(
 			(message) => message.role === 'tool',
@@ -8272,7 +8330,12 @@ describe('Agent — the ask chunk and the approver', () => {
 		expect(events.deny.calls).toEqual([[guard.call, 'erase is not in the active scope', undefined]])
 		expect(chunks.filter((chunk) => chunk.category === 'ask')).toEqual([])
 		expect(chunks.filter((chunk) => chunk.category === 'tool')).toEqual([
-			{ category: 'tool', call: guard.call, result: denyCall(guard.call, SCOPE_NOTE) },
+			{
+				category: 'tool',
+				call: guard.call,
+				result: denyCall(guard.call, SCOPE_NOTE),
+				denied: true,
+			},
 		])
 		const replies = requireValue(guard.provider.calls[1]).messages.filter(
 			(message) => message.role === 'tool',
@@ -8300,7 +8363,12 @@ describe('Agent — the ask chunk and the approver', () => {
 		expect(events.deny.calls).toEqual([[guard.call, 'erase is not in the active scope', undefined]])
 		expect(chunks.filter((chunk) => chunk.category === 'ask')).toEqual([])
 		expect(chunks.filter((chunk) => chunk.category === 'tool')).toEqual([
-			{ category: 'tool', call: guard.call, result: denyCall(guard.call, SCOPE_NOTE) },
+			{
+				category: 'tool',
+				call: guard.call,
+				result: denyCall(guard.call, SCOPE_NOTE),
+				denied: true,
+			},
 		])
 		const replies = requireValue(guard.provider.calls[1]).messages.filter(
 			(message) => message.role === 'tool',
@@ -8363,7 +8431,9 @@ describe('Agent — the ask chunk and the approver', () => {
 		expect(framed.calls[0]?.[0]).toMatchObject({ category: 'ask', name: 'write', zone: 'files' })
 		expect(answered.calls).toEqual([[true]])
 		expect(asked.executed.calls).toEqual([[{ path: 'a.txt' }]])
-		expect(tooled.calls).toEqual([[{ category: 'tool', success: true, name: 'write' }]])
+		expect(tooled.calls).toEqual([
+			[{ category: 'tool', id: asked.call.id, name: 'write', success: true }],
+		])
 		expect(await run.result).toEqual({ content: 'done', partial: false })
 	})
 
@@ -8518,6 +8588,8 @@ describe('Agent — the ask chunk and the approver', () => {
 		const left = agentStreamToFrames(one.agent.stream({ timeout: 2_000 }), approver)
 		const right = agentStreamToFrames(two.agent.stream({ timeout: 2_000 }), approver)
 
+		expect((await left.next()).value).toEqual({ category: 'turn', index: 0 })
+		expect((await right.next()).value).toEqual({ category: 'turn', index: 0 })
 		const first = (await left.next()).value
 		const second = (await right.next()).value
 		if (first?.category !== 'ask' || second?.category !== 'ask') {
@@ -8527,14 +8599,18 @@ describe('Agent — the ask chunk and the approver', () => {
 		expect([first.arguments, second.arguments]).toEqual(['{"path":"a.txt"}', '{"path":"b.txt"}'])
 		expect(approver.answer({ id: first.id, approved: true })).toBe(true)
 		expect((await collect(left)).map((frame) => frame.category)).toEqual([
+			'call',
 			'tool',
+			'turn',
 			'token',
 			'finish',
 		])
 		expect([one.executed.calls, two.executed.calls]).toEqual([[[{ path: 'a.txt' }]], []])
 		expect(approver.answer({ id: second.id, approved: true })).toBe(true)
 		expect((await collect(right)).map((frame) => frame.category)).toEqual([
+			'call',
 			'tool',
+			'turn',
 			'token',
 			'finish',
 		])
@@ -8652,7 +8728,7 @@ describe('Agent — the ask chunk and the approver', () => {
 		}
 		expect(ask.category === 'ask' && JSON.parse(ask.arguments)).toEqual(injected)
 		expect(asked.executed.calls).toEqual([[injected]])
-		expect(lines).not.toContain('injected-call-id')
+		expect(ask.category === 'ask' && ask.id).not.toBe('injected-call-id')
 		expect(lines).not.toContain(asked.agent.id)
 	})
 })
@@ -10552,7 +10628,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, builtins, workspace',
+			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, builtins, workspace, think',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['sytem'],
@@ -11084,5 +11160,355 @@ describe('Agent — the loop sends what its conversation holds', () => {
 			schema: 0,
 		})
 		expect(core.isAgentError(new core.AgentError('LIMIT', 'A limit of 0.'))).toBe(true)
+	})
+})
+
+describe('Agent — per-turn ThinkHandler and think options', () => {
+	it('applies AgentOptions.think by default and lets AgentRunOptions.think override it, false included', async () => {
+		const provider = createScriptedProvider(
+			[{ content: 'one' }, { content: 'two' }, { content: 'three' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, { think: true })
+		agent.context.messages.add({ role: 'user', content: 'hi' })
+
+		await agent.generate()
+		await agent.generate({ think: false })
+		await agent.generate({ think: () => false })
+
+		expect(provider.calls.map((call) => call.options)).toEqual([
+			{ think: true },
+			{ think: false },
+			{ think: false },
+		])
+	})
+
+	it('passes ThinkContext per turn across success, execution failure, unserializable return, denial, and clean reset', async () => {
+		const tools = createToolManager()
+		tools.add([
+			createTool({ name: 'ok', execute: () => 'fine' }),
+			createTool({
+				name: 'boom',
+				execute: () => {
+					throw new Error('tool boom')
+				},
+			}),
+			createTool({ name: 'badjson', execute: () => 10n }),
+			createTool({ name: 'blocked', execute: () => 'never' }),
+		])
+		const authority = createAuthority({
+			fallback: { zone: 'default', verdict: 'allow' },
+			rules: [{ match: ({ call }) => call.name === 'blocked', zone: 'locked', verdict: 'deny' }],
+		})
+		const contexts: ThinkContext[] = []
+		const requestOptions: Array<ProviderRequest['options']> = []
+		const provider = createScriptedProvider(
+			[
+				{ content: '', tools: [createToolCall({ id: 'c1', name: 'ok' })] },
+				{ content: '', tools: [createToolCall({ id: 'c2', name: 'boom' })] },
+				{ content: '', tools: [createToolCall({ id: 'c3', name: 'badjson' })] },
+				{ content: '', tools: [createToolCall({ id: 'c4', name: 'blocked' })] },
+				{ content: '', tools: [createToolCall({ id: 'c5', name: 'missing_scope' })] },
+				{ content: '', tools: [createToolCall({ id: 'c6', name: 'ok' })] },
+				{ content: '{"done":true}' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			tools,
+			authority,
+			scope: createScope({ name: 'work', tools: ['ok', 'boom', 'badjson', 'blocked'] }),
+			on: { request: (_index, request) => requestOptions.push(request.options) },
+		})
+		agent.context.messages.add({ role: 'user', content: 'run turns' })
+
+		const result = await agent.generate({
+			schema: { type: 'object', properties: { done: { type: 'boolean' } } },
+			think: (context) => {
+				contexts.push(context)
+				return context.index === 0 || context.failed
+			},
+		})
+
+		expect(result).toEqual({ content: '{"done":true}', partial: false })
+		expect(contexts).toEqual([
+			{ index: 0, tools: 4, schema: true, failed: false },
+			{ index: 1, tools: 4, schema: true, failed: false },
+			{ index: 2, tools: 4, schema: true, failed: true },
+			{ index: 3, tools: 4, schema: true, failed: true },
+			{ index: 4, tools: 4, schema: true, failed: true },
+			{ index: 5, tools: 4, schema: true, failed: true },
+			{ index: 6, tools: 4, schema: true, failed: false },
+		])
+		expect(requestOptions).toEqual([
+			{ think: true, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: false, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: true, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: true, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: true, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: true, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+			{ think: false, schema: { type: 'object', properties: { done: { type: 'boolean' } } } },
+		])
+	})
+
+	it('omits think when a ThinkHandler returns undefined and omits options when schema is absent', async () => {
+		const provider = createScriptedProvider(
+			[{ content: 'one' }, { content: '{}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const seen: Array<{ readonly request: ProviderRequest; readonly hasOptions: boolean }> = []
+		const agent = createAgent(provider, {
+			on: {
+				request: (_index, request) => seen.push({ request, hasOptions: 'options' in request }),
+			},
+		})
+		agent.context.messages.add({ role: 'user', content: 'hi' })
+
+		await agent.generate({ think: () => undefined })
+		await agent.generate({
+			schema: { type: 'object' },
+			think: () => undefined,
+		})
+
+		expect(seen.map((entry) => entry.request.options)).toEqual([
+			undefined,
+			{ schema: { type: 'object' } },
+		])
+		expect(seen.map((entry) => entry.hasOptions)).toEqual([false, true])
+		expect(provider.calls[0]?.options).toBeUndefined()
+		expect(provider.calls[1]?.options).toEqual({ schema: { type: 'object' } })
+	})
+
+	it.each([
+		{ label: 'a string', returned: 'auto' },
+		{ label: 'a promise', returned: Promise.resolve(true) },
+	])('rejects cleanly when a ThinkHandler returns $label', async ({ returned }) => {
+		const provider = createScriptedProvider([{ content: 'never' }], AGENT_SCRIPT_OPTIONS)
+		const agent = createAgent(provider)
+		agent.context.messages.add({ role: 'user', content: 'hi' })
+		const caught = await agent
+			.generate({
+				think: () => invokeUnchecked<boolean | undefined>(undefined, () => returned, []),
+			})
+			.catch((error: unknown) => error)
+		expect(isContractError(caught) && caught.code === 'placement').toBe(true)
+		expect(provider.started).toBe(0)
+		expect(agent.status).toBe('error')
+	})
+
+	it('rejects cleanly when a ThinkHandler throws', async () => {
+		const throwingAgent = createAgent(
+			createScriptedProvider([{ content: 'never' }], AGENT_SCRIPT_OPTIONS),
+			{
+				think: () => {
+					throw new Error('think failed')
+				},
+			},
+		)
+		throwingAgent.context.messages.add({ role: 'user', content: 'hi' })
+		await expect(throwingAgent.generate()).rejects.toThrow('think failed')
+		expect(throwingAgent.status).toBe('error')
+	})
+
+	it('refuses invalid think options synchronously at construction and stream without side effects', () => {
+		const provider = createScriptedProvider([{ content: 'never' }], AGENT_SCRIPT_OPTIONS)
+		const constructed = captureError(() =>
+			invokeUnchecked(undefined, createAgent, [provider, { think: 'auto' }]),
+		)
+		expect(isContractError(constructed) && constructed.code === 'placement').toBe(true)
+
+		const agent = createAgent(provider)
+		const before = agent.context.messages.messages()
+		const streamed = captureError(() =>
+			invokeUnchecked(agent, agent.stream, [{ prompt: { content: 'hi' }, think: 'auto' }]),
+		)
+		expect(isContractError(streamed) && streamed.code === 'placement').toBe(true)
+		expect(agent.context.messages.messages()).toEqual(before)
+		expect(agent.status).toBe('idle')
+		expect(provider.started).toBe(0)
+	})
+})
+
+describe('Agent — truncated tool turns', () => {
+	it('clears the model stop when a subsequent answer turn completes normally', async () => {
+		const provider = createScriptedProvider(
+			[
+				{ result: { content: '', tools: [createToolCall()], truncated: true } },
+				{ result: { content: 'sum is 5' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			tools: createSeededToolManager(),
+			authority: AGENT_AUTHORITY,
+		})
+		agent.context.messages.add({ role: 'user', content: 'add' })
+
+		const result = await agent.generate()
+		expect(result).toEqual({ content: 'sum is 5', partial: false })
+		expect('stop' in result).toBe(false)
+	})
+
+	it('preserves model stop when a truncated tool turn exhausts limit', async () => {
+		const usage = { prompt: 8, completion: 4, total: 12 }
+		const exhausted = createRecorder<AgentEventMap['exhaust']>()
+		const provider = createScriptedProvider(
+			[{ result: { content: 'part', tools: [createToolCall()], usage, truncated: true } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			tools: createSeededToolManager(),
+			authority: AGENT_AUTHORITY,
+			limit: 1,
+			on: { exhaust: exhausted.handler },
+		})
+		agent.context.messages.add({ role: 'user', content: 'add' })
+
+		const result = await agent.generate()
+		expect(exhausted.calls).toEqual([[1]])
+		expect(result).toEqual({
+			content: 'part',
+			partial: true,
+			usage,
+			stop: { layer: 'model', id: 'script', estimate: 1, usage },
+		})
+	})
+
+	it('leaves an approval-cancelled truncated tool turn without a model stop layer', async () => {
+		const usage = { prompt: 8, completion: 4, total: 12 }
+		const tools = createToolManager()
+		tools.add(createRecordedTool('write', createRecorder()))
+		const provider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: 'ask',
+						tools: [createToolCall({ id: 'w1', name: 'write' })],
+						usage,
+						truncated: true,
+					},
+				},
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const approver = createApprover()
+		const agent = createAgent(provider, {
+			tools,
+			authority: createAuthority({
+				fallback: { zone: 'files', verdict: 'ask' },
+				ask: approver.ask,
+			}),
+		})
+		agent.context.messages.add({ role: 'user', content: 'write' })
+
+		const run = agent.stream()
+		for await (const chunk of run.events) {
+			onAskChunk(chunk, () => run.abort('cancelled during ask'))
+		}
+		const result = await run.result
+		expect(result).toEqual({ content: 'ask', partial: true, usage })
+		expect('stop' in result).toBe(false)
+	})
+})
+
+describe('Agent — turn and call progress frames', () => {
+	it('emits call frames in order before gated tools resolve and pairs success and execution failure without leaking denials', async () => {
+		const gate = Promise.withResolvers<void>()
+		const tools = createToolManager()
+		tools.add([
+			createTool({
+				name: 'read',
+				execute: async () => {
+					await gate.promise
+					return 'data'
+				},
+			}),
+			createTool({
+				name: 'fail',
+				execute: async () => {
+					await gate.promise
+					throw new Error('disk fault')
+				},
+			}),
+			createTool({ name: 'blocked', execute: () => 'never' }),
+		])
+		const authority = createAuthority({
+			fallback: { zone: 'default', verdict: 'allow' },
+			rules: [
+				{
+					match: ({ call }) => call.name === 'blocked',
+					zone: 'locked',
+					verdict: 'deny',
+					reason: 'secret',
+				},
+			],
+		})
+		const provider = createScriptedProvider(
+			[
+				{
+					result: {
+						content: '',
+						tools: [
+							createToolCall({ id: 'r1', name: 'read' }),
+							createToolCall({ id: 'd1', name: 'blocked' }),
+							createToolCall({ id: 'u1', name: 'unadvertised' }),
+							createToolCall({ id: 'f1', name: 'fail' }),
+						],
+					},
+				},
+				{ result: { content: 'all done' } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			tools,
+			authority,
+			scope: createScope({ name: 'work', tools: ['read', 'blocked', 'fail'] }),
+		})
+		agent.context.messages.add({ role: 'user', content: 'go' })
+
+		const run = agent.stream()
+		const frames = agentStreamToFrames(run, undefined)
+		const turnFrame = (await frames.next()).value
+		const firstCall = (await frames.next()).value
+		const secondCall = (await frames.next()).value
+		expect([turnFrame, firstCall, secondCall]).toEqual([
+			{ category: 'turn', index: 0 },
+			{ category: 'call', id: 'r1', name: 'read' },
+			{ category: 'call', id: 'f1', name: 'fail' },
+		])
+		gate.resolve()
+		const rest = await collect(frames)
+
+		expect(rest).toEqual([
+			{ category: 'tool', id: 'r1', name: 'read', success: true },
+			{ category: 'tool', success: false },
+			{ category: 'tool', success: false },
+			{ category: 'tool', id: 'f1', name: 'fail', success: false },
+			{ category: 'turn', index: 1 },
+			{ category: 'token', content: 'all done' },
+			{ category: 'finish', content: 'all done', partial: false },
+		])
+	})
+
+	it('emits no call frame when an allowed tool changes before dispatch', async () => {
+		const approver = createApprover()
+		const asked = createAskAgent(approver.ask)
+		const replacement = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const frames: AgentFrame[] = []
+
+		const run = asked.agent.stream({ timeout: 2_000 })
+		for await (const frame of agentStreamToFrames(run, approver)) {
+			frames.push(frame)
+			onAskFrame(frame, (askFrame) => {
+				asked.tools.add(createRecordedTool('write', replacement))
+				approver.answer({ id: askFrame.id, approved: true })
+			})
+		}
+
+		expect(frames.filter((frame) => frame.category === 'call')).toEqual([])
+		expect(frames.filter((frame) => frame.category === 'tool')).toEqual([
+			{ category: 'tool', success: false },
+		])
 	})
 })

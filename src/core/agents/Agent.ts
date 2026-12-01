@@ -12,6 +12,7 @@ import type {
 	AuthorityDecision,
 	AuthorityInterface,
 	AgentRunResult,
+	ThinkHandler,
 } from './types.js'
 import type { ProviderInterface, ProviderRequest, ProviderResult } from '../providers/index.js'
 import type { AgentContextInterface, Selection } from '../contexts/index.js'
@@ -33,6 +34,7 @@ import {
 	ContractError,
 	errorToMessage,
 	failure,
+	isBoolean,
 	isObject,
 	preview,
 	success,
@@ -62,6 +64,7 @@ import {
 	requireConversation,
 	requireLimit,
 	requireScope,
+	requireThink,
 	requireWorkspace,
 	resolveDecision,
 	settleToolResult,
@@ -116,8 +119,8 @@ import {
  *   provider / tool error rejects.
  * - **Paced + capped.** The loop calls the `scheduler` object's `yield` method between turns when given; tool
  *   iteration is capped at `limit`.
- * - **Two observation surfaces.** The pull {@link AgentChunk} stream carries per-token
- *   deltas (+ usage/ask/tool chunks); the push {@link emitter} ({@link AgentEventMap}) carries
+ * - **Two observation surfaces.** The pull {@link AgentChunk} stream carries `turn` entries and
+ *   per-token deltas (+ `usage` / `ask` / `call` / `tool` chunks); the push {@link emitter} ({@link AgentEventMap}) carries
  *   lifecycle + usage/tool/allow/ask/deny moments for fire-and-forget observers. Every event is
  *   emitted directly, after the relevant state transition / settle; the emitter isolates a
  *   listener throw and routes it to its `error` handler (the `error` option), so a buggy
@@ -161,6 +164,8 @@ export class Agent implements AgentInterface {
 	// The workspace every run renders in place of the active one, checked at construction; a run's
 	// own option replaces it.
 	readonly #workspace: string | undefined
+	// The default per-turn reasoning preference, checked at construction; a run's own option replaces it.
+	readonly #think: boolean | ThinkHandler | undefined
 	// The label the last run settled on. `status` derives the live answer from `#runs`, so an
 	// overlapping run can never report `done` while another is still in flight.
 	#settled: AgentStatus = 'idle'
@@ -213,6 +218,7 @@ export class Agent implements AgentInterface {
 			)
 		}
 		this.#workspace = requireWorkspace(options?.workspace)
+		this.#think = requireThink(options?.think)
 		this.#timeoutMs = options?.timeout
 		this.#budget = options?.budget
 		this.#allowance = options?.allowance
@@ -270,8 +276,9 @@ export class Agent implements AgentInterface {
 				},
 			)
 		}
-		// A run's `workspace` replaces the agent's, and a refused one starts nothing.
+		// A run's `workspace` and `think` replace the agent's defaults, and refused ones start nothing.
 		const workspace = requireWorkspace(options?.workspace) ?? this.#workspace
+		const think = options?.think === undefined ? this.#think : requireThink(options.think)
 		// Resolve effective per-run bounds — a per-run override wins, else the construction
 		// default. `limit`, `budget`, and `allowance` also thread into `#execute` (the loop bound,
 		// the reconcile, and the mid-stream meter); each budget is the same instance folded into
@@ -344,16 +351,7 @@ export class Agent implements AgentInterface {
 		// `provider.stream`; `limit` / `budget` / `allowance` ride through as the effective run bounds.
 		// The run's own entity: its built-in tools, and the view its turns and builds share.
 		const run = new AgentRun(this.#context, conversation, scope, workspace, this.#builtins)
-		void this.#drive(
-			abort,
-			run,
-			channel,
-			options?.think,
-			options?.schema,
-			limit,
-			budget,
-			allowance,
-		).then(
+		void this.#drive(abort, run, channel, think, options?.schema, limit, budget, allowance).then(
 			(outcome) => this.#finish(abort, timeout, channel, settled, limit, outcome),
 			(error: unknown) => this.#fail(abort, timeout, channel, settled, error),
 		)
@@ -427,13 +425,13 @@ export class Agent implements AgentInterface {
 		abort: AbortInterface,
 		run: AgentRun,
 		channel: Channel<AgentChunk>,
-		think: boolean | undefined,
+		think: boolean | ThinkHandler | undefined,
 		schema: Readonly<Record<string, unknown>> | undefined,
 		limit: number,
 		budget: BudgetInterface<TokenUsage> | undefined,
 		allowance: BudgetInterface<TokenUsage> | undefined,
 	): Promise<AgentRunResult> {
-		const steps = this.#execute(abort, run, think, schema, limit, budget, allowance)
+		const steps = this.#execute(abort, run, channel, think, schema, limit, budget, allowance)
 		for (;;) {
 			const next = await steps.next()
 			if (next.done === true) return next.value
@@ -472,7 +470,8 @@ export class Agent implements AgentInterface {
 	async *#execute(
 		abort: AbortInterface,
 		run: AgentRun,
-		think: boolean | undefined,
+		channel: Channel<AgentChunk>,
+		think: boolean | ThinkHandler | undefined,
 		schema: Readonly<Record<string, unknown>> | undefined,
 		limit: number,
 		budget: BudgetInterface<TokenUsage> | undefined,
@@ -489,17 +488,10 @@ export class Agent implements AgentInterface {
 		const selection = this.#select(run, request, abort, budget)
 		const entry =
 			selection === undefined ? { messages: this.#build(run), usage: undefined } : await selection
-		// The per-call options are fixed for the run, so every request carries this one snapshot;
-		// absent when neither preference is set.
-		const options: ProviderRequest['options'] =
-			think === undefined && schema === undefined
-				? undefined
-				: {
-						...(think === undefined ? {} : { think }),
-						...(schema === undefined ? {} : { schema }),
-					}
-		// One readonly record per turn; the turn index is the list length.
+		// One readonly record per turn and whether that turn ended with any failed or denied tool call;
+		// the turn index is the list length.
 		const turns: AgentTurn[] = []
+		const failures: boolean[] = []
 		// One turn per step: observe it, pace the boundary, compose the request, stream the provider,
 		// reconcile the usage, then dispatch the requested tools or record the final answer. A cancel
 		// appends a `cancel` record, which ends the loop; a genuine error throws. The section before
@@ -507,6 +499,7 @@ export class Agent implements AgentInterface {
 		// entered in `agent.stream()`'s own call.
 		while (turns.length < limit && (turns.at(-1)?.outcome ?? 'tools') === 'tools') {
 			const index = turns.length
+			const failed = failures.at(-1) ?? false
 			const prior = turns.at(-1)?.messages ?? entry.messages
 			// The record of a turn a cancel stopped before its provider call.
 			const stopped: AgentTurn = {
@@ -537,6 +530,7 @@ export class Agent implements AgentInterface {
 			}
 			if (abort.signal.aborted) {
 				turns.push(stopped)
+				failures.push(false)
 				continue
 			}
 			// Snapshot the ceiling before listeners can change the active scope this turn: the context
@@ -553,6 +547,32 @@ export class Agent implements AgentInterface {
 				advertised.map((definition) => [definition.name, run.tool(definition.name)]),
 			)
 			const definitions = advertised.length > 0 ? advertised : undefined
+			const resolvedThink =
+				typeof think === 'function'
+					? think({
+							index,
+							tools: definitions?.length ?? 0,
+							schema: schema !== undefined,
+							failed,
+						})
+					: think
+			if (resolvedThink !== undefined && !isBoolean(resolvedThink)) {
+				throw new ContractError('Agent: think handler must return a boolean or undefined', {
+					code: 'placement',
+					context: {
+						path: ['options', 'think'],
+						limit: 'boolean | undefined',
+						received: preview(resolvedThink),
+					},
+				})
+			}
+			const options: ProviderRequest['options'] =
+				resolvedThink === undefined && schema === undefined
+					? undefined
+					: {
+							...(resolvedThink === undefined ? {} : { think: resolvedThink }),
+							...(schema === undefined ? {} : { schema }),
+						}
 			// The request the provider receives: composed once from the replay-filtered messages and
 			// this turn's tool and option snapshot, then frozen one level deep so a `request` listener
 			// reads it and cannot change what is dispatched.
@@ -564,8 +584,11 @@ export class Agent implements AgentInterface {
 			// as a cancel stopped before its provider call.
 			if (abort.signal.aborted) {
 				turns.push({ ...stopped, messages: base })
+				failures.push(false)
 				continue
 			}
+			// Mark provider entry before entering `#provide` without suspending `#execute` to a microtask.
+			channel.push({ category: 'turn', index })
 			// The turn's streamed content, one entry per content delta; the meter charges only when an
 			// allowance exists.
 			const streamed: string[] = []
@@ -577,6 +600,7 @@ export class Agent implements AgentInterface {
 			const settled = this.#reconcile(provided, abort, streamed, base, meter, budget, allowance)
 			if (!provided.success) {
 				turns.push({ ...settled, outcome: 'cancel', partial: true })
+				failures.push(false)
 				continue
 			}
 			const result = provided.value
@@ -595,7 +619,8 @@ export class Agent implements AgentInterface {
 				}
 				if (!abort.signal.aborted) this.#confirm(run, authorization, advertised)
 				if (abort.signal.aborted) {
-					turns.push({ ...settled, outcome: 'cancel', partial: true })
+					turns.push({ ...settled, outcome: 'cancel', partial: true, truncated: false })
+					failures.push(false)
 					continue
 				}
 				const assistant = conversation.add({
@@ -606,12 +631,13 @@ export class Agent implements AgentInterface {
 				})
 				// A tool manager that rejects stops the run; its assistant turn leaves with it, so the
 				// conversation never holds a call group with no results.
-				const results = await this.#dispatch(
+				const dispatched = await this.#dispatch(
 					run,
 					result.tools,
 					abort.signal,
 					authorization,
 					advertised,
+					channel,
 				).catch((error: unknown) => {
 					conversation.remove(assistant.id)
 					throw error
@@ -619,25 +645,28 @@ export class Agent implements AgentInterface {
 				// One tool message per call, appended per step of a loop that yields, so the stored call
 				// group is always whole: a position with no result reads as a denial.
 				const replies: Message[] = []
+				const outcomes: ToolResult[] = []
 				for (const [position, call] of result.tools.entries()) {
-					const { outcome, content } = settleToolResult(
-						results[position] ?? denyCall(call, undefined),
-					)
+					const raw = dispatched.results[position]
+					const denied = dispatched.denied.has(position) || raw === undefined
+					const { outcome, content } = settleToolResult(raw ?? denyCall(call, undefined))
+					outcomes.push(outcome)
 					// Observe the dispatched tool + its result — beside the `tool` yield (the result
 					// already exists). Carries the same pair the chunk carries.
 					this.#emitter.emit('tool', call, outcome)
-					yield { category: 'tool', call, result: outcome }
+					yield { category: 'tool', call, result: outcome, denied }
 					// `call` comes from the paired call rather than the result's `id`, so tool message
 					// `position` names `calls[position]` even when a supplied tool manager returns another id.
 					replies.push(conversation.add({ role: 'tool', content, call: call.id }))
 				}
-				// A tools turn's truncation does not end the run, so it is not recorded.
+				// Retain `settled.truncated` so exhausting `limit` on a truncated tool turn keeps its `model` stop.
 				turns.push({
 					...settled,
 					messages: [...base, assistant, ...replies],
 					outcome: 'tools',
 					partial: true,
 				})
+				failures.push(outcomes.some((one) => !one.success))
 				continue
 			}
 			// No tools: this turn's content is the final answer. A truncated answer is the model's stop,
@@ -655,8 +684,8 @@ export class Agent implements AgentInterface {
 				content: result.content,
 				outcome: 'answer',
 				partial: abort.signal.aborted,
-				truncated: result.truncated === true,
 			})
+			failures.push(false)
 		}
 		const final = turns.at(-1)
 		const thinkings = turns.flatMap((turn) => (turn.thinking === undefined ? [] : [turn.thinking]))
@@ -724,7 +753,7 @@ export class Agent implements AgentInterface {
 			messages,
 			estimate,
 			interrupted,
-			truncated: false,
+			truncated: provided.success && provided.value.truncated === true,
 		}
 	}
 
@@ -1056,13 +1085,17 @@ export class Agent implements AgentInterface {
 			readonly denials: ReadonlyMap<number, ToolResult>
 		},
 		advertised: readonly ToolDefinition[],
-	): Promise<readonly ToolResult[]> {
+		channel: Channel<AgentChunk>,
+	): Promise<{ readonly results: readonly ToolResult[]; readonly denied: ReadonlySet<number> }> {
 		const { allowed, denials } = authorization
+		const denied = new Set<number>(denials.keys())
 		const entries = [...allowed].sort(([left], [right]) => left - right)
-		const started = entries.map(([, { call, tool }]) => {
+		const started = entries.map(([index, { call, tool }]) => {
 			if (!this.#changed(run, call, tool, advertised)) {
+				channel.push({ category: 'call', call })
 				return run.execute(call, { signal, caller: run.caller })
 			}
+			denied.add(index)
 			this.#emitter.emit('deny', call, `${call.name} changed after its decision`, undefined)
 			return denyCall(call, AUTHORITY_NOTES.denied)
 		})
@@ -1075,7 +1108,13 @@ export class Agent implements AgentInterface {
 				return result === undefined ? [] : [[index, result] as const]
 			}),
 		])
-		return calls.map((call, index) => results.get(index) ?? denyCall(call, undefined))
+		const mapped = calls.map((call, index) => {
+			const found = results.get(index)
+			if (found !== undefined) return found
+			denied.add(index)
+			return denyCall(call, undefined)
+		})
+		return { results: mapped, denied }
 	}
 
 	// Drive one provider stream turn: read the `channel` of each {@link ProviderDelta} — a `'content'`

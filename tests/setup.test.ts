@@ -2136,13 +2136,13 @@ describe('agent wire fixtures', () => {
 
 		expect(new Set(titles).size).toBe(titles.length)
 		expect(new Set(AGENT_WIRE_FRAMES.map(([, frame]) => frame.category))).toEqual(
-			new Set(['token', 'think', 'tool', 'usage', 'ask', 'finish', 'error']),
+			new Set(['turn', 'token', 'think', 'call', 'tool', 'usage', 'ask', 'finish', 'error']),
 		)
 		expect(
 			AGENT_WIRE_FRAMES.filter(([, frame]) => frame.category === 'tool').map(
 				([, frame]) => frame.category === 'tool' && frame.success,
 			),
-		).toEqual([true, false])
+		).toEqual([true, false, false])
 		expect(
 			AGENT_WIRE_FRAMES.filter(([, frame]) => frame.category === 'finish').map(
 				([, frame]) => frame.category === 'finish' && frame.layer,
@@ -4646,21 +4646,31 @@ describe('ledger stream and removal fixtures', () => {
 	it('renders each chunk category with the detail a stream case compares', () => {
 		const call = { id: 'l1', name: 'lookup', arguments: { id: 'BW-20931' } }
 		const chunks: readonly AgentChunk[] = [
+			{ category: 'turn', index: 0 },
 			{ category: 'token', content: 'The refund ' },
 			{ category: 'think', content: 'check ' },
-			{ category: 'tool', call, result: { success: true, id: 'l1', name: 'lookup', value: 'ok' } },
+			{ category: 'call', call },
+			{
+				category: 'tool',
+				call,
+				result: { success: true, id: 'l1', name: 'lookup', value: 'ok' },
+				denied: false,
+			},
 			{
 				category: 'tool',
 				call,
 				result: { success: false, id: 'l1', name: 'lookup', error: 'No record' },
+				denied: true,
 			},
 			{ category: 'usage', usage: { prompt: 40, completion: 3, total: 43 }, estimate: 3 },
 			{ category: 'ask', call, decision: { zone: 'desk', verdict: 'ask' } },
 		]
 
 		expect(chunks.map(renderAgentChunk)).toEqual([
+			'turn:0',
 			'token:The refund ',
 			'think:check ',
+			'call:lookup',
 			'tool:lookup:ok',
 			'tool:lookup:failed',
 			'usage:40/3',
@@ -5067,7 +5077,7 @@ describe('disclosure, durable, option doors, guide wire, and matrix setup helper
 		const finishedStream = new ReadableStream({
 			start(streamController) {
 				streamController.enqueue({ category: 'token', content: 'hi' })
-				streamController.enqueue({ category: 'tool', success: true, name: 'read' })
+				streamController.enqueue({ category: 'tool', id: 'c1', success: true, name: 'read' })
 				streamController.enqueue({ category: 'finish', content: 'hi', partial: false })
 				streamController.close()
 			},
@@ -5123,6 +5133,7 @@ describe('disclosure, durable, option doors, guide wire, and matrix setup helper
 				category: 'tool',
 				call: { id: 'c2', name: 'w', arguments: {} },
 				result: { id: 'c2', name: 'w', success: true, value: 'ok' },
+				denied: false,
 			},
 			(chunk) => toolCalls.handler(chunk.call.id),
 		)
