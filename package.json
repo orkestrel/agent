@@ -88,7 +88,7 @@
 		"@orkestrel/queue": "^0.0.27",
 		"@orkestrel/timeout": "^0.0.21",
 		"@orkestrel/tool": "^0.0.27",
-		"@orkestrel/workflow": "file:C:/Users/mikes/WebstormProjects/scaffold/tmp/packs/orkestrel-workflow-0.0.33.tgz",
+		"@orkestrel/workflow": "^0.0.33",
 		"@orkestrel/workspace": "^0.0.23"
 	},
 	"devDependencies": {
@@ -97,7 +97,7 @@
 		"@orkestrel/ollama": "^0.0.46",
 		"@orkestrel/probe": "^0.0.33",
 		"@orkestrel/router": "^0.0.26",
-		"@orkestrel/scaffold": "^0.0.149",
+		"@orkestrel/scaffold": "^0.0.150",
 		"@orkestrel/server": "^0.0.32",
 		"@orkestrel/study": "^0.0.30",
 		"@orkestrel/test": "^0.0.47",
