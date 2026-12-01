@@ -6,6 +6,7 @@ import type {
 	AgentRegistryOptions,
 	AgentRunnerOptions,
 	AgentRunOptions,
+	ApproverOptions,
 	AuthorityNote,
 	AuthorityOptions,
 	BuiltinNote,
@@ -34,14 +35,16 @@ export const JOB_REFUSAL_PREFIX = 'refused '
 /**
  * Holds the model-facing texts the loop writes after a tool name in a denial result — the
  * `denied` note for a deny with no reason, an evaluate throw, an invalid decision, or a tool
- * changed after its decision; the `refused` note for an ask the approver refused; and the
- * `unanswered` note for an ask no approver answered, frozen.
+ * changed after its decision; the `refused` note for an ask the approver refused; the
+ * `unanswered` note for an ask no approver answered or whose outcome was invalid; and the
+ * `expired` note for an ask that timed out before the user answered, frozen.
  */
 export const AUTHORITY_NOTES: AuthorityNote = Object.freeze({
 	denied: 'it is not allowed. Do not call it again; answer with what you have.',
 	refused: 'it was refused. Do not call it again; continue without it.',
 	unanswered:
 		'it needs approval and none was given. Do not call it again; tell the user it needs approval.',
+	expired: 'That approval request timed out before the user answered.',
 })
 
 /**
@@ -239,6 +242,11 @@ export const AUTHORITY_OPTION_KEYS = Object.freeze([
 	'fallback',
 	'ask',
 ] as const) satisfies ReadonlyArray<keyof AuthorityOptions>
+
+/** Lists the members `ApproverOptions` declares, frozen — the keys the `Approver` constructor admits. */
+export const APPROVER_OPTION_KEYS = Object.freeze(['timeout'] as const) satisfies ReadonlyArray<
+	keyof ApproverOptions
+>
 
 /** Lists the members `AgentRegistryOptions` declares, frozen — the keys the `AgentRegistry` constructor admits. */
 export const REGISTRY_OPTION_KEYS = Object.freeze([

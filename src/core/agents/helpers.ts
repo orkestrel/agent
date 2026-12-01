@@ -347,7 +347,7 @@ export async function* agentStreamToFrames(
 	try {
 		for await (const chunk of events) {
 			const frame =
-				chunk.category === 'ask' ? approver?.frame(chunk.call) : agentChunkToFrame(chunk)
+				chunk.category === 'ask' ? await approver?.frame(chunk.call) : agentChunkToFrame(chunk)
 			if (frame !== undefined) yield frame
 		}
 		yield agentResultToFrame(await result)

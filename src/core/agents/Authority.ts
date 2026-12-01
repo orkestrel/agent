@@ -4,6 +4,7 @@ import type {
 	AuthorityHandler,
 	AuthorityInterface,
 	AuthorityOptions,
+	AuthorityOutcome,
 	AuthorityRule,
 } from './types.js'
 import { refuseOptionKeys } from '@orkestrel/contract'
@@ -77,7 +78,7 @@ export class Authority implements AuthorityInterface {
 		context: AuthorityContext,
 		decision: AuthorityDecision,
 		signal: AbortSignal,
-	): Promise<boolean> {
+	): Promise<AuthorityOutcome> {
 		if (this.#handler === undefined) {
 			throw new AgentError('APPROVER', 'an asked call needs an approver and none is set', {
 				context: { tool: context.call.name },

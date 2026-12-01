@@ -1,7 +1,13 @@
 import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import { describe, expect, it } from 'vitest'
 import { createWorkspaceManager } from '@orkestrel/workspace'
-import { isAgentBuiltin, isAgentCaller, isAgentDelegate, isAuthorityDecision } from '@src/core'
+import {
+	isAgentBuiltin,
+	isAgentCaller,
+	isAgentDelegate,
+	isAuthorityDecision,
+	isAuthorityOutcome,
+} from '@src/core'
 import { createHostileValues } from '@orkestrel/test'
 import { BUILTIN_NAMES, buildAgentCallerCases, createScriptedProvider } from '../../../setup.js'
 
@@ -194,6 +200,49 @@ describe('isAgentDelegate', () => {
 		for (const [index, value] of createHostileValues().entries()) {
 			expect(() => isAgentDelegate(value), `hostile value ${index}`).not.toThrow()
 			expect(isAgentDelegate(value), `hostile value ${index}`).toBe(false)
+		}
+	})
+})
+
+describe('isAuthorityOutcome', () => {
+	it('accepts booleans, exact approved true, and exact approved false with optional nonblank note and string reason', () => {
+		expect(isAuthorityOutcome(true)).toBe(true)
+		expect(isAuthorityOutcome(false)).toBe(true)
+		expect(isAuthorityOutcome({ approved: true })).toBe(true)
+		expect(isAuthorityOutcome({ approved: false })).toBe(true)
+		expect(isAuthorityOutcome({ approved: false, note: 'Not saved: locked.' })).toBe(true)
+		expect(isAuthorityOutcome({ approved: false, reason: 'locked' })).toBe(true)
+		expect(isAuthorityOutcome({ approved: false, reason: '' })).toBe(true)
+		expect(
+			isAuthorityOutcome({ approved: false, note: 'Not saved: locked.', reason: 'locked' }),
+		).toBe(true)
+		expect(isAuthorityOutcome({ approved: false, note: undefined, reason: undefined })).toBe(true)
+	})
+
+	it('refuses malformed, extra-key, blank-note, and unexpected outcome values without throwing', () => {
+		const cases: readonly unknown[] = [
+			null,
+			undefined,
+			'true',
+			1,
+			[],
+			{},
+			{ approved: 'yes' },
+			{ approved: true, note: 'extra' },
+			{ approved: true, reason: 'extra' },
+			{ approved: true, extra: 1 },
+			{ approved: false, extra: 1 },
+			{ approved: false, note: '' },
+			{ approved: false, note: '   ' },
+			{ approved: false, note: '\u3164' },
+			{ approved: false, note: 123 },
+			{ approved: false, reason: 123 },
+			Object.create({ approved: true }),
+		]
+		for (const candidate of cases) expect(isAuthorityOutcome(candidate)).toBe(false)
+		for (const [index, value] of createHostileValues().entries()) {
+			expect(() => isAuthorityOutcome(value), `hostile value ${index}`).not.toThrow()
+			expect(isAuthorityOutcome(value), `hostile value ${index}`).toBe(false)
 		}
 	})
 })

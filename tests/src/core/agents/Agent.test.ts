@@ -8416,7 +8416,8 @@ describe('Agent — the ask chunk and the approver', () => {
 	it('approves through a page answer', async () => {
 		const approver = createApprover()
 		const asked = createAskAgent(approver.ask)
-		const framed = createRecorder<[frame: AgentFrame | undefined]>()
+		const framed =
+			createRecorder<[frame: AgentFrame | Promise<AgentFrame | undefined> | undefined]>()
 		const answered = createRecorder<[settled: boolean]>()
 		const tooled = createRecorder<[frame: AgentFrame | undefined]>()
 
@@ -8474,7 +8475,8 @@ describe('Agent — the ask chunk and the approver', () => {
 			await gate.promise
 			return approver.ask(context, decision, signal)
 		})
-		const framed = createRecorder<[frame: AgentFrame | undefined]>()
+		const framed =
+			createRecorder<[frame: AgentFrame | Promise<AgentFrame | undefined> | undefined]>()
 
 		const run = asked.agent.stream({ timeout: 2_000 })
 		for await (const chunk of run.events) {
@@ -8497,7 +8499,8 @@ describe('Agent — the ask chunk and the approver', () => {
 		const asked = createAskAgent((context, decision, signal) =>
 			approver.ask({ call: { ...context.call } }, decision, signal),
 		)
-		const framed = createRecorder<[frame: AgentFrame | undefined]>()
+		const framed =
+			createRecorder<[frame: AgentFrame | Promise<AgentFrame | undefined> | undefined]>()
 
 		const run = asked.agent.stream({ timeout: 100 })
 		for await (const chunk of run.events) {
@@ -12681,5 +12684,174 @@ describe('Agent — built-in delegates (phase 4, claims 4.1-4.14, K1a-K5, Q2, Q3
 		expect(falseChild.calls[0]?.options).toEqual({ think: false })
 		expect(handlerChild.calls[0]?.options).toEqual({ think: true })
 		expect(handlerChild.calls[1]?.options).toEqual({ think: false })
+	})
+})
+
+describe('Agent — Approver v2 pre-gate, per-ask timeout, and AuthorityOutcome (ROADMAP 36, 25a, 25b)', () => {
+	it('awaits a gated ask frame in stream order on verdict ask and executes on page approval', async () => {
+		const approver = createApprover()
+		const release = Promise.withResolvers<void>()
+		const asked = createAskAgent(
+			approver.gate(async () => {
+				await release.promise
+				return { verdict: 'ask' }
+			}),
+		)
+		const run = asked.agent.stream({ timeout: 2_000 })
+		const frames = agentStreamToFrames(run, approver)
+		const collected: AgentFrame[] = []
+		const turnFrame = (await frames.next()).value
+		expect(turnFrame).toEqual({ category: 'turn', index: 0 })
+		// Start pulling the gated ask frame before releasing the async gate.
+		const nextPromise = frames.next()
+		release.resolve()
+		const askStep = await nextPromise
+		expect(askStep.done).toBe(false)
+		expect(askStep.value).toMatchObject({ category: 'ask', name: 'write', zone: 'files' })
+		onAskFrame(askStep.done ? undefined : askStep.value, (frame) => {
+			approver.answer({ id: frame.id, approved: true })
+		})
+		for await (const frame of frames) collected.push(frame)
+
+		expect(asked.executed.calls).toEqual([[{ path: 'a.txt' }]])
+		expect(collected).toEqual([
+			{ category: 'call', id: asked.call.id, name: 'write' },
+			{ category: 'tool', id: asked.call.id, name: 'write', success: true },
+			{ category: 'turn', index: 1 },
+			{ category: 'token', content: 'done' },
+			{ category: 'finish', content: 'done', partial: false },
+		])
+	})
+
+	it('emits no ask frame on gate allow or gate deny while delivering custom denial note and reason without leaking them into frames', async () => {
+		// Gate allow path
+		const allowApprover = createApprover()
+		const allowEvents = createRecorder<AgentEventMap['allow']>()
+		const allowAsked = createAskAgent(
+			allowApprover.gate(async () => {
+				await waitForDelay(5)
+				return { verdict: 'allow' }
+			}),
+		)
+		allowAsked.agent.emitter.on('allow', allowEvents.handler)
+		const allowFrames = await collect(
+			agentStreamToFrames(allowAsked.agent.stream({ timeout: 2_000 }), allowApprover),
+		)
+
+		expect(allowFrames.some((frame) => frame.category === 'ask')).toBe(false)
+		expect(allowEvents.count).toBe(1)
+		expect(allowAsked.executed.calls).toEqual([[{ path: 'a.txt' }]])
+		expect(allowFrames.at(-1)).toEqual({ category: 'finish', content: 'done', partial: false })
+
+		// Gate deny path with custom note and reason
+		const denyApprover = createApprover()
+		const denyEvents = createRecorder<AgentEventMap['deny']>()
+		const denyAsked = createAskAgent(
+			denyApprover.gate(async () => {
+				await waitForDelay(5)
+				return {
+					verdict: 'deny',
+					note: 'Not saved: the record is locked.',
+					reason: 'record locked',
+				}
+			}),
+		)
+		denyAsked.agent.emitter.on('deny', denyEvents.handler)
+		const denyFrames = await collect(
+			agentStreamToFrames(denyAsked.agent.stream({ timeout: 2_000 }), denyApprover),
+		)
+
+		expect(denyFrames.some((frame) => frame.category === 'ask')).toBe(false)
+		expect(denyAsked.executed.calls).toEqual([])
+		expect(denyFrames).toContainEqual({ category: 'tool', success: false })
+		expect(JSON.stringify(denyFrames)).not.toContain('Not saved')
+		expect(JSON.stringify(denyFrames)).not.toContain('record locked')
+		expect(denyEvents.calls[0]?.[1]).toBe('record locked')
+		expect(denyCall(denyAsked.call, 'Not saved: the record is locked.')).toMatchObject({
+			error: requireValue(denyAsked.provider.calls[1]).messages.at(-1)?.content,
+		})
+
+		// Gate throw path never hangs agentStreamToFrames and falls back to unanswered
+		const throwApprover = createApprover()
+		const throwAsked = createAskAgent(
+			throwApprover.gate(async () => {
+				await waitForDelay(5)
+				throw new Error('gate exploded')
+			}),
+		)
+		const throwFrames = await collect(
+			agentStreamToFrames(throwAsked.agent.stream({ timeout: 2_000 }), throwApprover),
+		)
+		expect(throwFrames.some((frame) => frame.category === 'ask')).toBe(false)
+		expect(throwFrames).toContainEqual({ category: 'tool', success: false })
+		expect(throwFrames.at(-1)).toEqual({ category: 'finish', content: 'done', partial: false })
+		expect(denyCall(throwAsked.call, AUTHORITY_NOTES.unanswered)).toMatchObject({
+			error: requireValue(throwAsked.provider.calls[1]).messages.at(-1)?.content,
+		})
+	})
+
+	it('expires an unanswered ask via per-ask timeout without aborting the agent run', async () => {
+		const approver = createApprover({ timeout: 25 })
+		const denyEvents = createRecorder<AgentEventMap['deny']>()
+		const asked = createAskAgent(approver.ask)
+		asked.agent.emitter.on('deny', denyEvents.handler)
+
+		const frames = await collect(
+			agentStreamToFrames(asked.agent.stream({ timeout: 2_000 }), approver),
+		)
+
+		expect(asked.executed.calls).toEqual([])
+		expect(frames.some((frame) => frame.category === 'ask')).toBe(true)
+		expect(frames).toContainEqual({ category: 'tool', success: false })
+		expect(frames.at(-1)).toEqual({ category: 'finish', content: 'done', partial: false })
+		expect(denyEvents.calls[0]?.[1]).toBe('approval timed out')
+		expect(denyCall(asked.call, AUTHORITY_NOTES.expired)).toMatchObject({
+			error: requireValue(asked.provider.calls[1]).messages.at(-1)?.content,
+		})
+	})
+
+	it('honors structured AuthorityOutcome and fails closed on invalid or unreadable outcomes', async () => {
+		// `{ approved: true }` approves cleanly
+		const approvedAsked = createAskAgent(async () => ({ approved: true }))
+		const approvedResult = await approvedAsked.agent.generate()
+		expect(approvedResult).toEqual({ content: 'done', partial: false })
+		expect(approvedAsked.executed.calls).toEqual([[{ path: 'a.txt' }]])
+
+		// `{ approved: false }` with omitted note defaults to AUTHORITY_NOTES.refused
+		const refusedEvents = createRecorder<AgentEventMap['deny']>()
+		const refusedAsked = createAskAgent(async () => ({ approved: false, reason: 'policy' }))
+		refusedAsked.agent.emitter.on('deny', refusedEvents.handler)
+		await refusedAsked.agent.generate()
+		expect(refusedAsked.executed.calls).toEqual([])
+		expect(refusedEvents.calls[0]?.[1]).toBe('policy')
+		expect(denyCall(refusedAsked.call, AUTHORITY_NOTES.refused)).toMatchObject({
+			error: requireValue(refusedAsked.provider.calls[1]).messages.at(-1)?.content,
+		})
+
+		// Invalid / malformed / throwing outcomes fail closed with unanswered + 'invalid outcome'
+		for (const bad of [
+			{ approved: 'yes' },
+			{ approved: true, extra: 1 },
+			{ approved: false, note: '' },
+			{ approved: false, note: '   ' },
+			{ approved: false, extra: 1 },
+			Object.defineProperty({ approved: false }, 'note', {
+				enumerable: true,
+				get: () => {
+					throw new Error('boom')
+				},
+			}),
+		]) {
+			const badEvents = createRecorder<AgentEventMap['deny']>()
+			const badAsked = createAskAgent(() => invokeUnchecked(undefined, () => bad, []))
+			badAsked.agent.emitter.on('deny', badEvents.handler)
+			await badAsked.agent.generate()
+
+			expect(badAsked.executed.calls).toEqual([])
+			expect(badEvents.calls[0]?.[1]).toBe('invalid outcome')
+			expect(denyCall(badAsked.call, AUTHORITY_NOTES.unanswered)).toMatchObject({
+				error: requireValue(badAsked.provider.calls[1]).messages.at(-1)?.content,
+			})
+		}
 	})
 })

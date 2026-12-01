@@ -1,8 +1,16 @@
-import type { AuthorityDecision } from '@src/core'
-import { CANARY_SENTINELS, createToolCall } from '../../../setup.js'
+import type { APPROVER_OPTION_KEYS, ApproverOptions, AuthorityDecision } from '@src/core'
+import {
+	CANARY_SENTINELS,
+	buildOptionDoors,
+	createToolCall,
+	readDoorRefusal,
+} from '../../../setup.js'
 import { getEventListeners } from 'node:events'
-import { describe, expect, it } from 'vitest'
-import { Approver, isAgentError } from '@src/core'
+import { isContractError } from '@orkestrel/contract'
+import { captureError, createRecorder, invokeUnchecked, waitForDelay } from '@orkestrel/test'
+import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
+import { describe, expect, expectTypeOf, it } from 'vitest'
+import { AUTHORITY_NOTES, Approver, createApprover, isAgentError } from '@src/core'
 
 // The approver in isolation: the bound handler, the ask registry keyed by the call object, the
 // minted id, the frame members, strict approval, the missed mark, and the run-signal cleanup. The
@@ -77,7 +85,9 @@ describe('Approver', () => {
 		]
 		const ids = [first, second].map((call) => {
 			const frame = approver.frame(call)
-			return frame?.category === 'ask' ? frame.id : undefined
+			return frame !== undefined && !(frame instanceof Promise) && frame.category === 'ask'
+				? frame.id
+				: undefined
 		})
 
 		expect(new Set(ids).size).toBe(2)
@@ -94,7 +104,7 @@ describe('Approver', () => {
 		for (const approved of ['true', 1, null, true]) {
 			const call = createToolCall({ name: 'write' })
 			const pending = approver.ask({ call }, decision, signal)
-			const frame = approver.frame(call)
+			const frame = await approver.frame(call)
 			const id = frame?.category === 'ask' ? frame.id : ''
 
 			expect(Reflect.apply(approver.answer, approver, [{ id, approved }])).toBe(true)
@@ -122,7 +132,7 @@ describe('Approver', () => {
 		const second = createToolCall({ id: 'c2', name: 'write' })
 
 		const settled = approver.ask({ call: first }, decision, controller.signal)
-		const frame = approver.frame(first)
+		const frame = await approver.frame(first)
 		const id = frame?.category === 'ask' ? frame.id : ''
 		expect(approver.answer({ id, approved: true })).toBe(true)
 		expect(approver.answer({ id, approved: true })).toBe(false)
@@ -143,7 +153,7 @@ describe('Approver', () => {
 
 		const waiting = approver.ask({ call: first }, decision, controller.signal)
 		const answered = approver.ask({ call: second }, decision, controller.signal)
-		const frame = approver.frame(second)
+		const frame = await approver.frame(second)
 		const id = frame?.category === 'ask' ? frame.id : ''
 
 		expect(approver.answer({ id, approved: true })).toBe(true)
@@ -191,7 +201,7 @@ describe('Approver', () => {
 		const call = createToolCall({ name: 'write' })
 
 		const pending = approver.ask({ call }, decision, controller.signal)
-		const frame = approver.frame(call)
+		const frame = await approver.frame(call)
 		controller.abort()
 
 		expect(await pending).toBe(false)
@@ -207,7 +217,7 @@ describe('Approver', () => {
 		const call = createToolCall({ name: 'write' })
 
 		const pending = approver.ask({ call }, decision, controller.signal)
-		const frame = approver.frame(call)
+		const frame = await approver.frame(call)
 		expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1)
 		expect(frame?.category === 'ask' && approver.answer({ id: frame.id, approved: true })).toBe(
 			true,
@@ -272,5 +282,213 @@ describe('Approver', () => {
 		expect(message).not.toContain(name)
 		controller.abort()
 		expect(await waiting).toBe(false)
+	})
+
+	it('refuses invalid timeout options and non-function gate handlers', () => {
+		for (const bad of [-1, 1.5, Number.NaN, MAX_TIMEOUT_MS + 1, '100', null]) {
+			const error = captureError(() =>
+				invokeUnchecked(undefined, createApprover, [{ timeout: bad }]),
+			)
+			expect(isContractError(error) ? error.code : undefined).toBe('range')
+		}
+		expect(invokeUnchecked(undefined, createApprover, [{ timeout: undefined }])).toBeDefined()
+		expect(createApprover({})).toBeDefined()
+		expect(createApprover({ timeout: 0 })).toBeDefined()
+		const approver = new Approver()
+		const badGate = captureError(() => invokeUnchecked(approver, approver.gate, ['not-a-fn']))
+		expect(isContractError(badGate) ? badGate.code : undefined).toBe('placement')
+	})
+
+	it('expires an unanswered waiting ask after timeout without aborting the run signal and cleans up listeners', async () => {
+		const approver = createApprover({ timeout: 25 })
+		const controller = new AbortController()
+		const call = createToolCall({ name: 'write', arguments: { path: 'a.txt' } })
+
+		const pending = approver.ask({ call }, decision, controller.signal)
+		const frame = await approver.frame(call)
+		const outcome = await pending
+
+		expect(outcome).toEqual({
+			approved: false,
+			note: AUTHORITY_NOTES.expired,
+			reason: 'approval timed out',
+		})
+		expect(controller.signal.aborted).toBe(false)
+		expect(frame?.category === 'ask' && approver.answer({ id: frame.id, approved: true })).toBe(
+			false,
+		)
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+	})
+
+	it('clears the per-ask timeout cleanly when answered or aborted before expiry', async () => {
+		const approver = createApprover({ timeout: 40 })
+		const firstController = new AbortController()
+		const firstCall = createToolCall({ id: 'c1', name: 'write' })
+		const firstPending = approver.ask({ call: firstCall }, decision, firstController.signal)
+		const firstFrame = await approver.frame(firstCall)
+		expect(
+			firstFrame?.category === 'ask' && approver.answer({ id: firstFrame.id, approved: true }),
+		).toBe(true)
+		expect(await firstPending).toBe(true)
+		expect(getEventListeners(firstController.signal, 'abort')).toEqual([])
+
+		const secondController = new AbortController()
+		const secondCall = createToolCall({ id: 'c2', name: 'write' })
+		const secondPending = approver.ask({ call: secondCall }, decision, secondController.signal)
+		secondController.abort('cancelled')
+		expect(await secondPending).toBe(false)
+		expect(getEventListeners(secondController.signal, 'abort')).toEqual([])
+	})
+
+	it('reserves a gating slot synchronously, ignores answers while gating, arms timeout only on ask, and releases the frame in place', async () => {
+		const approver = createApprover({ timeout: 50 })
+		const controller = new AbortController()
+		const call = createToolCall({ name: 'write', arguments: { path: 'a.txt' } })
+		const gateRelease = Promise.withResolvers<void>()
+		const ticketIds = createRecorder<[string]>()
+		const gated = approver.gate(async (_context, _decision, ticket) => {
+			ticketIds.handler(ticket.id)
+			await gateRelease.promise
+			return { verdict: 'ask' }
+		})
+
+		const pending = gated({ call }, decision, controller.signal)
+		const framePromise = approver.frame(call)
+		expect(framePromise).toBeInstanceOf(Promise)
+		// Hold the gate longer than `timeout` (70ms > 50ms) to prove gate time does not consume approval time.
+		await waitForDelay(70)
+		// An answer targeting the minted ticket id while still gating must be ignored.
+		expect(approver.answer({ id: ticketIds.calls[0]?.[0] ?? '', approved: true })).toBe(false)
+		gateRelease.resolve()
+		const frame = await framePromise
+		expect(frame).toMatchObject({
+			category: 'ask',
+			id: ticketIds.calls[0]?.[0],
+			name: 'write',
+			zone: 'files',
+			arguments: '{"path":"a.txt"}',
+		})
+		// Answering immediately after `'ask'` opens settles to `true` before the newly armed 50ms timeout.
+		expect(frame?.category === 'ask' && approver.answer({ id: frame.id, approved: true })).toBe(
+			true,
+		)
+		expect(await pending).toBe(true)
+	})
+
+	it('resolves frame to undefined without emitting an ask on gate allow, gate deny, throw, invalid return, and run abort', async () => {
+		const approver = createApprover()
+		const controller = new AbortController()
+
+		// Gate allow
+		const allowCall = createToolCall({ id: 'a1', name: 'write' })
+		const allowGate = approver.gate(async () => ({ verdict: 'allow' }))
+		const allowPending = allowGate({ call: allowCall }, decision, controller.signal)
+		expect(await approver.frame(allowCall)).toBeUndefined()
+		expect(await allowPending).toEqual({ approved: true })
+
+		// Gate deny with note and reason
+		const denyCall = createToolCall({ id: 'd1', name: 'write' })
+		const denyGate = approver.gate(async () => ({
+			verdict: 'deny',
+			note: 'Not saved: locked.',
+			reason: 'locked',
+		}))
+		const denyPending = denyGate({ call: denyCall }, decision, controller.signal)
+		expect(await approver.frame(denyCall)).toBeUndefined()
+		expect(await denyPending).toEqual({
+			approved: false,
+			note: 'Not saved: locked.',
+			reason: 'locked',
+		})
+
+		// Gate throw resolves frame to undefined and rejects ask
+		const boom = new Error('db offline')
+		const throwCall = createToolCall({ id: 't1', name: 'write' })
+		const throwGate = approver.gate(async () => {
+			throw boom
+		})
+		const throwPending = throwGate({ call: throwCall }, decision, controller.signal)
+		const throwFrame = approver.frame(throwCall)
+		const caughtThrow = await Promise.resolve(throwPending).then(
+			() => undefined,
+			(error: unknown) => error,
+		)
+		expect(await throwFrame).toBeUndefined()
+		expect(caughtThrow).toBe(boom)
+
+		// Invalid gate returns fail closed with APPROVER error and resolve frame to undefined
+		for (const bad of [
+			{ verdict: 'maybe' },
+			{ verdict: 'ask', note: 'extra' },
+			{ verdict: 'allow', extra: 1 },
+			{ verdict: 'deny', note: '' },
+			{ verdict: 'deny', note: '   ' },
+			{ verdict: 'deny', reason: 42 },
+			{ verdict: 'deny', extra: 1 },
+			null,
+		]) {
+			const badCall = createToolCall({ name: 'write' })
+			const badGate = approver.gate(() => invokeUnchecked(undefined, () => bad, []))
+			const badPending = badGate({ call: badCall }, decision, controller.signal)
+			const badFrame = approver.frame(badCall)
+			const badError = await Promise.resolve(badPending).then(
+				() => undefined,
+				(error: unknown) => error,
+			)
+			expect(await badFrame).toBeUndefined()
+			expect(isAgentError(badError) ? badError.code : undefined).toBe('APPROVER')
+		}
+
+		// Run signal abort while gate is pending resolves frame to undefined and returns false
+		const abortController = new AbortController()
+		const abortCall = createToolCall({ id: 'ab1', name: 'write' })
+		const never = Promise.withResolvers<{ readonly verdict: 'ask' }>()
+		const abortGate = approver.gate(() => never.promise)
+		const abortPending = abortGate({ call: abortCall }, decision, abortController.signal)
+		const abortFrame = approver.frame(abortCall)
+		abortController.abort('stop')
+		expect(await abortFrame).toBeUndefined()
+		expect(await abortPending).toBe(false)
+
+		// Missed frame before gate still fails closed with APPROVER without entering handler
+		const entered = createRecorder<[]>()
+		const missedCall = createToolCall({ id: 'm1', name: 'write' })
+		expect(approver.frame(missedCall)).toBeUndefined()
+		const missedGate = approver.gate(async () => {
+			entered.handler()
+			return { verdict: 'ask' }
+		})
+		const missedError = await Promise.resolve(
+			missedGate({ call: missedCall }, decision, controller.signal),
+		).then(
+			() => undefined,
+			(error: unknown) => error,
+		)
+		expect(isAgentError(missedError) ? missedError.code : undefined).toBe('APPROVER')
+		expect(entered.count).toBe(0)
+	})
+})
+
+describe('Approver — the census door refuses a member its type does not declare', () => {
+	it.each(
+		buildOptionDoors().filter(
+			(door) => door.owner === 'Approver' && ['ApproverOptions'].includes(door.shape),
+		),
+	)('refuses a stray member of $shape with a structure refusal', async (door) => {
+		const error = await readDoorRefusal(door)
+
+		expect(isContractError(error) ? [error.code, error.context] : error).toEqual([
+			'structure',
+			{ path: ['stray'], shape: door.shape },
+		])
+	})
+
+	it('lists every member each door type declares', () => {
+		expectTypeOf<
+			Exclude<keyof ApproverOptions, (typeof APPROVER_OPTION_KEYS)[number]>
+		>().toEqualTypeOf<never>()
+		expectTypeOf<
+			Exclude<(typeof APPROVER_OPTION_KEYS)[number], keyof ApproverOptions>
+		>().toEqualTypeOf<never>()
 	})
 })

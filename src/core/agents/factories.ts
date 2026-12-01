@@ -10,6 +10,7 @@ import type {
 	AgentResult,
 	AgentRunnerOptions,
 	ApproverInterface,
+	ApproverOptions,
 	AuthorityInterface,
 	AuthorityOptions,
 	ChannelInterface,
@@ -151,6 +152,7 @@ export function createAuthority(options: AuthorityOptions): AuthorityInterface {
  * `agentStreamToFrames(stream, approver)`, and settle each `ask` frame with `answer`. One approver
  * serves one principal: an answer settles only an ask this approver holds.
  *
+ * @param options - Optional per-ask deadline configuration (see {@link ApproverOptions})
  * @returns A working {@link ApproverInterface} with no waiting ask
  *
  * @example
@@ -168,8 +170,8 @@ export function createAuthority(options: AuthorityOptions): AuthorityInterface {
  * }
  * ```
  */
-export function createApprover(): ApproverInterface {
-	return new Approver()
+export function createApprover(options?: ApproverOptions): ApproverInterface {
+	return new Approver(options)
 }
 
 /**

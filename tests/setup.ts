@@ -17905,12 +17905,14 @@ export function buildLedgerAgentRiders(): ReadonlyArray<readonly [string, unknow
 
 import {
 	AgentRegistry,
+	Approver,
 	Authority,
 	Conversation,
 	ConversationManager,
 	createAgentContext,
 	createAgentQueue,
 	createAgentRunner,
+	createApprover,
 	createInstruction,
 	createRelayProvider,
 	createScopeManager,
@@ -17952,6 +17954,16 @@ export function buildOptionDoors(): readonly OptionDoor[] {
 			shape: 'AuthorityOptions',
 			open: (stray) =>
 				new Authority(invokeUnchecked(undefined, Object.assign, [{}, { fallback }, stray])),
+		},
+		{
+			owner: 'Approver',
+			shape: 'ApproverOptions',
+			open: (stray) => invokeUnchecked(undefined, createApprover, [stray]),
+		},
+		{
+			owner: 'Approver',
+			shape: 'ApproverOptions',
+			open: (stray) => new Approver(invokeUnchecked(undefined, Object.assign, [{}, stray])),
 		},
 		{
 			owner: 'AgentRegistry',
@@ -19142,10 +19154,10 @@ export function onTokenChunk(chunk: AgentChunk, handler: (content: string) => vo
 
 /** Invokes `handler` when a wire frame is an `'ask'` frame. */
 export function onAskFrame(
-	frame: contractPairs.AgentFrame | undefined,
+	frame: contractPairs.AgentFrame | Promise<contractPairs.AgentFrame | undefined> | undefined,
 	handler: (ask: Extract<contractPairs.AgentFrame, { readonly category: 'ask' }>) => void,
 ): void {
-	if (frame?.category === 'ask') handler(frame)
+	if (frame !== undefined && !(frame instanceof Promise) && frame.category === 'ask') handler(frame)
 }
 
 /** Attaches a scope-application listener on `event` when `enabled` is true. */

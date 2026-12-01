@@ -38,6 +38,7 @@ import {
 	failure,
 	isBoolean,
 	isObject,
+	isRecord,
 	preview,
 	success,
 } from '@orkestrel/contract'
@@ -75,7 +76,7 @@ import {
 	resolveDecision,
 	settleToolResult,
 } from './helpers.js'
-import { isAuthorityDecision } from './validators.js'
+import { isAuthorityDecision, isAuthorityOutcome } from './validators.js'
 import {
 	estimateTokens,
 	filterAllowList,
@@ -1036,11 +1037,9 @@ export class Agent implements AgentInterface {
 				resolve(
 					ask === undefined
 						? { approved: false, reason: undefined, note: AUTHORITY_NOTES.unanswered }
-						: Promise.resolve(ask.call(authority, context, decision, signal)).then((value) => ({
-								approved: value === true,
-								reason: undefined,
-								note: value === true ? AUTHORITY_NOTES.unanswered : AUTHORITY_NOTES.refused,
-							})),
+						: Promise.resolve(ask.call(authority, context, decision, signal)).then((value) =>
+								this.#parseOutcome(value),
+							),
 				)
 			}).catch((error: unknown) => ({
 				approved: false,
@@ -1054,9 +1053,57 @@ export class Agent implements AgentInterface {
 				authorization.allowed.set(index, { call, tool })
 				this.#emitter.emit('allow', call, decision)
 			} else {
-				authorization.denials.set(index, denyCall(call, outcome.note))
-				this.#emitter.emit('deny', call, outcome.reason, decision)
+				authorization.denials.set(
+					index,
+					denyCall(call, outcome.approved ? AUTHORITY_NOTES.unanswered : outcome.note),
+				)
+				this.#emitter.emit('deny', call, outcome.approved ? undefined : outcome.reason, decision)
 			}
+		}
+	}
+
+	// Reads each outcome member once inside `attempt` and validates through `isAuthorityOutcome`,
+	// failing closed on invalid or unreadable outcomes.
+	#parseOutcome(value: unknown): {
+		readonly approved: boolean
+		readonly reason: string | undefined
+		readonly note: string
+	} {
+		const read = attempt(() => {
+			if (isBoolean(value)) return value
+			if (!isRecord(value)) return undefined
+			const keys = Object.keys(value)
+			const approved = value.approved
+			if (approved === true) return keys.length === 1 ? { approved: true as const } : undefined
+			if (approved !== false) return undefined
+			if (!keys.every((key) => key === 'approved' || key === 'note' || key === 'reason'))
+				return undefined
+			const note = value.note
+			const reason = value.reason
+			return {
+				approved: false as const,
+				...(note === undefined ? {} : { note }),
+				...(reason === undefined ? {} : { reason }),
+			}
+		})
+		if (!read.success || !isAuthorityOutcome(read.value)) {
+			return { approved: false, reason: 'invalid outcome', note: AUTHORITY_NOTES.unanswered }
+		}
+		const outcome = read.value
+		if (isBoolean(outcome)) {
+			return {
+				approved: outcome,
+				reason: undefined,
+				note: outcome ? AUTHORITY_NOTES.unanswered : AUTHORITY_NOTES.refused,
+			}
+		}
+		if (outcome.approved) {
+			return { approved: true, reason: undefined, note: AUTHORITY_NOTES.unanswered }
+		}
+		return {
+			approved: false,
+			reason: outcome.reason,
+			note: outcome.note ?? AUTHORITY_NOTES.refused,
 		}
 	}
 

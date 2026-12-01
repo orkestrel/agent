@@ -281,7 +281,7 @@ describe('Authority — ask answers through the approver', () => {
 			new AbortController().signal,
 		)
 		expect(pending).toBeInstanceOf(Promise)
-		const error = await pending?.then(
+		const error = await Promise.resolve(pending).then(
 			() => undefined,
 			(reason: unknown) => reason,
 		)

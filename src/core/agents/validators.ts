@@ -3,6 +3,7 @@ import type {
 	AgentCaller,
 	AgentDelegate,
 	AuthorityDecision,
+	AuthorityOutcome,
 	AuthorityVerdict,
 } from './types.js'
 import {
@@ -190,6 +191,38 @@ export function isAgentDelegate(value: unknown): value is AgentDelegate {
 			return false
 		if (budget !== undefined && !isPositiveSafeInteger(budget)) return false
 		if (think !== undefined && !isBoolean(think) && !isFunction(think)) return false
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a valid {@link AuthorityOutcome} — a boolean, exact `{ approved: true }`,
+ * or exact `{ approved: false, note?, reason? }` with a nonblank string `note` and string `reason`;
+ * total.
+ *
+ * @param value - The unknown authority outcome candidate
+ * @returns True if the value is a valid authority outcome; false otherwise
+ *
+ * @example
+ * ```ts
+ * isAuthorityOutcome(true) // true
+ * isAuthorityOutcome({ approved: false, note: 'Not saved: locked.' }) // true
+ * isAuthorityOutcome({ approved: false, note: '' }) // false
+ * ```
+ */
+export function isAuthorityOutcome(value: unknown): value is AuthorityOutcome {
+	return holds(() => {
+		if (isBoolean(value)) return true
+		if (!isRecord(value)) return false
+		const keys = Object.keys(value)
+		const approved = value.approved
+		if (approved === true) return keys.length === 1
+		if (approved !== false) return false
+		if (!keys.every((key) => key === 'approved' || key === 'note' || key === 'reason')) return false
+		const note = value.note
+		const reason = value.reason
+		if (note !== undefined && (!isString(note) || ARGUMENT_BLANK_PATTERN.test(note))) return false
+		if (reason !== undefined && !isString(reason)) return false
 		return true
 	})
 }

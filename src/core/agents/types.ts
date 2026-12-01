@@ -571,9 +571,41 @@ export interface AgentAnswer {
 	readonly approved: boolean
 }
 
+/** Configures `createApprover` and `new Approver` — the optional per-ask deadline distinct from a run timeout. */
+export interface ApproverOptions {
+	/** Sets the per-ask deadline in milliseconds (`0` through `MAX_TIMEOUT_MS`), armed when the ask opens to the page. Default: none. */
+	readonly timeout?: number
+}
+
+/** Identifies a reserved ask inside an {@link ApprovalGate} before its `ask` frame crosses the stream. */
+export interface ApprovalTicket {
+	/** Holds the UUID `Approver` minted for this ask (`ask` frame `id` when the gate returns `{ verdict: 'ask' }`). */
+	readonly id: string
+	/** Aborts when the run `signal` aborts while the gate runs. */
+	readonly signal: AbortSignal
+}
+
+/** Represents the decision an {@link ApprovalGate} returns: `'ask'` opens the waiting ask and releases its frame in place, `'allow'` approves without prompting, and `'deny'` denies without prompting with optional model `note` and observer `reason`. */
+export type ApprovalGateResult =
+	| { readonly verdict: 'ask' }
+	| { readonly verdict: 'allow' }
+	| {
+			readonly verdict: 'deny'
+			readonly note?: string
+			readonly reason?: string
+	  }
+
+/** Runs an asynchronous pre-gate for one ask after `Approver` reserves its frame slot synchronously and before any `ask` frame crosses the stream. */
+export type ApprovalGate = (
+	context: AuthorityContext,
+	decision: AuthorityDecision,
+	ticket: ApprovalTicket,
+) => ApprovalGateResult | Promise<ApprovalGateResult>
+
 /**
  * Holds a server's waiting asks between the run that asked them and the page that answers them —
- * the authority's `ask` handler, the frame each waiting ask crosses as, and the answer that settles it.
+ * the authority's `ask` handler, the async pre-gate wrapper, the frame each waiting ask crosses as,
+ * and the answer that settles it.
  */
 export interface ApproverInterface {
 	/**
@@ -583,7 +615,7 @@ export interface ApproverInterface {
 	 * @remarks
 	 * A host handler that wraps it must pass the received `context` unchanged and synchronously: the
 	 * approver keys each waiting ask by the call object, so a copy of the call gets no frame and waits
-	 * until the run `timeout` or an abort.
+	 * until the run `timeout`, the per-ask `timeout`, or an abort.
 	 *
 	 * @example
 	 * ```ts
@@ -593,18 +625,27 @@ export interface ApproverInterface {
 	 */
 	readonly ask: AuthorityHandler
 	/**
-	 * Returns the frame of the call's waiting ask, or `undefined` when none waits; a call framed with
-	 * no waiting ask is refused when it is asked later.
+	 * Wraps `ask` with an asynchronous pre-gate that reserves the frame slot synchronously and
+	 * releases the `ask` frame in place only when `handler` returns `{ verdict: 'ask' }`.
+	 *
+	 * @param handler - The asynchronous pre-gate deciding `'ask'`, `'allow'`, or `'deny'`
+	 * @returns An {@link AuthorityHandler} bound to this approver
+	 */
+	gate(handler: ApprovalGate): AuthorityHandler
+	/**
+	 * Returns the frame of the call's waiting ask, a pending promise while a `gate` runs for it, or
+	 * `undefined` when none waits; a call framed with no entry is refused when it is asked later.
 	 *
 	 * @param call - The `call` of an `ask` chunk
-	 * @returns The waiting ask's `ask` frame, or `undefined`
+	 * @returns The waiting ask's `ask` frame, a pending frame promise, or `undefined`
 	 */
-	frame(call: ToolCall): AgentFrame | undefined
+	frame(call: ToolCall): AgentFrame | Promise<AgentFrame | undefined> | undefined
 	/**
-	 * Settles the waiting ask whose `id` the answer names; only `approved: true` approves.
+	 * Settles the waiting ask whose `id` the answer names; only `approved: true` approves, and a
+	 * gating ask is ignored until it opens to `'waiting'`.
 	 *
 	 * @param answer - The page's answer
-	 * @returns True if it settled a waiting ask; false for an unknown, settled, late, or other principal's id, with no effect
+	 * @returns True if it settled a waiting ask; false for an unknown, gating, settled, late, or other principal's id, with no effect
 	 */
 	answer(answer: AgentAnswer): boolean
 }
@@ -1068,12 +1109,26 @@ export interface AuthorityRule {
 	readonly reason?: string
 }
 
-/** Answers one `ask`; only a resolved `true` approves. */
+/** Holds the structured settlement of one `ask` verdict when boolean shorthand is insufficient. */
+export type AuthorityResolution =
+	| { readonly approved: true }
+	| {
+			readonly approved: false
+			/** Holds model-facing denial text written into the `ToolResult`; defaults to `AUTHORITY_NOTES.refused`. */
+			readonly note?: string
+			/** Holds observer-facing reason emitted on `AgentEventMap.deny`; defaults to `undefined`. */
+			readonly reason?: string
+	  }
+
+/** Represents what an {@link AuthorityHandler} resolves to: `true` or `{ approved: true }` approves, and `false` or `{ approved: false, note?, reason? }` denies. */
+export type AuthorityOutcome = boolean | AuthorityResolution
+
+/** Answers one `ask`; only a resolved `true` or `{ approved: true }` approves. */
 export type AuthorityHandler = (
 	context: AuthorityContext,
 	decision: AuthorityDecision,
 	signal: AbortSignal,
-) => boolean | Promise<boolean>
+) => AuthorityOutcome | Promise<AuthorityOutcome>
 
 /**
  * Configures `createAuthority` — the ordered rules, the no-match fallback, and the approver.
@@ -1112,18 +1167,18 @@ export interface AuthorityInterface {
 	 */
 	evaluate(context: AuthorityContext): AuthorityDecision
 	/**
-	 * Resolves `true` to approve one asked call; absent, every ask reads as unanswered.
+	 * Resolves `true` or `{ approved: true }` to approve one asked call; absent, every ask reads as unanswered.
 	 *
 	 * @param context - The asked call (see {@link AuthorityContext})
 	 * @param decision - The `ask` decision the loop holds for the call
 	 * @param signal - The run's signal; its abort cancels the ask
-	 * @returns True if the call is approved; false otherwise
+	 * @returns An {@link AuthorityOutcome} approving or denying the call
 	 */
 	ask?(
 		context: AuthorityContext,
 		decision: AuthorityDecision,
 		signal: AbortSignal,
-	): Promise<boolean>
+	): AuthorityOutcome | Promise<AuthorityOutcome>
 }
 
 /** Holds the model-facing texts the loop writes into a denial result. */
@@ -1131,6 +1186,7 @@ export interface AuthorityNote {
 	readonly denied: string
 	readonly refused: string
 	readonly unanswered: string
+	readonly expired: string
 }
 
 /** Holds the model-facing texts the built-ins and delegates return. */
