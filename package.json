@@ -99,7 +99,7 @@
 		"@orkestrel/router": "^0.0.26",
 		"@orkestrel/scaffold": "^0.0.153",
 		"@orkestrel/server": "^0.0.32",
-		"@orkestrel/study": "^0.0.32",
+		"@orkestrel/study": "^0.0.33",
 		"@orkestrel/test": "^0.0.52",
 		"@types/node": "^24.19.4",
 		"oxfmt": "^0.81.0",
