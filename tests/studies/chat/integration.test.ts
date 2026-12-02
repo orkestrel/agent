@@ -12,7 +12,7 @@ import {
 	StudyAssessmentStore,
 } from '@orkestrel/study/server'
 import { StudyAgentJudge } from '@orkestrel/study'
-import { extractTiming } from '@orkestrel/ollama'
+import { extractMetrics } from '@orkestrel/ollama'
 import { createScratch, destroyScratch } from '@orkestrel/test/server'
 import { appendFileSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import assert from 'node:assert/strict'
@@ -96,7 +96,7 @@ describe('study chat integration', () => {
 				roles: buildStudyChatRoles(fixture),
 				signal: new AbortController().signal,
 				observe: true,
-				extract: extractTiming,
+				extract: extractMetrics,
 			})
 			try {
 				transport.prepare({ goal: 'turn-1', context: context.context, checkpoint: undefined })

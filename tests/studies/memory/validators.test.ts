@@ -160,13 +160,13 @@ describe('memory declaration and mechanical evidence', () => {
 		expect(
 			isStudyMemoryProvider({
 				createOllama: provider.createOllama,
-				extractTiming: provider.extractTiming,
+				extractMetrics: provider.extractMetrics,
 			}),
 		).toBe(true)
 		expect(
 			isStudyMemoryClassifier({
 				createOllama: provider.createOllama,
-				extractTiming: provider.extractTiming,
+				extractMetrics: provider.extractMetrics,
 			}),
 		).toBe(false)
 		const hostile = new Proxy(

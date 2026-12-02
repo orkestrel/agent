@@ -80,7 +80,7 @@ export function isStudyDeskRuntime(value: unknown): value is StudyDeskRuntime {
 export function isStudyDeskProvider(value: unknown): value is StudyDeskProvider {
 	return objectOf({
 		createOllama: isFunction,
-		extractTiming: isFunction,
+		extractMetrics: isFunction,
 	})(value)
 }
 

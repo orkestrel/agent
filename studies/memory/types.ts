@@ -14,7 +14,7 @@ import type {
 	createLedger,
 } from '@orkestrel/agent'
 import type { JSONValue } from '@orkestrel/contract'
-import type { createOllama, createOllamaJudge, extractTiming } from '@orkestrel/ollama'
+import type { createOllama, createOllamaJudge, extractMetrics } from '@orkestrel/ollama'
 import type {
 	StudyAgentRuntime,
 	StudyEvidence,
@@ -192,7 +192,7 @@ export interface StudyMemoryTriage {
 /** Holds the admitted Ollama capabilities every memory arm invokes. */
 export interface StudyMemoryProvider {
 	readonly createOllama: typeof createOllama
-	readonly extractTiming: typeof extractTiming
+	readonly extractMetrics: typeof extractMetrics
 }
 
 /** Holds the admitted Ollama capability only the records arm invokes. */

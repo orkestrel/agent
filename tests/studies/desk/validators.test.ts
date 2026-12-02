@@ -62,7 +62,7 @@ describe('the catalog', () => {
 describe('the treatment', () => {
 	it('admits the source provider namespace and refuses one without the timing reader', () => {
 		expect(isStudyDeskProvider(provider)).toBe(true)
-		expect(isStudyDeskProvider({ ...provider, extractTiming: undefined })).toBe(false)
+		expect(isStudyDeskProvider({ ...provider, extractMetrics: undefined })).toBe(false)
 	})
 
 	it('admits the source Agent namespace and the screen settings, and refuses a partial runtime or another switch', () => {

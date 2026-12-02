@@ -161,8 +161,8 @@ export function isStudyMemoryProvider(value: unknown): value is StudyMemoryProvi
 			isObject(value) &&
 			'createOllama' in value &&
 			typeof value.createOllama === 'function' &&
-			'extractTiming' in value &&
-			typeof value.extractTiming === 'function',
+			'extractMetrics' in value &&
+			typeof value.extractMetrics === 'function',
 	)
 }
 

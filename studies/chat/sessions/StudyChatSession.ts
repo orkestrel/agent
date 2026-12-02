@@ -45,7 +45,7 @@ export class StudyChatSession implements StudySessionInterface {
 			roles: buildStudyChatRoles(options.profile),
 			signal: linkSignal(options.signal, this.#abort.signal),
 			observe: true,
-			extract: options.provider.extractTiming,
+			extract: options.provider.extractMetrics,
 			...(options.exchanges === undefined ? {} : { exchanges: options.exchanges }),
 			...(options.replay === undefined ? {} : { replay: options.replay }),
 		})

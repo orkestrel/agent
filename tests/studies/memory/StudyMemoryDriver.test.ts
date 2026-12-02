@@ -370,7 +370,7 @@ describe('actual Agent/Ledger/Ollama memory consumer', () => {
 			measureRequest: agent.measureRequest,
 			isAgentError: agent.isAgentError,
 		}
-		const lean = { createOllama: provider.createOllama, extractTiming: provider.extractTiming }
+		const lean = { createOllama: provider.createOllama, extractMetrics: provider.extractMetrics }
 		const records = { id: 'records', scenario: 'public', arm: 'records', repetition: 0 }
 		try {
 			// The runtime is the selected Agent: a valid subject cannot stand in for an invalid runtime.

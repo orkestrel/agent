@@ -1,5 +1,5 @@
 import type { createLedger, LEDGER_QUESTIONS } from '@orkestrel/agent'
-import type { createOllama, extractTiming } from '@orkestrel/ollama'
+import type { createOllama, extractMetrics } from '@orkestrel/ollama'
 import type {
 	StudyAgentRuntime,
 	StudyAssessment,
@@ -102,7 +102,7 @@ export interface StudyChatRuntime extends StudyAgentRuntime {
  */
 export interface StudyChatProvider {
 	readonly createOllama: typeof createOllama
-	readonly extractTiming: typeof extractTiming
+	readonly extractMetrics: typeof extractMetrics
 }
 /** Adds narrowed capabilities and cancellation to the admitted driver options.
  * @example const options: StudyChatSessionOptions = { ...driverOptions, agent, provider, signal }

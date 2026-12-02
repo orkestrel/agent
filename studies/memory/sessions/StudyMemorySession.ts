@@ -112,7 +112,7 @@ export class StudyMemorySession implements StudySessionInterface {
 			roles,
 			signal: options.signal,
 			observe: this.#observation.observe,
-			extract: options.provider.extractTiming,
+			extract: options.provider.extractMetrics,
 			...(options.exchanges === undefined ? {} : { exchanges: options.exchanges }),
 			...(options.replay === undefined ? {} : { replay: options.replay }),
 		})

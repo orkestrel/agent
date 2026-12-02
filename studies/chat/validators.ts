@@ -137,8 +137,8 @@ export function isStudyChatProvider(value: unknown): value is StudyChatProvider 
 			isObject(value) &&
 			'createOllama' in value &&
 			typeof value.createOllama === 'function' &&
-			'extractTiming' in value &&
-			typeof value.extractTiming === 'function',
+			'extractMetrics' in value &&
+			typeof value.extractMetrics === 'function',
 	)
 }
 /** Checks the chat settings without admitting another study's treatment switches.

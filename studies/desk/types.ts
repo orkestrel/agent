@@ -13,7 +13,7 @@ import type {
 	StudyTrial,
 } from '@orkestrel/study'
 import type { StudyDriverOptions } from '@orkestrel/study/server'
-import type { createOllama, extractTiming } from '@orkestrel/ollama'
+import type { createOllama, extractMetrics } from '@orkestrel/ollama'
 
 /** Names one area of the fictional desk catalog, which is also the name of the skill that holds its tools.
  * @example const area: StudyDeskArea = 'orders'
@@ -142,7 +142,7 @@ export interface StudyDeskRuntime extends StudyAgentRuntime {
  */
 export interface StudyDeskProvider {
 	readonly createOllama: typeof createOllama
-	readonly extractTiming: typeof extractTiming
+	readonly extractMetrics: typeof extractMetrics
 }
 
 /** Declares the independent metadata allowance.
