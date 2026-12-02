@@ -9,6 +9,7 @@
 		"node_modules/@orkestrel/study",
 		"node_modules/@orkestrel/abort",
 		"node_modules/@orkestrel/budget",
+		"node_modules/@orkestrel/console",
 		"node_modules/@orkestrel/contract",
 		"node_modules/@orkestrel/database",
 		"node_modules/@orkestrel/emitter",
