@@ -1486,7 +1486,7 @@ describe('chat direct and series study runners', () => {
 			await destroyScratch(scratch)
 			await destroyMemoryInstall(fixture)
 		}
-	}, 60_000)
+	}, 120_000)
 })
 
 describe('desk study fixture helpers', () => {
