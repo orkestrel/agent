@@ -71,10 +71,9 @@ export function isMessage(value: unknown): value is Message {
  * An exact record, because a stored message is one: a value that is not a plain record, such as a
  * class instance or an object that inherits its `role`, returns false through `recordOf`'s own plain
  * record check, as does a member `MessageInput` does not declare or a declared optional member holding
- * `undefined`. Each tool call crosses `isToolCall` of
- * `@orkestrel/tool`, whose interface admits more members, so the store keeps `id`, `name`, and
- * `arguments` and leaves the rest. `add` reads the role through `requireRole` first, so its text can
- * name the role received. An unreadable member returns false.
+ * `undefined`. Each tool call crosses `isToolCall` of `@orkestrel/tool`, which is closed to `id`,
+ * `name`, and `arguments`. `add` reads the role through `requireRole` first, so its text can name
+ * the role received. An unreadable member returns false.
  *
  * @param value - The unknown input candidate
  * @returns True if the input's members are valid; false otherwise

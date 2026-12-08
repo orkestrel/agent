@@ -11,7 +11,6 @@ import { isArray, isContractError } from '@orkestrel/contract'
 import {
 	Conversation,
 	ConversationError,
-	conversationSnapshotContract,
 	createConversation,
 	createConversationManager,
 	isConversationError,
@@ -66,13 +65,17 @@ describe('Conversation — hydrate is exact', () => {
 })
 
 describe('Conversation — add refuses a malformed input', () => {
-	it('projects stored calls to their declared members', () => {
+	it('refuses a tool call carrying an undeclared member', () => {
 		const conversation = createConversation()
 		const call = { id: 'call', name: 'lookup', arguments: {}, extra: 1 }
-		const message = conversation.add({ role: 'assistant', content: '', calls: [call] })
-		expect(message.calls).toEqual([{ id: 'call', name: 'lookup', arguments: {} }])
-		expect(call.extra).toBe(1)
-		expect(conversationSnapshotContract.is(conversation.snapshot())).toBe(true)
+		const error = captureError(() =>
+			conversation.add({ role: 'assistant', content: '', calls: [call] }),
+		)
+		expect(isConversationError(error) && error.code).toBe('MESSAGE')
+		expect(isConversationError(error) ? error.context?.faults : undefined).toEqual([
+			expect.objectContaining({ reason: 'extra', path: ['calls', '0', 'extra'] }),
+		])
+		expect(conversation.count).toBe(0)
 	})
 
 	it('refuses non-JSON call arguments before storing a batch', () => {
