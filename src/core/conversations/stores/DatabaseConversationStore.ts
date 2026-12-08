@@ -17,7 +17,7 @@ import { describeSnapshotRefusal } from '../../helpers.js'
  * back on `get` by {@link import('../validators.js').isConversationSnapshot}, so persistence
  * reduces to keyed point-access (`get` / `set` / `delete`) over a {@link TableInterface}. The
  * driver-pluggable twin of the plain-`Map`
- * {@link import('./MemoryConversationStore.js').MemoryConversationStore}, and the exact twin of
+ * {@link import('./InMemoryConversationStore.js').InMemoryConversationStore}, and the exact twin of
  * {@link import('@orkestrel/workspace').DatabaseWorkspaceStore}.
  *
  * @remarks
@@ -28,7 +28,7 @@ import { describeSnapshotRefusal } from '../../helpers.js'
  * {@link import('../Conversation.js').Conversation} — the same seam as
  * {@link import('@orkestrel/workspace').DatabaseWorkspaceStore}. Default driver: memory
  * ({@link import('../factories.js').createDatabaseConversationStore} passes
- * `createMemoryDriver()`), so it also works in memory out of the box; you opt into the
+ * `createInMemoryDriver()`), so it also works in memory out of the box; you opt into the
  * durable plumbing by passing a JSON / SQLite / IndexedDB driver.
  *
  * The {@link ConversationSnapshot} is stored as one opaque JSON column — the table is a row of
@@ -55,9 +55,9 @@ import { describeSnapshotRefusal } from '../../helpers.js'
  * @example
  * ```ts
  * import { createConversation, createDatabaseConversationStore } from '@orkestrel/agent'
- * import { createMemoryDriver } from '@orkestrel/database'
+ * import { createInMemoryDriver } from '@orkestrel/database'
  *
- * const store = createDatabaseConversationStore(createMemoryDriver()) // a durable driver swaps in here
+ * const store = createDatabaseConversationStore(createInMemoryDriver()) // a durable driver swaps in here
  * const conversation = createConversation()
  * conversation.add({ role: 'user', content: 'hello' })
  * await store.set(conversation.snapshot())        // persist the conversation (one JSON column)

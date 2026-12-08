@@ -186,7 +186,7 @@ import {
 	createConversation,
 	createLedger,
 	createMemoManager,
-	createMemoryConversationStore,
+	createInMemoryConversationStore,
 	isConversationError,
 	isConversationSnapshot,
 	isLedgerSnapshot,
@@ -518,7 +518,7 @@ import {
 import type { AgentChunk } from '@src/core'
 import type { ToolContext } from '@orkestrel/tool'
 import type { TokenUsage } from '@orkestrel/budget'
-import { createDatabase, createMemoryDriver } from '@orkestrel/database'
+import { createDatabase, createInMemoryDriver } from '@orkestrel/database'
 import { createWorkspaceManager } from '@orkestrel/workspace'
 import { isRecord, rawShape, seededRandom, stringShape } from '@orkestrel/contract'
 
@@ -1271,7 +1271,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	describe('set → get round-trip (messages + judgments)', () => {
 		it('returns an equal snapshot with messages and judgments intact after set and get', async () => {
 			const { snapshot, got } = await exerciseConversationStoreRoundTrip(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(got).toEqual(snapshot)
@@ -1287,7 +1287,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	describe('upsert (set replaces under the same id)', () => {
 		it('replaces an existing snapshot under the same id on set', async () => {
 			const { second, got } = await exerciseConversationStoreUpsert(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(got).toEqual(second)
@@ -1297,7 +1297,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	describe('delete & absent', () => {
 		it('returns undefined from get after set and delete', async () => {
 			const { before, after } = await exerciseConversationStoreDeleteThenAbsent(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(before).toBeDefined()
@@ -1306,13 +1306,13 @@ describe('conversation-store contract scenarios run against a conforming store',
 
 		it('ignores deleting an absent id without throwing', async () => {
 			await expect(
-				exerciseConversationStoreDeleteAbsent(createMemoryConversationStore),
+				exerciseConversationStoreDeleteAbsent(createInMemoryConversationStore),
 			).resolves.toBeUndefined()
 		})
 
 		it('returns undefined when getting an absent id', async () => {
 			expect(
-				await exerciseConversationStoreGetAbsent(createMemoryConversationStore),
+				await exerciseConversationStoreGetAbsent(createInMemoryConversationStore),
 			).toBeUndefined()
 		})
 	})
@@ -1320,7 +1320,7 @@ describe('conversation-store contract scenarios run against a conforming store',
 	describe('two distinct conversation ids coexist', () => {
 		it('keeps two distinct conversation ids separate without cross-contamination', async () => {
 			const { alpha, beta } = await exerciseConversationStoreTwoIds(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(alpha.before).toEqual(alpha.snapshot)
@@ -2542,7 +2542,7 @@ describe('createRecordedJudge', () => {
 
 describe('plantSnapshotRow', () => {
 	it('stores a row in each named table', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const conversationRow = {
 			id: 'unreadable',
 			snapshot: { id: 'unreadable', messages: 'malformed' },
@@ -4705,7 +4705,7 @@ describe('guide and shared provider/store helpers', () => {
 		expect(admitRelayRequest()).toBe(true)
 
 		const reads = createRecorder<readonly [id: string]>()
-		const memory = createMemoryConversationStore()
+		const memory = createInMemoryConversationStore()
 		const observed = createObservedConversationStore(memory, reads)
 		await observed.set({ id: 'c1', messages: [] })
 		expect(await observed.get('c1')).toEqual({ id: 'c1', messages: [] })

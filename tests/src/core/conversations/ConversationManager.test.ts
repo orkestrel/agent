@@ -11,10 +11,10 @@ import {
 	Conversation,
 	ConversationManager,
 	createDatabaseConversationStore,
-	createMemoryConversationStore,
+	createInMemoryConversationStore,
 	isConversationError,
 } from '@src/core'
-import { createMemoryDriver } from '@orkestrel/database'
+import { createInMemoryDriver } from '@orkestrel/database'
 import { createRecorder, requireValue } from '@orkestrel/test'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import {
@@ -52,7 +52,7 @@ describe('ConversationManager — an id already live', () => {
 	})
 
 	it('refuses a store answering with another conversation', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const manager = new ConversationManager({
 			store: {
 				get: () => Promise.resolve({ id: 'other', messages: [] }),
@@ -292,7 +292,7 @@ describe('ConversationManager — created conversations are independent', () => 
 describe('ConversationManager — durable open / save (the optional store seam)', () => {
 	it('activates an already-registered conversation without a store hit on open(id)', async () => {
 		// The store holds a different 'b', and records every read, so a store-first open would show.
-		const memory = createMemoryConversationStore()
+		const memory = createInMemoryConversationStore()
 		await memory.set({
 			id: 'b',
 			messages: [{ id: 'stored', role: 'user', content: 'stored turn' }],
@@ -313,7 +313,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('refuses a stored system role on open(id)', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		await store.set({
 			id: 'stored',
 			messages: [
@@ -332,7 +332,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('keeps a conversation added under that id while the store read was pending on open(id)', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		await store.set({
 			id: 'a',
 			messages: [{ id: 'stored', role: 'user', content: 'stored turn' }],
@@ -352,7 +352,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('returns the one registered instance for two concurrent open(id) calls', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		await store.set({ id: 'a', messages: [] })
 		const manager = new ConversationManager({ store })
 
@@ -379,7 +379,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('refuses a stored judgment that is not finite on open(id)', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: JUDGMENT_SNAPSHOT.id,
 			snapshot: { ...JUDGMENT_SNAPSHOT, judgments: [{ ...JUDGMENT_RECORD, time: Number.NaN }] },
@@ -393,7 +393,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('refuses a stored row that carries sections on open(id) and leaves the registry unchanged', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'legacy',
 			snapshot: { id: 'legacy', sections: [], messages: [] },
@@ -407,7 +407,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('hydrates messages and judgments from the store on open(id) when missing from the registry', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		// Persist a conversation through one manager.
 		const source = new ConversationManager()
 		const original = seedConversation(source, 'persisted')
@@ -429,7 +429,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('activates the rehydrated conversation when opening into a non-empty registry', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const seed = new ConversationManager()
 		const persisted = seed.add({ id: 'stored' })
 		persisted.add({ role: 'user', content: 'x' })
@@ -445,7 +445,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('returns undefined on open(unknownId) with a store miss', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		expect(await manager.open('never-stored')).toBeUndefined()
 	})
@@ -456,7 +456,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('persists a registered conversation on save(id) so a fresh manager opens it back', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		const conversation = seedConversation(manager, 'doc')
 
@@ -469,7 +469,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('upserts the latest snapshot on re-save with save(id)', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		const conversation = manager.add({ id: 'evolving' })
 		conversation.add({ role: 'user', content: 'one' })
@@ -490,7 +490,7 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 	})
 
 	it('returns false when saving an unknown id with a store', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const manager = new ConversationManager({ store })
 		expect(await manager.save('missing')).toBe(false)
 	})

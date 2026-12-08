@@ -651,7 +651,7 @@ export interface MemoManagerInterface {
  * @remarks
  * The store keeps the whole memo set, every revision oldest first, as one snapshot per id, as
  * every fleet store keeps one value per id: the in-memory
- * {@link import('./stores/MemoryMemoStore.js').MemoryMemoStore} and its driver-pluggable twin
+ * {@link import('./stores/InMemoryMemoStore.js').InMemoryMemoStore} and its driver-pluggable twin
  * {@link import('./stores/DatabaseMemoStore.js').DatabaseMemoStore} (the snapshot as one opaque
  * JSON column) share this one interface. Restoring is a caller concern: a host passes a resolved
  * snapshot to `createMemoManager({ snapshot })`.

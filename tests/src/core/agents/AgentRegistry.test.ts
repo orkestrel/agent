@@ -9,7 +9,7 @@ import {
 	BUILTIN_NOTES,
 	createAgentRegistry,
 	createAuthority,
-	createMemoryConversationStore,
+	createInMemoryConversationStore,
 	isAgentError,
 	isConversationError,
 } from '@src/core'
@@ -687,7 +687,7 @@ describe('AgentRegistry — build isolation & immutability', () => {
 
 describe('AgentRegistry — conversation store seam', () => {
 	it('threads a store-backed conversation manager into every built agent — save persists, retrievable through store.get', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
 			store,
@@ -704,7 +704,7 @@ describe('AgentRegistry — conversation store seam', () => {
 	})
 
 	it('gives two builds distinct conversation ids in the same shared store — no collision', () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
 			store,
@@ -715,7 +715,7 @@ describe('AgentRegistry — conversation store seam', () => {
 	})
 
 	it('stays synchronous on build even when a store is configured (no hydration on build)', async () => {
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
 			store,

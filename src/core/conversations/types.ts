@@ -362,7 +362,7 @@ export interface ConversationSnapshot {
  * The store persists the {@link ConversationSnapshot} — the self-contained, pure-JSON conversation
  * state — so a JSON / SQLite / IndexedDB backend swaps in without touching the manager or the
  * conversation: the in-memory default
- * {@link import('./stores/MemoryConversationStore.js').MemoryConversationStore} and its
+ * {@link import('./stores/InMemoryConversationStore.js').InMemoryConversationStore} and its
  * driver-pluggable twin
  * {@link import('./stores/DatabaseConversationStore.js').DatabaseConversationStore} (the
  * snapshot as one opaque JSON column) share this one interface. Hydration is not a store concern

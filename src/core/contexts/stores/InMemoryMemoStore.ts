@@ -3,7 +3,7 @@ import type { MemoSnapshot, MemoStoreInterface } from '../types.js'
 /**
  * Implements the {@link MemoStoreInterface} in memory — a process-lifetime map of
  * {@link MemoSnapshot} records keyed by memo set id, the store
- * {@link import('../factories.js').createMemoryMemoStore} builds.
+ * {@link import('../factories.js').createInMemoryMemoStore} builds.
  *
  * @remarks
  * The snapshot is plain JSON data, so the memory tier needs no encoding. A stored set lives until
@@ -21,9 +21,9 @@ import type { MemoSnapshot, MemoStoreInterface } from '../types.js'
  *
  * @example
  * ```ts
- * import { createMemoManager, createMemoryMemoStore } from '@orkestrel/agent'
+ * import { createMemoManager, createInMemoryMemoStore } from '@orkestrel/agent'
  *
- * const store = createMemoryMemoStore()
+ * const store = createInMemoryMemoStore()
  * const memos = createMemoManager({ id: 'ada' })
  * memos.add({ name: 'tone', description: 'Prefers short replies.', content: 'Answer briefly.' })
  * await store.set(memos.snapshot())   // store the memo set
@@ -31,7 +31,7 @@ import type { MemoSnapshot, MemoStoreInterface } from '../types.js'
  * await store.delete('ada')           // drop it
  * ```
  */
-export class MemoryMemoStore implements MemoStoreInterface {
+export class InMemoryMemoStore implements MemoStoreInterface {
 	// Every stored set by id. Replaced on every change rather than mutated in place.
 	#snapshots: ReadonlyMap<string, MemoSnapshot> = new Map()
 

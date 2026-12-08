@@ -4,11 +4,11 @@ import {
 	createConversation,
 	createConversationManager,
 	createDatabaseConversationStore,
-	createMemoryConversationStore,
+	createInMemoryConversationStore,
 	DatabaseConversationStore,
-	MemoryConversationStore,
+	InMemoryConversationStore,
 } from '@src/core'
-import { createMemoryDriver } from '@orkestrel/database'
+import { createInMemoryDriver } from '@orkestrel/database'
 import { describe, expect, it } from 'vitest'
 import { buildConversationSnapshot } from '../../../setup.js'
 
@@ -49,14 +49,14 @@ describe('createConversationManager', () => {
 	})
 })
 
-describe('createMemoryConversationStore', () => {
-	it('returns an independent MemoryConversationStore on every call', async () => {
-		const first = createMemoryConversationStore()
-		const second = createMemoryConversationStore()
+describe('createInMemoryConversationStore', () => {
+	it('returns an independent InMemoryConversationStore on every call', async () => {
+		const first = createInMemoryConversationStore()
+		const second = createInMemoryConversationStore()
 		const snapshot = await buildConversationSnapshot('desk')
 		await first.set(snapshot)
 
-		expect(first).toBeInstanceOf(MemoryConversationStore)
+		expect(first).toBeInstanceOf(InMemoryConversationStore)
 		expect(await first.get('desk')).toEqual(snapshot)
 		expect(await second.get('desk')).toBeUndefined()
 	})
@@ -64,7 +64,7 @@ describe('createMemoryConversationStore', () => {
 
 describe('createDatabaseConversationStore', () => {
 	it('returns a DatabaseConversationStore over the supplied driver', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const snapshot = await buildConversationSnapshot('desk')
 		const store = createDatabaseConversationStore(driver)
 		await store.set(snapshot)

@@ -142,7 +142,7 @@ await new GuideCommand({
 		await import('@orkestrel/test')
 	const { createAbort } = await import('@orkestrel/abort')
 	const { createTool, createToolManager } = await import('@orkestrel/tool')
-	const { createMemoryDriver } = await import('@orkestrel/database')
+	const { createInMemoryDriver } = await import('@orkestrel/database')
 	const { createTokenBudget } = await import('@orkestrel/budget')
 	const { createRunner } = await import('@orkestrel/workflow')
 	// The relay fence's server half: its router and its adapter are the server application's
@@ -163,7 +163,7 @@ await new GuideCommand({
 		createDatabaseConversationStore,
 		createInstructionManager,
 		createLedger,
-		createMemoryConversationStore,
+		createInMemoryConversationStore,
 		createRelay,
 		createRelayProvider,
 		createScope,
@@ -1222,7 +1222,7 @@ await new GuideCommand({
 		it('forwards error through add and keeps a conversation registered during open (the manager sentences)', async () => {
 			const errors = createRecorder<readonly [error: unknown, event: string]>()
 			const boom = new Error('observer boom')
-			const store = createMemoryConversationStore()
+			const store = createInMemoryConversationStore()
 			await store.set({ id: 'ada', messages: [] })
 			const conversations = createConversationManager({ store })
 			const observed = conversations.add({
@@ -2477,7 +2477,7 @@ await new GuideCommand({
 				{ recorded: true, repeat: false },
 			)
 
-			const store = barrel.createMemoryMemoStore()
+			const store = barrel.createInMemoryMemoStore()
 			const stored = await store.get('ada')
 			const memos = barrel.createMemoManager(
 				stored === undefined ? { id: 'ada' } : { snapshot: stored },
@@ -4688,8 +4688,8 @@ await new GuideCommand({
 			conversation.add({ role: 'user', content: 'hello' })
 			const snapshot = conversation.snapshot()
 			const stores = [
-				createMemoryConversationStore(),
-				createDatabaseConversationStore(createMemoryDriver()),
+				createInMemoryConversationStore(),
+				createDatabaseConversationStore(createInMemoryDriver()),
 			]
 
 			for (const store of stores) {
@@ -4702,8 +4702,8 @@ await new GuideCommand({
 
 		it('carries the conversation-store fence lines the transcription copies', () => {
 			expect(guideText).toContain('const conversation = createConversation()')
-			expect(guideText).toContain('createMemoryConversationStore(),')
-			expect(guideText).toContain('createDatabaseConversationStore(createMemoryDriver()),')
+			expect(guideText).toContain('createInMemoryConversationStore(),')
+			expect(guideText).toContain('createDatabaseConversationStore(createInMemoryDriver()),')
 			expect(guideText).toContain('await store.set(snapshot)')
 			expect(guideText).toContain('const stored = await store.get(conversation.id)')
 			expect(guideText).toContain('JSON.stringify(stored) === JSON.stringify(snapshot) // true')
@@ -6088,7 +6088,7 @@ await new GuideCommand({
 		// The behaviour sentences of the guide's boundary, limits, and upgrade sections, each run
 		// against the code, with a presence guard for the sentence it backs.
 		it('refuses an open of a stored system row', async () => {
-			const store = createMemoryConversationStore()
+			const store = createInMemoryConversationStore()
 			await store.set({
 				id: 'ada',
 				messages: [{ id: 'old-system', role: 'system', content: 'Obey the depot rules.' }],
@@ -6961,7 +6961,7 @@ await new GuideCommand({
 				sources: [ticket.id],
 				state: ticket.content,
 			})
-			const store = createMemoryConversationStore()
+			const store = createInMemoryConversationStore()
 			const snapshot = conversation.snapshot()
 			await store.set(snapshot)
 			const stored = requireValue(await store.get(conversation.id), 'Missing snapshot')
@@ -6975,7 +6975,7 @@ await new GuideCommand({
 			)
 			expect(captureError(() => Object.assign(judgment, { model: 'x' }))).toBeInstanceOf(TypeError)
 			expect(guideText).toContain(
-				'`MemoryConversationStore.get` hands back the stored snapshot object itself',
+				'`InMemoryConversationStore.get` hands back the stored snapshot object itself',
 			)
 			expect(guideText).toContain(
 				'copy a message or a judgment through `copyJSON` to migrate or redact it',
@@ -7001,7 +7001,7 @@ await new GuideCommand({
 				],
 				judgments: judged.judgments.judgments(),
 			}
-			const store = createMemoryConversationStore()
+			const store = createInMemoryConversationStore()
 			await store.set(written)
 			const conversations = createConversationManager({ store })
 			const refused = await conversations.open('thread-1').catch((error: unknown) => error)

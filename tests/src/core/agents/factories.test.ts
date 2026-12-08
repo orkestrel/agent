@@ -43,7 +43,7 @@ import {
 	memoToolShape,
 	rememberToolShape,
 } from '@src/core'
-import { createMemoryQueueStore, isQueueError } from '@orkestrel/queue'
+import { createInMemoryQueueStore, isQueueError } from '@orkestrel/queue'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import {
 	AGENT_JOB_SHAPE,
@@ -358,7 +358,7 @@ describe('createAgentQueue — durability (serializable jobs survive a restart)'
 	})
 
 	it('round-trips a stored agent job in a memory queue store', async () => {
-		const store = createMemoryQueueStore(AGENT_JOB_SHAPE)
+		const store = createInMemoryQueueStore(AGENT_JOB_SHAPE)
 		const input: AgentJobInput = { provider: 'main', messages: [{ role: 'user', content: 'hi' }] }
 		await store.save({ id: 'job-1', input, attempts: 0 })
 		const loaded = await store.load()
@@ -668,7 +668,7 @@ describe('createAgentQueue — durability, extended', () => {
 			recorded: true,
 		})
 		const registry = createAgentRegistry({ providers: { main: provider } })
-		const store = createMemoryQueueStore(AGENT_JOB_SHAPE)
+		const store = createInMemoryQueueStore(AGENT_JOB_SHAPE)
 		// Simulate a crash that left one outstanding row in the store.
 		const outstanding: AgentJobInput = {
 			provider: 'main',
@@ -758,7 +758,7 @@ describe('createAgentQueue — durability, extended', () => {
 		// only registered provider is never invoked by the doomed job.
 		const provider = createScriptedProvider([{ content: 'never' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
-		const store = createMemoryQueueStore(AGENT_JOB_SHAPE)
+		const store = createInMemoryQueueStore(AGENT_JOB_SHAPE)
 		const doomed: AgentJobInput = { provider: 'ghost', messages: [{ role: 'user', content: 'x' }] }
 		await store.save({ id: 'job-x', input: doomed, attempts: 0 })
 		const queue = createAgentQueue({ registry, store })
@@ -1031,7 +1031,7 @@ describe("createAgentQueue — jobs over one registry's shared pools", () => {
 		const enqueued = createDurableFixture(turns)
 		await createAgentQueue({ registry: enqueued.registry }).enqueue(job)
 		const restored = createDurableFixture(turns)
-		const store = createMemoryQueueStore(createDurableStoreShape())
+		const store = createInMemoryQueueStore(createDurableStoreShape())
 		await store.save({ id: 'job-1', input: job, attempts: 0 })
 		const queue = createAgentQueue({ registry: restored.registry, store })
 		const succeeded = waitForEvent<QueueEventMap<AgentResult>['success']>(

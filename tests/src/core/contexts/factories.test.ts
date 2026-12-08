@@ -6,7 +6,7 @@ import {
 	createInstruction,
 	createInstructionManager,
 	createMemoManager,
-	createMemoryMemoStore,
+	createInMemoryMemoStore,
 	createScope,
 	createScopeManager,
 	createSkillManager,
@@ -17,7 +17,7 @@ import {
 	ScopeManager,
 	SkillManager,
 } from '@src/core'
-import { createMemoryDriver } from '@orkestrel/database'
+import { createInMemoryDriver } from '@orkestrel/database'
 import { describe, expect, it } from 'vitest'
 import { createRecorder } from '@orkestrel/test'
 import { buildMemoSnapshot, MEMO_STORE_FACTORIES } from '../../../setup.js'
@@ -270,10 +270,10 @@ describe.each(MEMO_STORE_FACTORIES)('%s memo store', (_label, create) => {
 	})
 })
 
-describe('createMemoryMemoStore', () => {
+describe('createInMemoryMemoStore', () => {
 	it('returns an independent store per call', async () => {
-		const first = createMemoryMemoStore()
-		const second = createMemoryMemoStore()
+		const first = createInMemoryMemoStore()
+		const second = createInMemoryMemoStore()
 
 		await first.set(buildMemoSnapshot(4, 'ada'))
 
@@ -283,7 +283,7 @@ describe('createMemoryMemoStore', () => {
 
 describe('createDatabaseMemoStore', () => {
 	it('stores through the supplied driver', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const snapshot = buildMemoSnapshot(4, 'ada')
 
 		await createDatabaseMemoStore(driver).set(snapshot)

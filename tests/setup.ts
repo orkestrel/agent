@@ -414,7 +414,7 @@ import {
 	createConversation,
 	createDatabaseMemoStore,
 	createMemoManager,
-	createMemoryMemoStore,
+	createInMemoryMemoStore,
 	createScope,
 	createSkillManager,
 	InstructionManager,
@@ -5820,7 +5820,7 @@ export function buildMemoSnapshot(count: number, id = 'ada'): MemoSnapshot {
 /** Lists each memo store factory the memo store contract runs, with its label. */
 export const MEMO_STORE_FACTORIES: ReadonlyArray<readonly [string, () => MemoStoreInterface]> =
 	Object.freeze([
-		['MemoryMemoStore', createMemoryMemoStore],
+		['InMemoryMemoStore', createInMemoryMemoStore],
 		['DatabaseMemoStore', createDatabaseMemoStore],
 	])
 

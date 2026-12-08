@@ -1,11 +1,11 @@
-import { createMemoManager, MemoryMemoStore } from '@src/core'
+import { createMemoManager, InMemoryMemoStore } from '@src/core'
 import { requireValue, roundTripJSON } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
 import { buildMemoSnapshot } from '../../../../setup.js'
 
-describe('MemoryMemoStore', () => {
+describe('InMemoryMemoStore', () => {
 	it('restores a manager from a stored set', async () => {
-		const store = new MemoryMemoStore()
+		const store = new InMemoryMemoStore()
 		const stored = buildMemoSnapshot(4, 'ada')
 		await store.set(stored)
 
@@ -20,7 +20,7 @@ describe('MemoryMemoStore', () => {
 	})
 
 	it('holds a set that survives JSON', async () => {
-		const store = new MemoryMemoStore()
+		const store = new InMemoryMemoStore()
 		await store.set(buildMemoSnapshot(4, 'ada'))
 
 		const stored = requireValue(await store.get('ada'), 'the stored memo set')
@@ -29,7 +29,7 @@ describe('MemoryMemoStore', () => {
 	})
 
 	it('returns the object it was given', async () => {
-		const store = new MemoryMemoStore()
+		const store = new InMemoryMemoStore()
 		const stored = buildMemoSnapshot(2, 'ada')
 		await store.set(stored)
 

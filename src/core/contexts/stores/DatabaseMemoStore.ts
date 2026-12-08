@@ -17,7 +17,7 @@ import { describeSnapshotRefusal } from '../../helpers.js'
  * JSON, SQLite, IndexedDB) is chosen by whoever builds it (the factories), so a JSON / SQLite /
  * IndexedDB backend swaps in without touching the
  * {@link import('../memos/MemoManager.js').MemoManager}. Default driver: memory
- * ({@link import('../factories.js').createDatabaseMemoStore} passes `createMemoryDriver()`), so it
+ * ({@link import('../factories.js').createDatabaseMemoStore} passes `createInMemoryDriver()`), so it
  * also works in memory out of the box; pass a JSON / SQLite / IndexedDB driver for a durable store.
  *
  * The {@link MemoSnapshot} is stored as one opaque JSON column — the table is a row of
@@ -37,9 +37,9 @@ import { describeSnapshotRefusal } from '../../helpers.js'
  * @example
  * ```ts
  * import { createDatabaseMemoStore, createMemoManager } from '@orkestrel/agent'
- * import { createMemoryDriver } from '@orkestrel/database'
+ * import { createInMemoryDriver } from '@orkestrel/database'
  *
- * const store = createDatabaseMemoStore(createMemoryDriver()) // a durable driver swaps in here
+ * const store = createDatabaseMemoStore(createInMemoryDriver()) // a durable driver swaps in here
  * const memos = createMemoManager({ id: 'ada' })
  * memos.add({ name: 'tone', description: 'Prefers short replies.', content: 'Answer briefly.' })
  * await store.set(memos.snapshot())   // store the memo set (one JSON column)

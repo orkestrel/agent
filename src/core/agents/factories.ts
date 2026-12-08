@@ -235,7 +235,7 @@ export function createAgentRegistry(options: AgentRegistryOptions): AgentRegistr
  * - **Durable + serializable.** Because `AgentJobInput` is JSON-serializable, a `store`
  *   persists outstanding jobs; `restore()` re-enqueues them and the `registry` rehydrates the
  *   live pieces from the names. A job survives a crash only through a store whose rows outlive
- *   the process (for example `createDatabaseQueueStore`); a `createMemoryQueueStore` row is
+ *   the process (for example `createDatabaseQueueStore`); a `createInMemoryQueueStore` row is
  *   gone when the process exits.
  * - **Partial policy.** A partial result throws an
  *   {@link import('./errors.js').AgentJobError} by default, so a job cancelled by its

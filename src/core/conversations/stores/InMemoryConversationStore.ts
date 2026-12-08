@@ -3,14 +3,14 @@ import type { ConversationSnapshot, ConversationStoreInterface } from '../types.
 /**
  * Implements the {@link ConversationStoreInterface} in memory — a process-lifetime `Map` of
  * {@link ConversationSnapshot} records keyed by conversation id, the default store
- * {@link import('../factories.js').createMemoryConversationStore} builds and the default
+ * {@link import('../factories.js').createInMemoryConversationStore} builds and the default
  * backing for `open` / `save`. The exact twin of
- * {@link import('@orkestrel/workspace').MemoryWorkspaceStore}.
+ * {@link import('@orkestrel/workspace').InMemoryWorkspaceStore}.
  *
  * @remarks
  * A plain `Map<string, ConversationSnapshot>` — the snapshot is already pure,
  * self-contained JSON, so no encoding is needed for the memory tier. Like the
- * {@link import('@orkestrel/workspace').MemoryWorkspaceStore} it twins,
+ * {@link import('@orkestrel/workspace').InMemoryWorkspaceStore} it twins,
  * there is no idle-TTL and no eviction: a persisted conversation lives until an explicit `delete`. A
  * durable backend (JSON / SQLite / IndexedDB) swaps in through the same interface without touching
  * the {@link import('../ConversationManager.js').ConversationManager} or the
@@ -32,9 +32,9 @@ import type { ConversationSnapshot, ConversationStoreInterface } from '../types.
  *
  * @example
  * ```ts
- * import { createConversation, createMemoryConversationStore } from '@orkestrel/agent'
+ * import { createConversation, createInMemoryConversationStore } from '@orkestrel/agent'
  *
- * const store = createMemoryConversationStore()
+ * const store = createInMemoryConversationStore()
  * const conversation = createConversation()
  * conversation.add({ role: 'user', content: 'hello' })
  * await store.set(conversation.snapshot())   // persist the conversation
@@ -42,7 +42,7 @@ import type { ConversationSnapshot, ConversationStoreInterface } from '../types.
  * await store.delete(conversation.id)        // drop it
  * ```
  */
-export class MemoryConversationStore implements ConversationStoreInterface {
+export class InMemoryConversationStore implements ConversationStoreInterface {
 	readonly #snapshots = new Map<string, ConversationSnapshot>()
 
 	/**

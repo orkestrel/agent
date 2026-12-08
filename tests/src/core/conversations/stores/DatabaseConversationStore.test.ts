@@ -1,6 +1,6 @@
 import { isConversationError } from '@src/core'
 import { createDatabaseConversationStore } from '@src/core'
-import { createMemoryDriver } from '@orkestrel/database'
+import { createInMemoryDriver } from '@orkestrel/database'
 import { createDatabaseWorkspaceStore, createWorkspace } from '@orkestrel/workspace'
 import { describe, expect, it } from 'vitest'
 import {
@@ -20,9 +20,9 @@ import {
 } from '../../../../setup.js'
 
 // src/core/conversations/stores/DatabaseConversationStore.ts — the durable, driver-pluggable
-// twin of the plain-Map MemoryConversationStore behind the ConversationStoreInterface seam (get /
+// twin of the plain-Map InMemoryConversationStore behind the ConversationStoreInterface seam (get /
 // set / delete, async, keyed by a snapshot's own id). It persists the ConversationSnapshot as ONE
-// OPAQUE JSON column over a `databases` table (driver default = createMemoryDriver), narrowing the
+// OPAQUE JSON column over a `databases` table (driver default = createInMemoryDriver), narrowing the
 // column back to a ConversationSnapshot on `get` (the total boundary guard). Exercised over a REAL
 // memory driver, with REAL ConversationSnapshot values (NO mocks) — a real conversation's
 // messages and judgments.
@@ -36,7 +36,7 @@ import {
 // driver, and sibling-store non-collision.
 describe('DatabaseConversationStore', () => {
 	it('refuses an out-of-range noul row without overwriting it', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: JUDGMENT_SNAPSHOT.id,
 			snapshot: {
@@ -56,14 +56,14 @@ describe('DatabaseConversationStore', () => {
 	})
 	it('preserves judgment answers, refusals, and recorded times on round trip', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
-			() => createDatabaseConversationStore(createMemoryDriver()),
+			() => createDatabaseConversationStore(createInMemoryDriver()),
 			async () => JUDGMENT_SNAPSHOT,
 		)
 		expect(got).toEqual(JUDGMENT_SNAPSHOT)
 	})
 
 	it('refuses a malformed judgments member read from its real table', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: JUDGMENT_SNAPSHOT.id,
 			snapshot: { ...JUDGMENT_SNAPSHOT, judgments: [{ id: 'broken' }] },
@@ -75,7 +75,7 @@ describe('DatabaseConversationStore', () => {
 	describe('set → get round-trip (messages + judgments)', () => {
 		it('returns an equal snapshot with messages and judgments intact after set and get', async () => {
 			const { snapshot, got } = await exerciseConversationStoreRoundTrip(
-				() => createDatabaseConversationStore(createMemoryDriver()),
+				() => createDatabaseConversationStore(createInMemoryDriver()),
 				buildConversationSnapshot,
 			)
 			// The retrieved snapshot deep-equals what was stored (the durable payload survives intact).
@@ -93,7 +93,7 @@ describe('DatabaseConversationStore', () => {
 	describe('upsert (set replaces under the same id)', () => {
 		it('replaces an existing snapshot under the same id on set', async () => {
 			const { second, got } = await exerciseConversationStoreUpsert(
-				() => createDatabaseConversationStore(createMemoryDriver()),
+				() => createDatabaseConversationStore(createInMemoryDriver()),
 				buildConversationSnapshot,
 			)
 			expect(got).toEqual(second)
@@ -103,7 +103,7 @@ describe('DatabaseConversationStore', () => {
 	describe('delete & absent', () => {
 		it('returns undefined from get after set and delete', async () => {
 			const { before, after } = await exerciseConversationStoreDeleteThenAbsent(
-				() => createDatabaseConversationStore(createMemoryDriver()),
+				() => createDatabaseConversationStore(createInMemoryDriver()),
 				buildConversationSnapshot,
 			)
 			expect(before).toBeDefined()
@@ -113,7 +113,7 @@ describe('DatabaseConversationStore', () => {
 		it('ignores deleting an absent id without throwing', async () => {
 			await expect(
 				exerciseConversationStoreDeleteAbsent(() =>
-					createDatabaseConversationStore(createMemoryDriver()),
+					createDatabaseConversationStore(createInMemoryDriver()),
 				),
 			).resolves.toBeUndefined()
 		})
@@ -121,7 +121,7 @@ describe('DatabaseConversationStore', () => {
 		it('returns undefined when getting an absent id', async () => {
 			expect(
 				await exerciseConversationStoreGetAbsent(() =>
-					createDatabaseConversationStore(createMemoryDriver()),
+					createDatabaseConversationStore(createInMemoryDriver()),
 				),
 			).toBeUndefined()
 		})
@@ -130,7 +130,7 @@ describe('DatabaseConversationStore', () => {
 	describe('two distinct conversation ids coexist', () => {
 		it('keeps two distinct conversation ids separate without cross-contamination', async () => {
 			const { alpha, beta } = await exerciseConversationStoreTwoIds(
-				() => createDatabaseConversationStore(createMemoryDriver()),
+				() => createDatabaseConversationStore(createInMemoryDriver()),
 				buildConversationSnapshot,
 			)
 			expect(alpha.before).toEqual(alpha.snapshot)
@@ -143,7 +143,7 @@ describe('DatabaseConversationStore', () => {
 
 	it('preserves a snapshot whose call arguments nest arbitrary keys, arrays, and nulls', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
-			() => createDatabaseConversationStore(createMemoryDriver()),
+			() => createDatabaseConversationStore(createInMemoryDriver()),
 			async () => NESTED_SNAPSHOT,
 		)
 		expect(got).toEqual(NESTED_SNAPSHOT)
@@ -154,7 +154,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 	it('round-trips over the default memory driver without an explicit driver argument', async () => {
 		// The default-driver factory overload (no arg) builds an equivalent memory-backed store, so
 		// the same set → get round-trip holds — the ConversationStoreInterface seam is driver-agnostic.
-		const store = createDatabaseConversationStore() // driver defaults to createMemoryDriver()
+		const store = createDatabaseConversationStore() // driver defaults to createInMemoryDriver()
 		const snapshot = await buildConversationSnapshot()
 
 		await store.set(snapshot)
@@ -165,7 +165,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 		// A snapshot written through one store instance is readable through a DISTINCT store
 		// instance over the SAME driver — the row persists in the shared backend, not in the store
 		// object. (The memory driver's table is the durable seam a real DB would be.)
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const writer = createDatabaseConversationStore(driver)
 		const snapshot = await buildConversationSnapshot('shared')
 		await writer.set(snapshot)
@@ -180,7 +180,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 		// (the shape a real chat template would otherwise render). The isMessage guard rejects
 		// it at the read boundary, so the store throws: reading it as absent would let a fresh
 		// thread overwrite the row, and replaying it would render the poisoned call.
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'poisoned',
 			snapshot: {
@@ -196,7 +196,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 
 	it('reads back a tool message naming its call beside one saved without call', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
-			() => createDatabaseConversationStore(createMemoryDriver()),
+			() => createDatabaseConversationStore(createInMemoryDriver()),
 			async () => TOOL_SNAPSHOT,
 		)
 		expect(got).toEqual(TOOL_SNAPSHOT)
@@ -205,7 +205,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 	})
 
 	it('throws SNAPSHOT from get when a tampered row carries a non-string call', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'poisoned',
 			snapshot: {
@@ -224,7 +224,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 		// key space would make one read back the other's snapshot (or nothing). A memory driver
 		// serves the schema of the database that opened it last, and keeps every table's rows
 		// across opens, so each step opens a fresh store over the shared driver.
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const conversation = await buildConversationSnapshot('shared')
 		const workspace = createWorkspace({ id: 'shared' }).snapshot()
 
@@ -239,7 +239,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 	})
 
 	it('throws SNAPSHOT from get when a row snapshot names another id and leaves the absent id undefined', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const snapshot = await buildConversationSnapshot('b')
 		await plantSnapshotRow(driver, 'conversations', { id: 'a', snapshot })
 		const store = createDatabaseConversationStore(driver)
@@ -253,7 +253,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 	it.each([Number.NaN, Number.POSITIVE_INFINITY])(
 		'throws SNAPSHOT from get for judgment time %s before hydration',
 		async (time) => {
-			const driver = createMemoryDriver()
+			const driver = createInMemoryDriver()
 			await plantSnapshotRow(driver, 'conversations', {
 				id: JUDGMENT_SNAPSHOT.id,
 				snapshot: { ...JUDGMENT_SNAPSHOT, judgments: [{ ...JUDGMENT_RECORD, time }] },
@@ -270,7 +270,7 @@ describe('DatabaseConversationStore — driver overloads & durability', () => {
 
 describe('DatabaseConversationStore — a present row that fails the guard throws', () => {
 	it('names the id, the key, the table, and store.delete when a row carries sections', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'c1',
 			snapshot: { id: 'c1', sections: [], messages: [] },
@@ -289,7 +289,7 @@ describe('DatabaseConversationStore — a present row that fails the guard throw
 	})
 
 	it('throws on a row that names another id, and still deletes it', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'conversations', {
 			id: 'c1',
 			snapshot: { id: 'c2', messages: [] },
@@ -302,12 +302,12 @@ describe('DatabaseConversationStore — a present row that fails the guard throw
 	})
 
 	it('resolves undefined only for a missing row', async () => {
-		const store = createDatabaseConversationStore(createMemoryDriver())
+		const store = createDatabaseConversationStore(createInMemoryDriver())
 		expect(await store.get('absent')).toBeUndefined()
 	})
 
 	it('writes nothing for a malformed snapshot', async () => {
-		const store = createDatabaseConversationStore(createMemoryDriver())
+		const store = createDatabaseConversationStore(createInMemoryDriver())
 		const malformed = { id: 'c1', messages: [], summary: 'x' }
 		const error = await Reflect.apply(store.set, store, [malformed]).catch(
 			(caught: unknown) => caught,

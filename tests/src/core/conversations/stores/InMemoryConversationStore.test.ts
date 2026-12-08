@@ -1,4 +1,4 @@
-import { createMemoryConversationStore } from '@src/core'
+import { createInMemoryConversationStore } from '@src/core'
 import { roundTripJSON } from '@orkestrel/test'
 import { requireValue } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
@@ -15,7 +15,7 @@ import {
 	JUDGMENT_SNAPSHOT,
 } from '../../../../setup.js'
 
-// The C-c MemoryConversationStore — the in-memory default behind the ConversationStoreInterface
+// The C-c InMemoryConversationStore — the in-memory default behind the ConversationStoreInterface
 // persistence seam (get / set / delete, async, keyed by a snapshot's own id). It persists the
 // ConversationSnapshot (the self-contained, pure-JSON conversation state) UNCHANGED. REAL data only
 // — a real Conversation's `snapshot()` carrying BOTH messages AND a judgment, NO mocks.
@@ -28,10 +28,10 @@ import {
 // returns, keeping only its TWIN-SPECIFIC blocks: the JSON driver-swap-parity round-trip and the
 // tool-message round-trip. The snapshot and message guards live in
 // tests/src/core/conversations/validators.test.ts, beside their module.
-describe('MemoryConversationStore', () => {
+describe('InMemoryConversationStore', () => {
 	it('persists judgment answers, refusals, and recorded times', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
-			createMemoryConversationStore,
+			createInMemoryConversationStore,
 			async () => JUDGMENT_SNAPSHOT,
 		)
 		expect(got).toEqual(JUDGMENT_SNAPSHOT)
@@ -39,7 +39,7 @@ describe('MemoryConversationStore', () => {
 	describe('set and get round-trip (messages + judgments)', () => {
 		it('returns an equal snapshot from set then get (messages + judgments survive)', async () => {
 			const { snapshot, got } = await exerciseConversationStoreRoundTrip(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			// The retrieved snapshot deep-equals what was stored (the durable payload survives intact).
@@ -57,7 +57,7 @@ describe('MemoryConversationStore', () => {
 	describe('upsert (set replaces under the same id)', () => {
 		it('replaces an existing snapshot under the same id on set', async () => {
 			const { second, got } = await exerciseConversationStoreUpsert(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(got).toEqual(second)
@@ -67,7 +67,7 @@ describe('MemoryConversationStore', () => {
 	describe('delete and absent', () => {
 		it('returns undefined after set then delete then get', async () => {
 			const { before, after } = await exerciseConversationStoreDeleteThenAbsent(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(before).toBeDefined()
@@ -76,13 +76,13 @@ describe('MemoryConversationStore', () => {
 
 		it('ignores deleting an absent id without throwing', async () => {
 			await expect(
-				exerciseConversationStoreDeleteAbsent(createMemoryConversationStore),
+				exerciseConversationStoreDeleteAbsent(createInMemoryConversationStore),
 			).resolves.toBeUndefined()
 		})
 
 		it('returns undefined for get of an absent id', async () => {
 			expect(
-				await exerciseConversationStoreGetAbsent(createMemoryConversationStore),
+				await exerciseConversationStoreGetAbsent(createInMemoryConversationStore),
 			).toBeUndefined()
 		})
 	})
@@ -90,7 +90,7 @@ describe('MemoryConversationStore', () => {
 	describe('two distinct conversation ids', () => {
 		it('coexists across two distinct conversation ids without cross-contamination', async () => {
 			const { alpha, beta } = await exerciseConversationStoreTwoIds(
-				createMemoryConversationStore,
+				createInMemoryConversationStore,
 				buildConversationSnapshot,
 			)
 			expect(alpha.before).toEqual(alpha.snapshot)
@@ -102,11 +102,11 @@ describe('MemoryConversationStore', () => {
 	})
 })
 
-describe('MemoryConversationStore JSON driver-swap parity', () => {
+describe('InMemoryConversationStore JSON driver-swap parity', () => {
 	it('survives JSON.stringify and JSON.parse identically on the retrieved snapshot', async () => {
 		// After `set`, the retrieved payload must survive a full JSON round-trip, so it persists
 		// unchanged across ANY JSON / SQLite / IndexedDB backend.
-		const store = createMemoryConversationStore()
+		const store = createInMemoryConversationStore()
 		const snapshot = await buildConversationSnapshot()
 
 		await store.set(snapshot)
@@ -117,10 +117,10 @@ describe('MemoryConversationStore JSON driver-swap parity', () => {
 	})
 })
 
-describe('MemoryConversationStore — tool messages with and without call', () => {
+describe('InMemoryConversationStore — tool messages with and without call', () => {
 	it('round-trips a tool message naming its call beside one saved without call', async () => {
 		const { got } = await exerciseConversationStoreRoundTrip(
-			createMemoryConversationStore,
+			createInMemoryConversationStore,
 			async () => TOOL_SNAPSHOT,
 		)
 		expect(got).toEqual(TOOL_SNAPSHOT)

@@ -1,6 +1,6 @@
 import { isContextError } from '@src/core'
 import { createDatabaseConversationStore, createDatabaseMemoStore } from '@src/core'
-import { createMemoryDriver } from '@orkestrel/database'
+import { createInMemoryDriver } from '@orkestrel/database'
 import { describe, expect, it } from 'vitest'
 import {
 	buildConversationSnapshot,
@@ -19,7 +19,7 @@ describe('DatabaseMemoStore', () => {
 
 		const reads = await Promise.all(
 			rows.map(async ([, snapshot]) => {
-				const driver = createMemoryDriver()
+				const driver = createInMemoryDriver()
 				await plantSnapshotRow(driver, 'memos', { id: 'ada', snapshot })
 				await plantSnapshotRow(driver, 'memos', { id: 'c', snapshot: control })
 				const store = createDatabaseMemoStore(driver)
@@ -35,7 +35,7 @@ describe('DatabaseMemoStore', () => {
 	})
 
 	it('refuses a foreign-id row, and an absent row stays absent', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const control = buildMemoSnapshot(2, 'c')
 		await plantSnapshotRow(driver, 'memos', { id: 'a', snapshot: buildMemoSnapshot(2, 'b') })
 		await plantSnapshotRow(driver, 'memos', { id: 'c', snapshot: control })
@@ -49,7 +49,7 @@ describe('DatabaseMemoStore', () => {
 	})
 
 	it('keeps one id apart from conversations', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		const memos = buildMemoSnapshot(2, 'shared')
 		const conversation = await buildConversationSnapshot('shared')
 		await createDatabaseMemoStore(driver).set(memos)
@@ -65,7 +65,7 @@ describe('DatabaseMemoStore', () => {
 	})
 
 	it('reads a copy of the stored set', async () => {
-		const store = createDatabaseMemoStore(createMemoryDriver())
+		const store = createDatabaseMemoStore(createInMemoryDriver())
 		const stored = buildMemoSnapshot(2, 'ada')
 		await store.set(stored)
 
@@ -78,7 +78,7 @@ describe('DatabaseMemoStore', () => {
 
 describe('DatabaseMemoStore — a present row that fails the guard throws', () => {
 	it('names the id, the key, and store.delete', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'memos', {
 			id: 'ada',
 			snapshot: { id: 'ada', memos: [], extra: 1 },
@@ -96,7 +96,7 @@ describe('DatabaseMemoStore — a present row that fails the guard throws', () =
 	})
 
 	it('throws on a row that names another id', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'memos', { id: 'ada', snapshot: { id: 'grace', memos: [] } })
 		const store = createDatabaseMemoStore(driver)
 		const error = await store.get('ada').catch((caught: unknown) => caught)
@@ -104,7 +104,7 @@ describe('DatabaseMemoStore — a present row that fails the guard throws', () =
 	})
 
 	it('writes nothing for a malformed snapshot', async () => {
-		const store = createDatabaseMemoStore(createMemoryDriver())
+		const store = createDatabaseMemoStore(createInMemoryDriver())
 		const error = await Reflect.apply(store.set, store, [{ id: 'ada', memos: 'nope' }]).catch(
 			(caught: unknown) => caught,
 		)
@@ -113,7 +113,7 @@ describe('DatabaseMemoStore — a present row that fails the guard throws', () =
 	})
 
 	it('stores a row whose snapshot nests arbitrary keys, arrays, and nulls, refuses it on read, and writes its neighbour', async () => {
-		const driver = createMemoryDriver()
+		const driver = createInMemoryDriver()
 		await plantSnapshotRow(driver, 'memos', {
 			id: 'ada',
 			snapshot: { id: 'ada', memos: [], nested: NESTED_JSON },

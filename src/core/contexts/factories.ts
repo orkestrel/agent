@@ -18,14 +18,14 @@ import type {
 } from './types.js'
 import type { DriverInterface, TableInterface } from '@orkestrel/database'
 import { rawShape, stringShape } from '@orkestrel/contract'
-import { createDatabase, createMemoryDriver } from '@orkestrel/database'
+import { createDatabase, createInMemoryDriver } from '@orkestrel/database'
 import { Instruction } from './instructions/Instruction.js'
 import { InstructionManager } from './instructions/InstructionManager.js'
 import { MemoManager } from './memos/MemoManager.js'
 import { Scope } from './scopes/Scope.js'
 import { ScopeManager } from './scopes/ScopeManager.js'
 import { SkillManager } from './skills/SkillManager.js'
-import { MemoryMemoStore } from './stores/MemoryMemoStore.js'
+import { InMemoryMemoStore } from './stores/InMemoryMemoStore.js'
 import { DatabaseMemoStore } from './stores/DatabaseMemoStore.js'
 import { AgentContext } from './AgentContext.js'
 
@@ -184,17 +184,17 @@ export function createMemoManager(options?: MemoManagerOptions): MemoManagerInte
  *
  * @example
  * ```ts
- * import { createMemoManager, createMemoryMemoStore } from '@orkestrel/agent'
+ * import { createMemoManager, createInMemoryMemoStore } from '@orkestrel/agent'
  *
- * const store = createMemoryMemoStore()
+ * const store = createInMemoryMemoStore()
  * const memos = createMemoManager({ id: 'ada' })
  * memos.add({ name: 'tone', description: 'Prefers short replies.', content: 'Answer briefly.' })
  * await store.set(memos.snapshot())              // store the memo set
  * const snapshot = await store.get('ada')
  * ```
  */
-export function createMemoryMemoStore(): MemoStoreInterface {
-	return new MemoryMemoStore()
+export function createInMemoryMemoStore(): MemoStoreInterface {
+	return new InMemoryMemoStore()
 }
 
 /**
@@ -207,20 +207,20 @@ export function createMemoryMemoStore(): MemoStoreInterface {
  * (a JSON blob). The snapshot is already a complete, self-contained, pure-JSON payload, so storing
  * it whole is lossless and keeps the row type flat (the column reads back as `unknown`, narrowed on
  * `get` by {@link import('./validators.js').isMemoSnapshot}). Default driver:
- * {@link createMemoryDriver}, so the store also works in memory out of the box; pass a server
+ * {@link createInMemoryDriver}, so the store also works in memory out of the box; pass a server
  * `createJSONDriver` / `createSQLiteDriver` (or a browser IndexedDB driver) for a persistent one —
  * the durability is the driver's job, the store engine is shared. It swaps in behind
  * {@link MemoStoreInterface} without touching the manager.
  *
- * @param driver - The storage backend the snapshots persist to. Default: {@link createMemoryDriver}
+ * @param driver - The storage backend the snapshots persist to. Default: {@link createInMemoryDriver}
  * @returns A {@link MemoStoreInterface} over the driver
  *
  * @example
  * ```ts
  * import { createDatabaseMemoStore, createMemoManager } from '@orkestrel/agent'
- * import { createMemoryDriver } from '@orkestrel/database'
+ * import { createInMemoryDriver } from '@orkestrel/database'
  *
- * const store = createDatabaseMemoStore(createMemoryDriver()) // a durable driver swaps in here
+ * const store = createDatabaseMemoStore(createInMemoryDriver()) // a durable driver swaps in here
  * const memos = createMemoManager({ id: 'ada' })
  * memos.add({ name: 'tone', description: 'Prefers short replies.', content: 'Answer briefly.' })
  * await store.set(memos.snapshot())              // store the memo set (one JSON column)
@@ -228,7 +228,7 @@ export function createMemoryMemoStore(): MemoStoreInterface {
  * ```
  */
 export function createDatabaseMemoStore(
-	driver: DriverInterface = createMemoryDriver(),
+	driver: DriverInterface = createInMemoryDriver(),
 ): MemoStoreInterface {
 	// The snapshot is stored as one opaque JSON column (`rawShape`), so the row infers flat —
 	// `{ id: string; snapshot: unknown }` = `MemoSnapshotRow` — and the revisions' snapshot shape

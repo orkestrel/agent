@@ -8,10 +8,10 @@ import type {
 } from './types.js'
 import type { DriverInterface, TableInterface } from '@orkestrel/database'
 import { rawShape, stringShape } from '@orkestrel/contract'
-import { createDatabase, createMemoryDriver } from '@orkestrel/database'
+import { createDatabase, createInMemoryDriver } from '@orkestrel/database'
 import { Conversation } from './Conversation.js'
 import { ConversationManager } from './ConversationManager.js'
-import { MemoryConversationStore } from './stores/MemoryConversationStore.js'
+import { InMemoryConversationStore } from './stores/InMemoryConversationStore.js'
 import { DatabaseConversationStore } from './stores/DatabaseConversationStore.js'
 
 /**
@@ -97,11 +97,11 @@ export function createConversationManager(
  * process-lifetime `Map` of {@link import('./types.js').ConversationSnapshot} records keyed by conversation
  * id, the default backing for the durable {@link ConversationManagerInterface.open} /
  * {@link ConversationManagerInterface.save} seam. The exact twin of
- * {@link import('@orkestrel/workspace').createMemoryWorkspaceStore}.
+ * {@link import('@orkestrel/workspace').createInMemoryWorkspaceStore}.
  *
  * @remarks
  * A plain `Map` (the snapshot is already pure JSON, so no encoding is needed for the memory tier),
- * the structural twin of {@link import('@orkestrel/workspace').createMemoryWorkspaceStore}.
+ * the structural twin of {@link import('@orkestrel/workspace').createInMemoryWorkspaceStore}.
  * `get` / `set` / `delete` are async (the
  * same shape a durable backend fits); unlike a session store there is no idle-TTL / eviction — a
  * persisted conversation lives until an explicit `delete`. Its driver-pluggable twin is
@@ -114,24 +114,24 @@ export function createConversationManager(
  *
  * @example
  * ```ts
- * import { createConversationManager, createMemoryConversationStore } from '@orkestrel/agent'
+ * import { createConversationManager, createInMemoryConversationStore } from '@orkestrel/agent'
  *
- * const store = createMemoryConversationStore()
+ * const store = createInMemoryConversationStore()
  * const manager = createConversationManager({ store })
  * const conversation = manager.add()
  * conversation.add({ role: 'user', content: 'hello' })
  * await manager.save(conversation.id)            // persist the conversation
  * ```
  */
-export function createMemoryConversationStore(): ConversationStoreInterface {
-	return new MemoryConversationStore()
+export function createInMemoryConversationStore(): ConversationStoreInterface {
+	return new InMemoryConversationStore()
 }
 
 /**
  * Creates a {@link DatabaseConversationStore} over any {@link DriverInterface} — the durable,
  * driver-pluggable backing for the conversation persistence
  * seam, holding each snapshot as one opaque JSON column and standing as the opt-in twin of
- * {@link createMemoryConversationStore}. The exact twin of
+ * {@link createInMemoryConversationStore}. The exact twin of
  * {@link import('@orkestrel/workspace').createDatabaseWorkspaceStore}.
  *
  * @remarks
@@ -142,20 +142,20 @@ export function createMemoryConversationStore(): ConversationStoreInterface {
  * snapshot is already a complete, self-contained, pure-JSON payload, so storing it whole is lossless
  * and keeps the row type flat (the column reads back as `unknown`, narrowed on `get` by
  * {@link import('./validators.js').isConversationSnapshot}). Default driver:
- * {@link createMemoryDriver}, so the store also works in memory out of the box; pass a server
+ * {@link createInMemoryDriver}, so the store also works in memory out of the box; pass a server
  * `createJSONDriver` / `createSQLiteDriver` (or a browser IndexedDB driver) for a persistent one —
  * the durability is the driver's job, the store engine is shared. It swaps in behind
  * {@link ConversationStoreInterface} without touching the manager or the conversation.
  *
- * @param driver - The storage backend the snapshots persist to. Default: {@link createMemoryDriver}
+ * @param driver - The storage backend the snapshots persist to. Default: {@link createInMemoryDriver}
  * @returns A {@link ConversationStoreInterface} over the driver
  *
  * @example
  * ```ts
  * import { createConversationManager, createDatabaseConversationStore } from '@orkestrel/agent'
- * import { createMemoryDriver } from '@orkestrel/database'
+ * import { createInMemoryDriver } from '@orkestrel/database'
  *
- * const store = createDatabaseConversationStore(createMemoryDriver()) // a durable driver swaps in here
+ * const store = createDatabaseConversationStore(createInMemoryDriver()) // a durable driver swaps in here
  * const manager = createConversationManager({ store })
  * const conversation = manager.add()
  * conversation.add({ role: 'user', content: 'hello' })
@@ -163,7 +163,7 @@ export function createMemoryConversationStore(): ConversationStoreInterface {
  * ```
  */
 export function createDatabaseConversationStore(
-	driver: DriverInterface = createMemoryDriver(),
+	driver: DriverInterface = createInMemoryDriver(),
 ): ConversationStoreInterface {
 	// The snapshot is stored as one opaque JSON column (`rawShape`), so the row infers flat —
 	// `{ id: string; snapshot: unknown }` = `ConversationSnapshotRow` — and the snapshot shape never
