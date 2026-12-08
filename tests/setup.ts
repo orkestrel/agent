@@ -17604,7 +17604,7 @@ export function drawJobBounds(seed: number, count: number): readonly number[] {
 // and the builders fill every declared member of each door's type.
 
 import type { AgentRunOptions } from '@src/core'
-import { errorToMessage } from '@orkestrel/contract'
+import { booleanShape, createContract, errorToMessage } from '@orkestrel/contract'
 import { createInstructionManager } from '@src/core'
 import { createScheduler } from '@orkestrel/workflow'
 
@@ -17721,6 +17721,8 @@ export function buildRequiredRunOptions(): Required<AgentRunOptions> {
 	return {
 		think: false,
 		schema: { type: 'object' },
+		contract: createContract(objectShape({ ok: booleanShape() })),
+		check: () => true,
 		limit: 2,
 		timeout: 60_000,
 		budget: createTokenBudget({ max: 1_000_000 }),

@@ -31,7 +31,12 @@ import {
 	buildAgentLifecycleScenarios,
 	buildAuthorityDecisionCases,
 } from './setup.js'
-import { resolveAgentMatrixDirectory } from './setupServer.js'
+import {
+	AGENT_FORBIDDEN_DEPENDENCIES,
+	collectForbiddenDependencies,
+	readAgentRuntimeDependencies,
+	resolveAgentMatrixDirectory,
+} from './setupServer.js'
 
 const MATRIX_DIRECTORY = resolveAgentMatrixDirectory()
 
@@ -152,5 +157,18 @@ describe('agent lifecycle transition matrix', () => {
 		expect(
 			scanMatrixUnlisted(lifecycle, 'from', [...AGENT_LIFECYCLE_STATES, 'orphan']).length,
 		).toBeGreaterThan(0)
+	})
+})
+
+describe('agent runtime dependency boundary', () => {
+	it('declares zero higher-layer or domain runtime dependencies and detects planted violations', () => {
+		const deps = readAgentRuntimeDependencies()
+		expect(deps.length).toBeGreaterThan(0)
+		expect(deps).toContain('@orkestrel/contract')
+		expect(collectForbiddenDependencies(deps)).toEqual([])
+
+		for (const forbidden of AGENT_FORBIDDEN_DEPENDENCIES) {
+			expect(collectForbiddenDependencies([...deps, forbidden])).toEqual([forbidden])
+		}
 	})
 })

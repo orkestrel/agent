@@ -16,7 +16,7 @@ import type {
 import type { Message, MessageInput, MessageRole } from '../types.js'
 import type { ProviderInterface, ProviderRequest } from '../providers/index.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
-import type { Result } from '@orkestrel/contract'
+import type { ContractInterface, Result } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { QueueStoreInterface } from '@orkestrel/queue'
 import type {
@@ -129,6 +129,14 @@ export interface ThinkContext {
 export type ThinkHandler = (context: ThinkContext) => boolean | undefined
 
 /**
+ * Checks a contract-admitted final answer for domain invariants: `true`, `undefined`, or an empty
+ * list admits the value, while `false` or a non-empty list of messages refuses it.
+ *
+ * @typeParam T - The admitted value type produced by the run's {@link ContractInterface}
+ */
+export type AgentCheckHandler<T = unknown> = (value: T) => boolean | readonly string[] | undefined
+
+/**
  * Represents a streamed step of an agent turn — the union the loop yields as it runs, discriminated
  * by the `category` of step it carries, and the pull surface beside the push {@link AgentEventMap}.
  *
@@ -193,8 +201,10 @@ export type AgentChunk =
  * `partial: true`. A `model` stop settles `partial: false`, because its answer is complete as the
  * model ended it, unless that call's reconciled usage then exhausted a budget or a cancel landed
  * before the run settled, which settles `partial: true` with that reason on the `abort` event.
+ *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  */
-export interface AgentResult {
+export interface AgentResult<T = unknown> {
 	readonly content: string
 	/**
 	 * Carries the calls' joined reasoning, including calls that appended no message, such as an
@@ -217,6 +227,12 @@ export interface AgentResult {
 	 * model ended its final answer.
 	 */
 	readonly stop?: AgentStop
+	/**
+	 * Holds the typed value admitted by the run's `contract` and `check`; absent when the run
+	 * carried no `contract`, ended `partial` or `truncated`, or missed the `contract` or `check`
+	 * under `strict: false`.
+	 */
+	readonly value?: T
 }
 
 /**
@@ -233,14 +249,17 @@ export interface AgentResult {
  * `exhaust` event observes), and `stop` the {@link AgentStop} of the layer that stopped the run
  * (`undefined` when none did). It is the settled outcome one run returns, before the agent folds
  * it into the {@link AgentResult} resolved by the stream handle's `result` promise.
+ *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  */
-export interface AgentRunResult {
+export interface AgentRunResult<T = unknown> {
 	readonly content: string
 	readonly thinking: string | undefined
 	readonly usage: TokenUsage | undefined
 	readonly partial: boolean
 	readonly exhausted: boolean
 	readonly stop: AgentStop | undefined
+	readonly value?: T
 }
 
 /**
@@ -255,8 +274,10 @@ export interface AgentRunResult {
  * call streamed, `undefined` on a turn a cancel stopped before its call. `interrupted` reports that
  * the run's signal had aborted when this turn's call returned, before its usage was reconciled.
  * `truncated` reports that the model ended this turn at its own token limit.
+ *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  */
-export interface AgentTurn {
+export interface AgentTurn<T = unknown> {
 	readonly content: string
 	readonly thinking: string | undefined
 	readonly usage: TokenUsage | undefined
@@ -266,6 +287,7 @@ export interface AgentTurn {
 	readonly estimate: number | undefined
 	readonly interrupted: boolean
 	readonly truncated: boolean
+	readonly value?: T
 }
 
 /**
@@ -391,7 +413,7 @@ export type AgentEventMap = {
 	 * Reports a failure the run recovered from or is about to settle on: a thrown selection handler,
 	 * a returned selection `fault`, each error a selection lists in `recoveries`, which never rejects
 	 * the run, a conversation changed under the handler, or, under `strict: false`, a final answer
-	 * that misses the run's `schema`. The run still settles through
+	 * that misses the run's `schema`, `contract`, or `check`. The run still settles through
 	 * the other events — `finish` when it continues, and `error` when {@link AgentOptions.strict}
 	 * rethrows the same value — so `fault` reports the failure and never the run's own outcome. A
 	 * domain event (the emitter isolates a listener throw separately, routing it to its `error`
@@ -506,8 +528,10 @@ export interface StreamInterface<T, R> {
 
 /**
  * Names the agent turn's live handle carrying {@link AgentChunk} values and resolving an {@link AgentResult}.
+ *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  */
-export type AgentStreamInterface = StreamInterface<AgentChunk, AgentResult>
+export type AgentStreamInterface<T = unknown> = StreamInterface<AgentChunk, AgentResult<T>>
 
 /**
  * Represents one step of a server-run agent turn as a page receives it — one frame per projected
@@ -692,9 +716,9 @@ export interface ApproverInterface {
  * - `strict` — when `true`, the selection faults (a thrown handler, a returned `fault`, a
  *   conversation changed under the handler, a selected message whose role is not a
  *   `ConversationRole`) settle the run `error` after the `fault` event, and a final answer that misses
- *   the run's `schema` settles `error` with an `AgentError` coded `'SCHEMA'`. When `false`, the run
+ *   the run's `schema`, `contract`, or `check` settles `error` with an `AgentError` coded `'SCHEMA'`. When `false`, the run
  *   continues on the conversation's `messages()` after a selection fault, and with the raw content
- *   after a schema miss. Default: `true`.
+ *   after a schema, contract, or check miss (leaving `value` absent). Default: `true`.
  * - `select` — an optional default {@link SelectionHandler} forwarded to the agent's context; the
  *   active scope's `select` overrides it, and a run scope's `select` overrides both for its run.
  *   The loop runs it at run entry, emits the {@link Selection} it builds from on `select`, and
@@ -815,10 +839,10 @@ export interface AgentOptions {
 	/**
 	 * If `true`, a thrown selection handler, a returned selection `fault`, a conversation changed
 	 * during selection, and a selected message whose role is not a `ConversationRole` emit `fault`
-	 * and settle the run `error`, and a final answer that misses the run's `schema` settles `error`
-	 * with an `AgentError` coded `'SCHEMA'`. If `false`, the run continues — on the run's
-	 * conversation's `messages()` after a selection fault, and with the raw content after a schema
-	 * miss, which emits `fault`. A cancel at the selection site, a `fault` listener's included,
+	 * and settle the run `error`, and a final answer that misses the run's `schema`, `contract`, or
+	 * `check` settles `error` with an `AgentError` coded `'SCHEMA'`. If `false`, the run continues — on the run's
+	 * conversation's `messages()` after a selection fault, and with the raw content (with `value`
+	 * absent) after a schema, contract, or check miss, which emits `fault`. A cancel at the selection site, a `fault` listener's included,
 	 * settles partial instead of `error`. Default: `true`.
 	 */
 	readonly strict?: boolean
@@ -858,8 +882,10 @@ export interface AgentOptions {
  * starts, and the run `scope` narrows the construction `scope`, the context scope, at each turn of
  * the run and never replaces it.
  * Nothing here mutates the agent — the next run reads the construction defaults again.
+ *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  */
-export interface AgentRunOptions {
+export interface AgentRunOptions<T = unknown> {
 	/**
 	 * Overrides {@link AgentOptions.think} for this run — a boolean fixed for every turn or a
 	 * {@link ThinkHandler} called per turn with {@link ThinkContext}, forwarded to `provider.stream`
@@ -876,10 +902,32 @@ export interface AgentRunOptions {
 	 * miss under {@link AgentOptions.strict} settles the run `error` with an `AgentError` coded
 	 * `'SCHEMA'` whose `context` holds the `faults` and stores no answer; under `strict: false` it emits
 	 * `fault` with that error and settles with the raw content, the opt-out for a provider that ignores
-	 * schemas. A `truncated` answer skips the check and keeps its `model` stop. Omitted ⇒ no constraint
-	 * (the loop sends no schema).
+	 * schemas. A `truncated` answer skips the check and keeps its `model` stop. Mutually exclusive
+	 * with `contract`. Omitted ⇒ no constraint (the loop sends no schema).
 	 */
 	readonly schema?: Readonly<Record<string, unknown>>
+	/**
+	 * Constrains and admits the final answer through a compiled {@link ContractInterface}: forwards
+	 * `contract.schema` to the provider's `stream` as {@link ProviderStreamOptions.schema}, parses
+	 * the final answer as JSON, admits it directly through `admitValue`, and attaches the admitted
+	 * value to {@link AgentResult.value}. Mutually exclusive with `schema`. Throws a `ContractError`
+	 * coded `'placement'` synchronously when the value does not implement {@link ContractInterface}
+	 * or when `schema` is also set, before appending `prompt` or starting the run. A miss under
+	 * {@link AgentOptions.strict} settles the run `error` with an `AgentError` coded `'SCHEMA'`
+	 * carrying `context.faults` and stores no answer; under `strict: false` it emits `fault` with
+	 * that error and settles with `value` absent. A `partial` or `truncated` answer skips admission
+	 * and leaves `value` absent. Omitted ⇒ no contract constraint.
+	 */
+	readonly contract?: ContractInterface<T>
+	/**
+	 * Verifies domain invariants on the value admitted by `contract` after `admitValue` succeeds.
+	 * Requires `contract`: throws a `ContractError` coded `'placement'` synchronously when `check`
+	 * is not a function or when `contract` is absent, before appending `prompt` or starting the
+	 * run. Returning `true`, `undefined`, or an empty list admits the value; returning `false` or a
+	 * non-empty list of messages refuses it with an `AgentError` coded `'SCHEMA'` carrying
+	 * `context.faults` (or emits `fault` and leaves `value` absent under `strict: false`).
+	 */
+	readonly check?: AgentCheckHandler<T>
 	/**
 	 * Overrides {@link AgentOptions.limit} for this run only — the max tool-iteration turns
 	 * before the loop stops, as a positive safe integer; the call throws an `AgentError` with
@@ -1011,12 +1059,13 @@ export interface AgentInterface {
 	 * attaching) — await the call (inside a `try`/`catch`) or wrap the call expression itself in
 	 * `try`/`catch`.
 	 *
-	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`); omitted ⇒ defaults
+	 * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
+	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`, `contract`, `check`); omitted ⇒ defaults
 	 * @returns The settled {@link AgentResult} (`partial: true` when cancelled)
 	 * @throws {AgentError} Thrown when a live run shares a budget or allowance instance or the run's conversation (`code: 'CONCURRENCY'`) or the `limit` is not a positive safe integer (`code: 'LIMIT'`), synchronously before a handle returns.
-	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
+	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, `contract` does not implement `ContractInterface` or is set beside `schema`, `check` is not a function or is set without `contract`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
 	 */
-	generate(options?: AgentRunOptions): Promise<AgentResult>
+	generate<T = unknown>(options?: AgentRunOptions<T>): Promise<AgentResult<T>>
 	/**
 	 * Runs the turn as a live stream — iterate `events` for values of {@link AgentChunk} and
 	 * `await result` for the settled outcome; `result` resolves partial on a cancel and rejects
@@ -1040,12 +1089,13 @@ export interface AgentInterface {
 	 * `TypeError` the same way, before any deadline is armed, but after the `prompt` is appended, so
 	 * the prompt stays in the conversation.
 	 *
-	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`); omitted ⇒ defaults
+	 * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
+	 * @param options - Optional per-run {@link AgentRunOptions} (for example `think`, `contract`, `check`); omitted ⇒ defaults
 	 * @returns A live {@link AgentStreamInterface} handle (events + result + abort)
 	 * @throws {AgentError} Thrown when a live run shares a budget or allowance instance or the run's conversation (`code: 'CONCURRENCY'`) or the `limit` is not a positive safe integer (`code: 'LIMIT'`), synchronously before a handle returns.
-	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
+	 * @throws {ContractError} Thrown when the `prompt` is not an exact `AgentPrompt`, `contract` does not implement `ContractInterface` or is set beside `schema`, `check` is not a function or is set without `contract`, the `budget` or `allowance` does not implement `BudgetInterface`, the `conversation` does not implement `ConversationInterface`, the `scope` does not implement `ScopeInterface`, the `workspace` is not a string, or `think` is neither a boolean nor a `ThinkHandler` (`code: 'placement'`), synchronously before a handle returns.
 	 */
-	stream(options?: AgentRunOptions): AgentStreamInterface
+	stream<T = unknown>(options?: AgentRunOptions<T>): AgentStreamInterface<T>
 	/**
 	 * Cancels the in-flight turn — fires the turn's signal; the `result` settles
 	 * `partial: true` with whatever content accumulated.

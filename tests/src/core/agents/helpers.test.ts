@@ -31,11 +31,13 @@ import {
 	DURABLE_WITHIN_CASES,
 } from '../../../setup.js'
 import {
+	admitAnswer,
 	agentChunkToFrame,
 	agentFrameContract,
 	agentResultToFrame,
 	agentResultToJSON,
 	agentStreamToFrames,
+	AgentJobError,
 	assembleResult,
 	AUTHORITY_NOTES,
 	SCOPE_NOTE,
@@ -58,7 +60,10 @@ import {
 	MESSAGE_TOKEN_OVERHEAD,
 	renderArguments,
 	renderToolValue,
+	requireAnswer,
 	requireBudget,
+	requireCheck,
+	requireContract,
 	requireConversation,
 	requireScope,
 	requireThink,
@@ -92,7 +97,20 @@ import {
 	collectDisclosure,
 } from '@src/core'
 import { createTokenBudget } from '@orkestrel/budget'
-import { attempt, isContractError, isRecord, parseJSONValue } from '@orkestrel/contract'
+import {
+	attempt,
+	booleanShape,
+	createContract,
+	dateShape,
+	isContractError,
+	isRecord,
+	nullShape,
+	numberShape,
+	objectShape,
+	oneOfShape,
+	parseJSONValue,
+	stringShape,
+} from '@orkestrel/contract'
 import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import {
 	captureError,
@@ -258,6 +276,7 @@ describe('agentResultToJSON', () => {
 			usage: true,
 			partial: true,
 			stop: true,
+			value: true,
 		} satisfies Readonly<Record<keyof AgentResult, true>>
 
 		const projected = agentResultToJSON({
@@ -266,11 +285,43 @@ describe('agentResultToJSON', () => {
 			usage: { prompt: 2, completion: 1, total: 3 },
 			partial: false,
 			stop: { layer: 'model', id: 'ollama' },
+			value: { total: 42 },
 			model: 'drop',
 		})
 
 		if (!isRecord(projected)) throw new Error('expected a projected record')
 		expect(Object.keys(projected).sort()).toEqual(Object.keys(fields).sort())
+		expect(projected.value).toEqual({ total: 42 })
+	})
+
+	it('projects falsy JSON value fields and refuses non-JSON or throwing value fields fail-closed', () => {
+		expect(agentResultToJSON({ content: 'null', partial: false, value: null })).toEqual({
+			content: 'null',
+			partial: false,
+			value: null,
+		})
+		expect(agentResultToJSON({ content: 'false', partial: false, value: false })).toEqual({
+			content: 'false',
+			partial: false,
+			value: false,
+		})
+		expect(agentResultToJSON({ content: '0', partial: false, value: 0 })).toEqual({
+			content: '0',
+			partial: false,
+			value: 0,
+		})
+		expect(agentResultToJSON({ content: 'fn', partial: false, value: () => 1 })).toBeUndefined()
+		expect(agentResultToJSON({ content: 'nan', partial: false, value: Number.NaN })).toBeUndefined()
+		expect(
+			agentResultToJSON(
+				Object.defineProperty({ content: 'boom', partial: false }, 'value', {
+					enumerable: true,
+					get() {
+						throw new Error('boom')
+					},
+				}),
+			),
+		).toBeUndefined()
 	})
 
 	it('projects a full result to a fresh exact JSON object', () => {
@@ -2612,5 +2663,263 @@ describe('inferStop — post-dispatch abort on a truncated tool turn (Q7.5)', ()
 			estimate: 0,
 			usage: { prompt: 5, completion: 2, total: 7 },
 		})
+	})
+})
+
+describe('assembleResult — typed value forwarding', () => {
+	it('carries defined admitted values including falsy primitives and omits absent value', () => {
+		const base = {
+			content: 'ok',
+			thinking: undefined,
+			usage: undefined,
+			partial: false,
+			exhausted: false,
+			stop: undefined,
+		}
+		expect('value' in assembleResult(base)).toBe(false)
+		expect(assembleResult({ ...base, value: { total: 7 } })).toEqual({
+			content: 'ok',
+			partial: false,
+			value: { total: 7 },
+		})
+		expect(assembleResult({ ...base, value: null }).value).toBeNull()
+		expect(assembleResult({ ...base, value: false }).value).toBe(false)
+		expect(assembleResult({ ...base, value: 0 }).value).toBe(0)
+	})
+})
+
+describe('isAgentJobError — partial value guard', () => {
+	it('accepts absent, JSON, and non-JSON readable partial values and refuses throwing value getters', () => {
+		expect(isAgentJobError(new AgentJobError('stopped', { content: '', partial: true }))).toBe(true)
+		expect(
+			isAgentJobError(
+				new AgentJobError('stopped', { content: '0', partial: true, value: { ok: true } }),
+			),
+		).toBe(true)
+		expect(
+			isAgentJobError(
+				new AgentJobError('stopped', {
+					content: '2026-12-08',
+					partial: true,
+					value: new Date('2026-12-08T00:00:00.000Z'),
+				}),
+			),
+		).toBe(true)
+		const throwingPartial = Object.defineProperty({ content: '', partial: true }, 'value', {
+			enumerable: true,
+			get() {
+				throw new Error('boom')
+			},
+		})
+		expect(isAgentJobError(new AgentJobError('stopped', throwingPartial))).toBe(false)
+	})
+})
+
+describe('requireContract', () => {
+	it('returns a frozen single-read contract snapshot and refuses malformed values or paired schema', () => {
+		const contract = createContract(objectShape({ total: numberShape() }))
+		expect(requireContract(undefined, undefined)).toBeUndefined()
+		const snapshot = requireContract(contract, undefined)
+		expect(snapshot?.schema).toBe(contract.schema)
+		expect(Object.isFrozen(snapshot)).toBe(true)
+		expect(snapshot?.is({ total: 3 })).toBe(true)
+
+		const schemaReads: number[] = []
+		const counted = Object.defineProperty({ ...contract }, 'schema', {
+			enumerable: true,
+			get() {
+				schemaReads.push(1)
+				if (schemaReads.length > 1) throw new Error('second schema read')
+				return contract.schema
+			},
+		})
+		const singleRead = requireContract(counted, undefined)
+		expect(singleRead?.schema).toBe(contract.schema)
+		expect(singleRead?.schema).toBe(contract.schema)
+		expect(schemaReads.length).toBe(1)
+
+		const paired = captureError(() => requireContract(contract, { type: 'object' }))
+		expect(isContractError(paired) && paired.code).toBe('placement')
+		expect(isContractError(paired) ? paired.context?.path : undefined).toEqual([
+			'options',
+			'contract',
+		])
+
+		const revoked = Proxy.revocable(contract, {})
+		revoked.revoke()
+		const throwingGetter = Object.defineProperty({}, 'schema', {
+			enumerable: true,
+			get() {
+				throw new Error('boom')
+			},
+		})
+		for (const bad of [
+			null,
+			'contract',
+			42,
+			{},
+			{ ...contract, schema: [] },
+			{ ...contract, is: 'nope' },
+			{ ...contract, parse: undefined },
+			{ ...contract, audit: undefined },
+			{ ...contract, explain: undefined },
+			{ ...contract, generate: undefined },
+			{ ...contract, own: undefined },
+			throwingGetter,
+			revoked.proxy,
+		]) {
+			const error = captureError(() =>
+				invokeUnchecked(undefined, requireContract, [bad, undefined]),
+			)
+			expect(isContractError(error) && error.code).toBe('placement')
+		}
+	})
+})
+
+describe('requireCheck', () => {
+	it('admits undefined and functions paired with a contract and refuses invalid or unpaired checks', () => {
+		const contract = createContract(numberShape())
+		expect(requireCheck(undefined, undefined)).toBeUndefined()
+		expect(requireCheck(undefined, contract)).toBeUndefined()
+		expect(requireCheck((value) => value > 0, contract)).toBeTypeOf('function')
+
+		const unpaired = captureError(() => requireCheck(() => true, undefined))
+		expect(isContractError(unpaired) && unpaired.code).toBe('placement')
+		expect(isContractError(unpaired) ? unpaired.context?.path : undefined).toEqual([
+			'options',
+			'check',
+		])
+
+		for (const bad of [null, true, 'fn', 123, {}]) {
+			const error = captureError(() => invokeUnchecked(undefined, requireCheck, [bad, contract]))
+			expect(isContractError(error) && error.code).toBe('placement')
+		}
+	})
+})
+
+describe('admitAnswer', () => {
+	it('admits valid JSON values including falsy primitives and returns the typed value', () => {
+		const objContract = createContract(objectShape({ total: numberShape({ min: 0 }) }))
+		const admitted = admitAnswer('{"total":12}', objContract)
+		expectTypeOf(admitted).toEqualTypeOf<Readonly<{ readonly total: number }>>()
+		expect(admitted).toEqual({ total: 12 })
+
+		expect(admitAnswer('null', createContract(nullShape()))).toBeNull()
+		expect(admitAnswer('false', createContract(booleanShape()))).toBe(false)
+		expect(admitAnswer('0', createContract(numberShape()))).toBe(0)
+		expect(admitAnswer('""', createContract(stringShape()))).toBe('')
+	})
+
+	it('enforces exact contract keywords that requireAnswer widens through schemaToShape', () => {
+		const calendar = createContract(objectShape({ day: dateShape() }))
+		expect(() => requireAnswer('{"day":"2026-02-30"}', { ...calendar.schema })).not.toThrow()
+		const dateError = captureError(() => admitAnswer('{"day":"2026-02-30"}', calendar))
+		expect(isAgentError(dateError) && dateError.code).toBe('SCHEMA')
+		expect(
+			isAgentError(dateError) && Array.isArray(dateError.context?.faults)
+				? dateError.context.faults.length
+				: 0,
+		).toBeGreaterThan(0)
+
+		const exclusive = createContract(
+			oneOfShape(
+				objectShape({ a: numberShape() }, { additionalProperties: true }),
+				objectShape({ b: numberShape() }, { additionalProperties: true }),
+			),
+		)
+		expect(() => requireAnswer('{"a":1,"b":2}', { ...exclusive.schema })).not.toThrow()
+		const oneOfError = captureError(() => admitAnswer('{"a":1,"b":2}', exclusive))
+		expect(isAgentError(oneOfError) && oneOfError.code).toBe('SCHEMA')
+
+		const closed = createContract(objectShape({ amount: numberShape({ over: 0 }) }))
+		const extraError = captureError(() => admitAnswer('{"amount":1,"extra":true}', closed))
+		expect(isAgentError(extraError) && extraError.code).toBe('SCHEMA')
+	})
+
+	it('refuses invalid JSON and skips check when admission fails', () => {
+		const contract = createContract(objectShape({ total: numberShape() }))
+		const seen: Array<Readonly<{ readonly total: number }>> = []
+
+		const jsonError = captureError(() =>
+			admitAnswer('not-json', contract, (value) => {
+				seen.push(value)
+				return true
+			}),
+		)
+		expect(isAgentError(jsonError) && jsonError.code).toBe('SCHEMA')
+		expect(seen).toEqual([])
+
+		const shapeError = captureError(() =>
+			admitAnswer('{"total":"bad"}', contract, (value) => {
+				seen.push(value)
+				return true
+			}),
+		)
+		expect(isAgentError(shapeError) && shapeError.code).toBe('SCHEMA')
+		expect(seen).toEqual([])
+	})
+
+	it('admits check returning true, undefined, or empty list and refuses false, non-empty strings, throws, or invalid returns', () => {
+		const contract = createContract(objectShape({ start: numberShape(), end: numberShape() }))
+
+		expect(admitAnswer('{"start":1,"end":5}', contract, () => true)).toEqual({ start: 1, end: 5 })
+		expect(admitAnswer('{"start":1,"end":5}', contract, () => undefined)).toEqual({
+			start: 1,
+			end: 5,
+		})
+		expect(admitAnswer('{"start":1,"end":5}', contract, () => [])).toEqual({ start: 1, end: 5 })
+
+		const falseError = captureError(() => admitAnswer('{"start":5,"end":1}', contract, () => false))
+		expect(isAgentError(falseError) && falseError.code).toBe('SCHEMA')
+		expect(isAgentError(falseError) ? falseError.context?.faults : undefined).toEqual([
+			'final answer failed the run check',
+		])
+
+		const listError = captureError(() =>
+			admitAnswer('{"start":5,"end":1}', contract, () => ['end must exceed start', 'span > 0']),
+		)
+		expect(isAgentError(listError) && listError.code).toBe('SCHEMA')
+		expect(isAgentError(listError) ? listError.context?.faults : undefined).toEqual([
+			'end must exceed start',
+			'span > 0',
+		])
+		expect(isAgentError(listError) ? listError.message : '').toContain('end must exceed start')
+
+		const thrown = new Error('invariant boom')
+		const throwError = captureError(() =>
+			admitAnswer('{"start":1,"end":5}', contract, () => {
+				throw thrown
+			}),
+		)
+		expect(isAgentError(throwError) && throwError.code).toBe('SCHEMA')
+		expect(isAgentError(throwError) ? throwError.cause : undefined).toBe(thrown)
+		expect(isAgentError(throwError) ? throwError.context?.faults : undefined).toEqual([
+			'invariant boom',
+		])
+
+		const invalidError = captureError(() =>
+			admitAnswer('{"start":1,"end":5}', contract, () =>
+				invokeUnchecked(undefined, () => 'bad-return', []),
+			),
+		)
+		expect(isAgentError(invalidError) && invalidError.code).toBe('SCHEMA')
+	})
+
+	it('fails closed when a foreign contract throws inside is or parse', () => {
+		const base = createContract(objectShape({ total: numberShape() }))
+		const boom = new Error('foreign boom')
+		const error = captureError(() =>
+			admitAnswer('{"total":1}', {
+				...base,
+				is: (_value: unknown): _value is Readonly<{ readonly total: number }> => {
+					throw boom
+				},
+			}),
+		)
+		expect(isAgentError(error) && error.code).toBe('SCHEMA')
+		expect(isAgentError(error) ? error.cause : undefined).toBe(boom)
+		expect(
+			isAgentError(error) && Array.isArray(error.context?.faults) ? error.context.faults.length : 0,
+		).toBeGreaterThan(0)
 	})
 })

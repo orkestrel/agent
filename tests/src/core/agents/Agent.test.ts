@@ -55,10 +55,15 @@ import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest'
 import { createRunner, createScheduler } from '@orkestrel/workflow'
 import {
 	attempt,
+	booleanShape,
+	createContract,
+	dateShape,
 	isArray,
 	isContractError,
+	nullShape,
 	numberShape,
 	objectShape,
+	oneOfShape,
 	parseJSONAs,
 	parseJSONValue,
 	seededRandom,
@@ -10659,7 +10664,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(streamed) && streamed.code).toBe('structure')
 		expect(isContractError(streamed) ? streamed.message : '').toBe(
-			'Agent: unknown option "temperature"; the options are think, schema, limit, timeout, budget, allowance, signal, conversation, prompt, scope, workspace',
+			'Agent: unknown option "temperature"; the options are think, schema, contract, check, limit, timeout, budget, allowance, signal, conversation, prompt, scope, workspace',
 		)
 		expect(isContractError(streamed) ? streamed.context : undefined).toEqual({
 			path: ['temperature'],
@@ -10671,13 +10676,39 @@ describe('Agent — the option doors refuse a member their type does not declare
 		expect(provider.started).toBe(0)
 	})
 
-	it('admits options and run options that hold every declared member (claim O.2)', async () => {
-		const provider = createScriptedProvider([{ content: '{"ok":true}' }], AGENT_SCRIPT_OPTIONS)
-		const agent = createAgent(provider, buildRequiredAgentOptions())
-		const result = await agent.generate(buildRequiredRunOptions())
+	it('admits options and run options that hold every declared member on each mutually exclusive arm (claim O.2)', async () => {
+		const schemaProvider = createScriptedProvider(
+			[{ content: '{"ok":true}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const schemaAgent = createAgent(schemaProvider, buildRequiredAgentOptions())
+		const schemaFull = omitMember(omitMember(buildRequiredRunOptions(), 'contract'), 'check')
+		const schemaResult = await schemaAgent.generate(schemaFull)
 
-		expect(result.content).toBe('{"ok":true}')
-		expect(provider.started).toBe(1)
+		expect(schemaResult.content).toBe('{"ok":true}')
+		expect('value' in schemaResult).toBe(false)
+		expect(schemaProvider.started).toBe(1)
+
+		const contractProvider = createScriptedProvider(
+			[{ content: '{"ok":true}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const contractAgent = createAgent(contractProvider, buildRequiredAgentOptions())
+		const contractFull = omitMember(buildRequiredRunOptions(), 'schema')
+		const contractResult = await contractAgent.generate(contractFull)
+
+		expect(contractResult.content).toBe('{"ok":true}')
+		expect(contractResult.value).toEqual({ ok: true })
+		expect(contractProvider.started).toBe(1)
+
+		const combinedProvider = createScriptedProvider(
+			[{ content: '{"ok":true}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const combinedAgent = createAgent(combinedProvider, buildRequiredAgentOptions())
+		const combinedError = captureError(() => combinedAgent.stream(buildRequiredRunOptions()))
+		expect(isContractError(combinedError) && combinedError.code).toBe('placement')
+		expect(combinedProvider.started).toBe(0)
 	})
 
 	it('reads each declared option spelled undefined as omitted, from the first request (claim O.3)', async () => {
@@ -10703,18 +10734,44 @@ describe('Agent — the option doors refuse a member their type does not declare
 	})
 
 	it('reads each declared run option spelled undefined as omitted, from the first request (claim O.3)', async () => {
-		const readings = await Promise.all(
-			AGENT_RUN_KEYS.map(async (key) => {
-				const omitted = omitMember(buildRequiredRunOptions(), key)
-				const spelled = { ...omitMember(buildRequiredRunOptions(), key), [key]: undefined }
+		const schemaReadings = await Promise.all(
+			AGENT_RUN_KEYS.filter((key) => key !== 'contract' && key !== 'check').map(async (key) => {
+				const omitted = omitMember(
+					omitMember(omitMember(buildRequiredRunOptions(), 'contract'), 'check'),
+					key,
+				)
+				const spelled = {
+					...omitMember(
+						omitMember(omitMember(buildRequiredRunOptions(), 'contract'), 'check'),
+						key,
+					),
+					[key]: undefined,
+				}
+				return [key, await serveAgentArm({}, omitted), await serveAgentArm({}, spelled)] as const
+			}),
+		)
+		const contractReadings = await Promise.all(
+			AGENT_RUN_KEYS.filter((key) => key !== 'schema').map(async (key) => {
+				const omitted = omitMember(omitMember(buildRequiredRunOptions(), 'schema'), key)
+				const spelled = {
+					...omitMember(omitMember(buildRequiredRunOptions(), 'schema'), key),
+					[key]: undefined,
+				}
 				return [key, await serveAgentArm({}, omitted), await serveAgentArm({}, spelled)] as const
 			}),
 		)
 
-		expect(readings.map(([key, , spelled]) => [key, spelled])).toEqual(
-			readings.map(([key, omitted]) => [key, omitted]),
+		expect(schemaReadings.map(([key, , spelled]) => [key, spelled])).toEqual(
+			schemaReadings.map(([key, omitted]) => [key, omitted]),
 		)
-		expect(readings.filter(([, omitted]) => omitted.request === undefined)).toEqual([])
+		expect(schemaReadings.filter(([, omitted]) => omitted.request === undefined)).toEqual([])
+		expect(contractReadings.map(([key, , spelled]) => [key, spelled])).toEqual(
+			contractReadings.map(([key, omitted]) => [key, omitted]),
+		)
+		// Dropping `contract` while `check` remains refuses both omitted and spelled arms identically.
+		expect(
+			contractReadings.filter(([, omitted]) => omitted.request === undefined).map(([key]) => key),
+		).toEqual(['contract'])
 	})
 
 	it.each(
@@ -12853,5 +12910,424 @@ describe('Agent — Approver v2 pre-gate, per-ask timeout, and AuthorityOutcome 
 				error: requireValue(badAsked.provider.calls[1]).messages.at(-1)?.content,
 			})
 		}
+	})
+})
+
+describe('Agent — contract and check admission', () => {
+	it('refuses invalid contract, paired schema, non-function check, and check without contract synchronously before prompt append or budget start', () => {
+		const contract = createContract(objectShape({ total: numberShape() }))
+		const provider = createScriptedProvider([{ content: '{"total":1}' }], AGENT_SCRIPT_OPTIONS)
+		const budget = createTokenBudget({ max: 1_000 })
+		const initialSignal = budget.signal
+		const starts = createRecorder<AgentEventMap['start']>()
+		const agent = createAgent(provider, { budget, on: { start: starts.handler } })
+		const before = agent.context.messages.messages()
+
+		const badInputs: readonly unknown[] = [
+			{ contract: {}, prompt: { content: 'no append' } },
+			{ contract, schema: { type: 'object' }, prompt: { content: 'no append' } },
+			{ contract, check: 'not-a-fn', prompt: { content: 'no append' } },
+		]
+		for (const input of badInputs) {
+			const streamed = captureError(() => invokeUnchecked(agent, agent.stream, [input]))
+			const generated = captureError(() => invokeUnchecked(agent, agent.generate, [input]))
+			expect(isContractError(streamed) && streamed.code).toBe('placement')
+			expect(isContractError(generated) && generated.code).toBe('placement')
+		}
+
+		const noContractStream = captureError(() =>
+			agent.stream({ check: () => true, prompt: { content: 'no append' } }),
+		)
+		const noContractGen = captureError(() =>
+			agent.generate({ check: () => true, prompt: { content: 'no append' } }),
+		)
+		const schemaWithCheckStream = captureError(() =>
+			agent.stream({
+				schema: { type: 'object' },
+				check: () => true,
+				prompt: { content: 'no append' },
+			}),
+		)
+		const schemaWithCheckGen = captureError(() =>
+			agent.generate({
+				schema: { type: 'object' },
+				check: () => true,
+				prompt: { content: 'no append' },
+			}),
+		)
+		expect(isContractError(noContractStream) && noContractStream.code).toBe('placement')
+		expect(isContractError(noContractGen) && noContractGen.code).toBe('placement')
+		expect(isContractError(schemaWithCheckStream) && schemaWithCheckStream.code).toBe('placement')
+		expect(isContractError(schemaWithCheckGen) && schemaWithCheckGen.code).toBe('placement')
+
+		expect(agent.status).toBe('idle')
+		expect(agent.context.messages.messages()).toEqual(before)
+		expect(budget.signal).toBe(initialSignal)
+		expect(budget.consumed).toBe(0)
+		expect(starts.calls).toEqual([])
+		expect(provider.started).toBe(0)
+	})
+
+	it('forwards contract.schema onto ProviderRequest.options.schema, sets ThinkContext.schema true, and returns typed value on generate and stream', async () => {
+		const contract = createContract(
+			objectShape({
+				total: numberShape({ over: 0 }),
+				label: stringShape({ min: 1 }),
+			}),
+		)
+		const thinkContexts: ThinkContext[] = []
+		const requestEvents = createRecorder<AgentEventMap['request']>()
+		const finishEvents = createRecorder<AgentEventMap['finish']>()
+		const provider = createScriptedProvider(
+			[{ content: '{"total":42,"label":"ok"}' }, { content: '{"total":7,"label":"streamed"}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			on: { request: requestEvents.handler, finish: finishEvents.handler },
+		})
+
+		const generated = await agent.generate({
+			contract,
+			prompt: { content: 'Compute.' },
+			think: (ctx) => {
+				thinkContexts.push(ctx)
+				return false
+			},
+			check: (value) => value.total > 0 && value.label.length > 0,
+		})
+		expectTypeOf(generated.value).toEqualTypeOf<
+			Readonly<{ readonly total: number; readonly label: string }> | undefined
+		>()
+		expect(generated.value).toEqual({ total: 42, label: 'ok' })
+		expect(generated.partial).toBe(false)
+		expect(thinkContexts[0]?.schema).toBe(true)
+		expect(requestEvents.calls[0]?.[1].options?.schema).toBe(contract.schema)
+		expect(finishEvents.calls[0]?.[0].value).toEqual({ total: 42, label: 'ok' })
+
+		const handle = agent.stream({
+			contract,
+			prompt: { content: 'Again.' },
+		})
+		const streamed = await handle.result
+		expectTypeOf(streamed.value).toEqualTypeOf<
+			Readonly<{ readonly total: number; readonly label: string }> | undefined
+		>()
+		expect(streamed.value).toEqual({ total: 7, label: 'streamed' })
+	})
+
+	it('preserves falsy admitted JSON values including null, false, 0, and empty string on result.value', async () => {
+		const provider = createScriptedProvider(
+			[{ content: 'null' }, { content: 'false' }, { content: '0' }, { content: '""' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider)
+
+		expect((await agent.generate({ contract: createContract(nullShape()) })).value).toBeNull()
+		expect((await agent.generate({ contract: createContract(booleanShape()) })).value).toBe(false)
+		expect((await agent.generate({ contract: createContract(numberShape()) })).value).toBe(0)
+		expect((await agent.generate({ contract: createContract(stringShape()) })).value).toBe('')
+	})
+
+	it('enforces direct admitValue keyword fidelity on unmasked provider responses where schema widens', async () => {
+		const dateContract = createContract(objectShape({ day: dateShape() }))
+		const oneOfContract = createContract(
+			oneOfShape(
+				objectShape({ a: numberShape() }, { additionalProperties: true }),
+				objectShape({ b: numberShape() }, { additionalProperties: true }),
+			),
+		)
+		const closedContract = createContract(objectShape({ amount: numberShape({ over: 0 }) }))
+
+		// Unmasked provider ignores options.schema and returns a boundary violation on each keyword.
+		const schemaProvider = createScriptedProvider(
+			[{ content: '{"day":"2026-02-30"}' }, { content: '{"a":1,"b":2}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const schemaAgent = createAgent(schemaProvider)
+		await expect(
+			schemaAgent.generate({ schema: { ...dateContract.schema } }),
+		).resolves.toMatchObject({ content: '{"day":"2026-02-30"}' })
+		await expect(
+			schemaAgent.generate({ schema: { ...oneOfContract.schema } }),
+		).resolves.toMatchObject({ content: '{"a":1,"b":2}' })
+
+		// Direct contract admission refuses all three with AgentError('SCHEMA') and makes 1 call each (no hidden retry).
+		const contractProvider = createScriptedProvider(
+			[
+				{ content: '{"day":"2026-02-30"}' },
+				{ content: '{"a":1,"b":2}' },
+				{ content: '{"amount":1,"extra":true}' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const contractAgent = createAgent(contractProvider)
+
+		const dateErr = await contractAgent
+			.generate({ contract: dateContract })
+			.catch((e: unknown) => e)
+		expect(isAgentError(dateErr) && dateErr.code).toBe('SCHEMA')
+		expect(contractProvider.started).toBe(1)
+
+		const oneOfErr = await contractAgent
+			.generate({ contract: oneOfContract })
+			.catch((e: unknown) => e)
+		expect(isAgentError(oneOfErr) && oneOfErr.code).toBe('SCHEMA')
+		expect(contractProvider.started).toBe(2)
+
+		const closedErr = await contractAgent
+			.generate({ contract: closedContract })
+			.catch((e: unknown) => e)
+		expect(isAgentError(closedErr) && closedErr.code).toBe('SCHEMA')
+		expect(contractProvider.started).toBe(3)
+	})
+
+	it('admits check returning true, undefined, or empty list and refuses false, non-empty strings, or throws with one provider call and no stored answer', async () => {
+		const contract = createContract(objectShape({ start: numberShape(), end: numberShape() }))
+		const provider = createScriptedProvider(
+			[
+				{ content: '{"start":1,"end":4}' },
+				{ content: '{"start":2,"end":5}' },
+				{ content: '{"start":3,"end":6}' },
+				{ content: '{"start":9,"end":2}' },
+				{ content: '{"start":9,"end":2}' },
+				{ content: '{"start":1,"end":4}' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider)
+
+		expect((await agent.generate({ contract, check: () => true })).value).toEqual({
+			start: 1,
+			end: 4,
+		})
+		expect((await agent.generate({ contract, check: () => undefined })).value).toEqual({
+			start: 2,
+			end: 5,
+		})
+		expect((await agent.generate({ contract, check: () => [] })).value).toEqual({
+			start: 3,
+			end: 6,
+		})
+
+		const countBeforeFailures = agent.context.messages.count
+		const falseErr = await agent
+			.generate({ contract, check: (v) => v.end > v.start })
+			.catch((e: unknown) => e)
+		expect(isAgentError(falseErr) && falseErr.code).toBe('SCHEMA')
+		expect(isAgentError(falseErr) ? falseErr.context?.faults : undefined).toEqual([
+			'final answer failed the run check',
+		])
+		expect(provider.started).toBe(4)
+		expect(agent.context.messages.count).toBe(countBeforeFailures)
+
+		const listErr = await agent
+			.generate({
+				contract,
+				check: (v) => (v.end > v.start ? [] : ['end must follow start']),
+			})
+			.catch((e: unknown) => e)
+		expect(isAgentError(listErr) && listErr.code).toBe('SCHEMA')
+		expect(isAgentError(listErr) ? listErr.context?.faults : undefined).toEqual([
+			'end must follow start',
+		])
+		expect(provider.started).toBe(5)
+		expect(agent.context.messages.count).toBe(countBeforeFailures)
+
+		const boom = new Error('check exploded')
+		const throwErr = await agent
+			.generate({
+				contract,
+				check: () => {
+					throw boom
+				},
+			})
+			.catch((e: unknown) => e)
+		expect(isAgentError(throwErr) && throwErr.code).toBe('SCHEMA')
+		expect(isAgentError(throwErr) ? throwErr.cause : undefined).toBe(boom)
+		expect(provider.started).toBe(6)
+		expect(agent.context.messages.count).toBe(countBeforeFailures)
+	})
+
+	it('emits fault and leaves result.value undefined on contract or check miss under strict false', async () => {
+		const contract = createContract(objectShape({ total: numberShape({ min: 1 }) }))
+		const faults = createRecorder<AgentEventMap['fault']>()
+		const provider = createScriptedProvider(
+			[{ content: 'not-json' }, { content: '{"total":0}' }, { content: '{"total":5}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, { strict: false, on: { fault: faults.handler } })
+
+		const badJson = await agent.generate({ contract })
+		expect(badJson.content).toBe('not-json')
+		expect(badJson.partial).toBe(false)
+		expect('value' in badJson).toBe(false)
+
+		const badContract = await agent.generate({ contract })
+		expect(badContract.content).toBe('{"total":0}')
+		expect('value' in badContract).toBe(false)
+
+		const badCheck = await agent.generate({ contract, check: () => ['total must be even'] })
+		expect(badCheck.content).toBe('{"total":5}')
+		expect('value' in badCheck).toBe(false)
+
+		expect(faults.calls.length).toBe(3)
+		for (const [fault] of faults.calls) {
+			expect(isAgentError(fault) && fault.code).toBe('SCHEMA')
+		}
+		expect(provider.started).toBe(3)
+	})
+
+	it('skips contract admission and keeps result.value undefined on truncated, aborted, limit-exhausted, or check-aborted runs', async () => {
+		const contract = createContract(objectShape({ total: numberShape() }))
+		const seen: Array<Readonly<{ readonly total: number }>> = []
+
+		// 1. Truncated answer (`model` stop): skips admission and check; value stays undefined.
+		const truncatedProvider = createScriptedProvider(
+			[{ content: '{"total":1}', truncated: true }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const truncatedAgent = createAgent(truncatedProvider)
+		const truncatedResult = await truncatedAgent.generate({
+			contract,
+			check: (value) => {
+				seen.push(value)
+				return true
+			},
+		})
+		expect(truncatedResult.stop?.layer).toBe('model')
+		expect('value' in truncatedResult).toBe(false)
+		expect(seen).toEqual([])
+
+		// 2. Pre-aborted signal (`partial: true`): skips admission and check; value stays undefined.
+		const preAborted = new AbortController()
+		preAborted.abort('cancelled')
+		const abortProvider = createScriptedProvider([{ content: '{"total":1}' }], AGENT_SCRIPT_OPTIONS)
+		const abortAgent = createAgent(abortProvider)
+		const abortResult = await abortAgent.generate({
+			contract,
+			check: (value) => {
+				seen.push(value)
+				return true
+			},
+			signal: preAborted.signal,
+		})
+		expect(abortResult.partial).toBe(true)
+		expect('value' in abortResult).toBe(false)
+		expect(seen).toEqual([])
+
+		// 3. Tool limit exhausted (`partial: true`): value stays undefined.
+		const tools = createToolManager()
+		tools.add(createTool({ name: 'ping', execute: () => 'pong' }))
+		const exhaustProvider = createScriptedProvider(
+			[{ content: '', tools: [createToolCall({ id: 'c1', name: 'ping', arguments: {} })] }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const exhaustAgent = createAgent(exhaustProvider, {
+			tools,
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			limit: 1,
+		})
+		const exhaustResult = await exhaustAgent.generate({
+			contract,
+			check: (value) => {
+				seen.push(value)
+				return true
+			},
+		})
+		expect(exhaustResult.partial).toBe(true)
+		expect('value' in exhaustResult).toBe(false)
+		expect(seen).toEqual([])
+
+		// 4. Synchronous abort triggered inside `check` (return true, return false, and throw under strict: true):
+		// cancel wins over strict — settles partial with value undefined and emits no fault.
+		const checkAbortFaults = createRecorder<AgentEventMap['fault']>()
+		const checkAbortProvider = createScriptedProvider(
+			[{ content: '{"total":9}' }, { content: '{"total":9}' }, { content: '{"total":9}' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const checkAbortAgent = createAgent(checkAbortProvider, {
+			on: { fault: checkAbortFaults.handler },
+		})
+		const abortReturnTrue = await checkAbortAgent.generate({
+			contract,
+			check: () => {
+				checkAbortAgent.abort('aborted-in-check-true')
+				return true
+			},
+		})
+		expect(abortReturnTrue.partial).toBe(true)
+		expect('value' in abortReturnTrue).toBe(false)
+
+		const abortReturnFalse = await checkAbortAgent.generate({
+			contract,
+			check: () => {
+				checkAbortAgent.abort('aborted-in-check-false')
+				return false
+			},
+		})
+		expect(abortReturnFalse.partial).toBe(true)
+		expect('value' in abortReturnFalse).toBe(false)
+
+		const abortThrow = await checkAbortAgent.generate({
+			contract,
+			check: () => {
+				checkAbortAgent.abort('aborted-in-check-throw')
+				throw new Error('after abort')
+			},
+		})
+		expect(abortThrow.partial).toBe(true)
+		expect('value' in abortThrow).toBe(false)
+		expect(checkAbortFaults.calls).toEqual([])
+	})
+
+	it('reads foreign contract.schema exactly once across entry, multi-turn requests, and fault formatting', async () => {
+		const base = createContract(objectShape({ total: numberShape({ min: 1 }) }))
+
+		// Passing multi-turn run: tool call + final answer, foreign `schema` getter throws on read #2.
+		const passReads: number[] = []
+		const passContract = Object.defineProperty({ ...base }, 'schema', {
+			enumerable: true,
+			get() {
+				passReads.push(1)
+				if (passReads.length > 1) throw new Error('unexpected second schema read')
+				return base.schema
+			},
+		})
+		const tools = createToolManager()
+		tools.add(createTool({ name: 'ping', execute: () => 'pong' }))
+		const passRequests = createRecorder<AgentEventMap['request']>()
+		const passProvider = createScriptedProvider(
+			[
+				{ content: '', tools: [createToolCall({ id: 'c1', name: 'ping', arguments: {} })] },
+				{ content: '{"total":5}' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const passAgent = createAgent(passProvider, {
+			tools,
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			on: { request: passRequests.handler },
+		})
+		const passResult = await passAgent.generate({ contract: passContract })
+		expect(passResult.value).toEqual({ total: 5 })
+		expect(passReads.length).toBe(1)
+		expect(passRequests.calls[0]?.[1].options?.schema).toBe(base.schema)
+		expect(passRequests.calls[1]?.[1].options?.schema).toBe(base.schema)
+
+		// Failing run (contract miss -> fault formatting): still reads `contract.schema` exactly once.
+		const failReads: number[] = []
+		const failContract = Object.defineProperty({ ...base }, 'schema', {
+			enumerable: true,
+			get() {
+				failReads.push(1)
+				if (failReads.length > 1) throw new Error('unexpected second schema read')
+				return base.schema
+			},
+		})
+		const failProvider = createScriptedProvider([{ content: '{"total":0}' }], AGENT_SCRIPT_OPTIONS)
+		const failAgent = createAgent(failProvider)
+		const failErr = await failAgent.generate({ contract: failContract }).catch((e: unknown) => e)
+		expect(isAgentError(failErr) && failErr.code).toBe('SCHEMA')
+		expect(failReads.length).toBe(1)
 	})
 })

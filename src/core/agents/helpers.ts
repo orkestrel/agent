@@ -10,6 +10,7 @@ import type {
 } from '../contexts/index.js'
 import type {
 	AgentBuiltin,
+	AgentCheckHandler,
 	AgentChunk,
 	AgentDelegate,
 	AgentFrame,
@@ -31,11 +32,12 @@ import type {
 	ThinkHandler,
 } from './types.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
-import type { AuditFault, JSONValue } from '@orkestrel/contract'
+import type { AuditFault, ContractInterface, JSONValue } from '@orkestrel/contract'
 import type { QueueContext, QueueOptions } from '@orkestrel/queue'
 import type { ToolCall, ToolDefinition, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
 import { isBudget, isBudgetAmount, isBudgetError } from '@orkestrel/budget'
 import {
+	admitValue,
 	arrayOf,
 	repairValue,
 	describeFaults,
@@ -106,10 +108,12 @@ import { isPositiveSafeInteger } from '../validators.js'
  * through Contract's sanctioned exception boundary, so conforming accessors and inherited
  * properties are supported while a throwing getter or revoked proxy returns `undefined`.
  * Present usage counts must be finite and nonnegative; fractional values are preserved, not
- * normalized. The result is exact `{ content, thinking?, usage?, partial, stop? }`. A present
+ * normalized. The result is exact `{ content, thinking?, usage?, partial, stop?, value? }`. A present
  * `stop` is read once, then its `layer`, `id`, `max`, `consumed`, `estimate`, and `usage` once each
  * in that order, `max` and `consumed` only on a `meter` or `budget` arm; the arm is rebuilt
- * exactly, omitting absent readings, and a malformed `stop` refuses the whole value. Extra input
+ * exactly, omitting absent readings, and a malformed `stop` refuses the whole value. A present
+ * `value` is read once and deep-gated through {@link import('@orkestrel/contract').parseJSONValue},
+ * refusing the whole value when it cannot be projected as JSON. Extra input
  * properties are dropped while a fresh exact plain object is rebuilt and deep-gated through
  * {@link import('@orkestrel/contract').parseJSONValue}.
  *
@@ -133,8 +137,11 @@ export function agentResultToJSON(value: unknown): JSONValue | undefined {
 		const usage = Reflect.get(value, 'usage')
 		const partial = Reflect.get(value, 'partial')
 		const stop = Reflect.get(value, 'stop')
+		const admitted = Reflect.get(value, 'value')
 		if (!isString(content) || !isBoolean(partial)) return undefined
 		if (thinking !== undefined && !isString(thinking)) return undefined
+		const projectedValue = admitted === undefined ? undefined : parseJSONValue(admitted)
+		if (admitted !== undefined && projectedValue === undefined) return undefined
 		const projectedUsage = usage === undefined ? undefined : tokenUsageToJSON(usage)
 		if (usage !== undefined && projectedUsage === undefined) return undefined
 		if (stop !== undefined && !isObject(stop)) return undefined
@@ -169,6 +176,7 @@ export function agentResultToJSON(value: unknown): JSONValue | undefined {
 			...(projectedUsage === undefined ? {} : { usage: projectedUsage }),
 			partial,
 			...(projectedStop === undefined ? {} : { stop: projectedStop }),
+			...(admitted === undefined ? {} : { value: projectedValue }),
 		}
 	})
 
@@ -785,16 +793,17 @@ export function scanJobTree(root: AgentJobInput): readonly string[] {
 
 /**
  * Assembles the settled {@link AgentResult} from a run's {@link AgentRunResult} — `thinking`,
- * `usage`, and `stop` are carried only when the run surfaced them, and the loop-internal
+ * `usage`, `stop`, and `value` are carried only when the run surfaced them, and the loop-internal
  * `exhausted` flag is left out.
  *
  * @remarks
  * Pure and total. An absent optional is omitted rather than stored as `undefined` (the
  * present-when-given convention the message store follows), so a settled result JSON
  * round-trips without an explicit `undefined` field. The keys follow `content`, `partial`,
- * `thinking`, `usage`, then `stop`. `exhausted` is loop bookkeeping and does not reach the public
+ * `thinking`, `usage`, `stop`, then `value`. `exhausted` is loop bookkeeping and does not reach the public
  * result — the `exhaust` event carries it instead.
  *
+ * @typeParam T - The typed value admitted by the run's contract; defaults to `unknown`
  * @param outcome - The run's settled outcome
  * @returns The public {@link AgentResult}
  *
@@ -804,13 +813,14 @@ export function scanJobTree(root: AgentJobInput): readonly string[] {
  * // { content: 'hi', partial: false }
  * ```
  */
-export function assembleResult(outcome: AgentRunResult): AgentResult {
+export function assembleResult<T = unknown>(outcome: AgentRunResult<T>): AgentResult<T> {
 	return {
 		content: outcome.content,
 		partial: outcome.partial,
 		...(outcome.thinking === undefined ? {} : { thinking: outcome.thinking }),
 		...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
 		...(outcome.stop === undefined ? {} : { stop: outcome.stop }),
+		...(outcome.value === undefined ? {} : { value: outcome.value }),
 	}
 }
 
@@ -953,6 +963,249 @@ export function requireAnswer(content: string, schema: Readonly<Record<string, u
 			{ context: { faults } },
 		)
 	}
+}
+
+/**
+ * Admits a run's final answer through its compiled contract and optional domain check, returning
+ * the typed value or throwing a coded error carrying the faults.
+ *
+ * @remarks
+ * Parses the content as JSON and passes the parsed value directly to `admitValue(contract, parsed)`
+ * without `schemaToShape` keyword widening. When `check` is supplied, invokes it on the admitted
+ * value: `true`, `undefined`, and `[]` admit the value; `false`, a non-empty string list, a thrown
+ * error, and any other return value refuse it with `AgentError` code `'SCHEMA'` carrying
+ * `context.faults`.
+ *
+ * @typeParam T - The contract's admitted value type
+ * @param content - The final answer's text
+ * @param contract - The run's compiled {@link ContractInterface}
+ * @param check - An optional {@link AgentCheckHandler} verifying domain invariants on the admitted value
+ * @returns The admitted value of type `T`
+ * @throws {AgentError} Thrown when the content is not JSON, fails `admitValue`, or fails `check` (code `'SCHEMA'`), carrying `context.faults`
+ *
+ * @example
+ * ```ts
+ * import { admitAnswer } from '@orkestrel/agent'
+ * import { createContract, numberShape, objectShape } from '@orkestrel/contract'
+ *
+ * const contract = createContract(objectShape({ a: numberShape() }))
+ * admitAnswer('{"a":5}', contract, (v) => v.a > 0) // { a: 5 }
+ * ```
+ */
+export function admitAnswer<T>(
+	content: string,
+	contract: ContractInterface<T>,
+	check?: AgentCheckHandler<T>,
+): T {
+	const parsed = parseJSON(content)
+	if (parsed === undefined) {
+		const faults: readonly AuditFault[] = [
+			{
+				reason: 'type',
+				path: [],
+				expected: 'json',
+				received: preview(content),
+			},
+		]
+		const detail = attempt(() => describeFaults(faults, contract.schema))
+		throw new AgentError(
+			'SCHEMA',
+			`the final answer does not satisfy the run contract; pass strict: false to createAgent to take the raw content from a provider that ignores schemas${detail.success ? `\n${detail.value}` : ''}`,
+			{ context: { faults } },
+		)
+	}
+	const admitted = admitValue(contract, parsed)
+	if (!admitted.success) {
+		const faults: readonly AuditFault[] =
+			admitted.error.faults.length > 0
+				? admitted.error.faults
+				: [
+						{
+							reason: 'type',
+							path: [],
+							expected: 'shape',
+							received: preview(parsed),
+						},
+					]
+		const detail = attempt(() => describeFaults(faults, contract.schema))
+		throw new AgentError(
+			'SCHEMA',
+			`the final answer does not satisfy the run contract; pass strict: false to createAgent to take the raw content from a provider that ignores schemas${detail.success ? `\n${detail.value}` : ''}`,
+			{
+				...(admitted.error.cause === undefined ? {} : { cause: admitted.error.cause }),
+				context: { faults },
+			},
+		)
+	}
+	if (check === undefined) return admitted.value
+	const checked = attempt(() => check(admitted.value))
+	if (!checked.success) {
+		const message = errorToMessage(checked.error)
+		const faults = [message] as const
+		throw new AgentError(
+			'SCHEMA',
+			`the final answer failed the run check; pass strict: false to createAgent to take the raw content without a typed value\n${message}`,
+			{ cause: checked.error, context: { faults } },
+		)
+	}
+	const outcome = checked.value
+	if (outcome === true || outcome === undefined) return admitted.value
+	if (outcome === false) {
+		const faults = ['final answer failed the run check'] as const
+		throw new AgentError(
+			'SCHEMA',
+			'the final answer failed the run check; pass strict: false to createAgent to take the raw content without a typed value',
+			{ context: { faults } },
+		)
+	}
+	if (isArray(outcome) && outcome.length === 0) return admitted.value
+	if (arrayOf(isString)(outcome) && outcome.length > 0) {
+		const faults = [...outcome]
+		throw new AgentError(
+			'SCHEMA',
+			`the final answer failed the run check; pass strict: false to createAgent to take the raw content without a typed value\n${faults.join('\n')}`,
+			{ context: { faults } },
+		)
+	}
+	const faults = [`run check returned an invalid outcome: ${preview(outcome)}`] as const
+	throw new AgentError(
+		'SCHEMA',
+		`the final answer failed the run check; return true, false, undefined, or a list of fault strings\n${faults[0]}`,
+		{ context: { faults } },
+	)
+}
+
+/**
+ * Returns a frozen single-read snapshot of a run's `contract` after checking it implements
+ * `ContractInterface` and is not paired with `schema`, or throws a `ContractError` coded
+ * `'placement'`.
+ *
+ * @remarks
+ * Captures every declared member of `ContractInterface` (`schema`, `is`, `parse`, `audit`,
+ * `explain`, `generate`, `own`) one time inside `attempt` and binds each method to `value`, so a
+ * throwing getter or revoked proxy refuses synchronously and downstream reads never re-enter a
+ * foreign getter. `undefined` passes through.
+ *
+ * @typeParam T - The contract's admitted value type
+ * @param value - The run's `contract` option, or `undefined`
+ * @param schema - The run's `schema` option, or `undefined`
+ * @returns A frozen single-read {@link ContractInterface} snapshot, or `undefined` when absent
+ * @throws {ContractError} Thrown when `value` does not implement `ContractInterface` or when `schema` is also set (code `'placement'`)
+ *
+ * @example
+ * ```ts
+ * import { requireContract } from '@orkestrel/agent'
+ * import { createContract, stringShape } from '@orkestrel/contract'
+ *
+ * const contract = createContract(stringShape())
+ * requireContract(contract, undefined)?.schema // contract.schema
+ * ```
+ */
+export function requireContract<T>(
+	value: ContractInterface<T> | undefined,
+	schema: Readonly<Record<string, unknown>> | undefined,
+): ContractInterface<T> | undefined {
+	if (value === undefined) return undefined
+	const captured = attempt(() => {
+		if (!isObject(value)) return undefined
+		const contractSchema = value.schema
+		const is = value.is
+		const parse = value.parse
+		const audit = value.audit
+		const explain = value.explain
+		const generate = value.generate
+		const own = value.own
+		if (
+			!isRecord(contractSchema) ||
+			!isFunction(is) ||
+			!isFunction(parse) ||
+			!isFunction(audit) ||
+			!isFunction(explain) ||
+			!isFunction(generate) ||
+			!isFunction(own)
+		)
+			return undefined
+		return Object.freeze<ContractInterface<T>>({
+			schema: contractSchema,
+			is: is.bind(value),
+			parse: parse.bind(value),
+			audit: audit.bind(value),
+			explain: explain.bind(value),
+			generate: generate.bind(value),
+			own: own.bind(value),
+		})
+	})
+	if (!captured.success || captured.value === undefined) {
+		throw new ContractError('Agent: contract must implement ContractInterface', {
+			code: 'placement',
+			context: {
+				path: ['options', 'contract'],
+				limit: 'ContractInterface',
+				received: preview(value),
+			},
+		})
+	}
+	if (schema !== undefined) {
+		throw new ContractError('Agent: contract and schema are mutually exclusive; pass only one', {
+			code: 'placement',
+			context: {
+				path: ['options', 'contract'],
+				limit: 'schema omitted',
+				received: preview(value),
+			},
+		})
+	}
+	return captured.value
+}
+
+/**
+ * Returns a run's `check` option unchanged after checking it is a function and paired with a
+ * `contract`, or throws a `ContractError` coded `'placement'`.
+ *
+ * @typeParam T - The contract's admitted value type
+ * @param value - The run's `check` option, or `undefined`
+ * @param contract - The validated run `contract`, or `undefined`
+ * @returns The check handler unchanged, or `undefined` when absent
+ * @throws {ContractError} Thrown when `value` is not a function or when `contract` is absent (code `'placement'`)
+ *
+ * @example
+ * ```ts
+ * import { requireCheck } from '@orkestrel/agent'
+ * import { createContract, numberShape } from '@orkestrel/contract'
+ *
+ * const check = (value: number) => value > 0
+ * requireCheck(check, createContract(numberShape())) // check
+ * ```
+ */
+export function requireCheck<T>(
+	value: AgentCheckHandler<T> | undefined,
+	contract: ContractInterface<T> | undefined,
+): AgentCheckHandler<T> | undefined {
+	if (value === undefined) return undefined
+	if (typeof value !== 'function') {
+		throw new ContractError('Agent: check must be an AgentCheckHandler function', {
+			code: 'placement',
+			context: {
+				path: ['options', 'check'],
+				limit: 'AgentCheckHandler',
+				received: preview(value),
+			},
+		})
+	}
+	if (contract === undefined) {
+		throw new ContractError(
+			'Agent: check requires contract; pass a ContractInterface alongside check',
+			{
+				code: 'placement',
+				context: {
+					path: ['options', 'check'],
+					limit: 'contract required',
+					received: preview(value),
+				},
+			},
+		)
+	}
+	return value
 }
 
 /**

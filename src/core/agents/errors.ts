@@ -77,6 +77,9 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
 		if (!(isObject(partial) || isFunction(partial))) return false
 		const usage = INTRINSICS.reflect.read(partial, 'usage')
 		const stop = INTRINSICS.reflect.read(partial, 'stop')
+		// Read `value` inside `holds` so a throwing getter or revoked proxy fails closed while every
+		// readable `unknown` value `AgentResult.value` admits passes.
+		void INTRINSICS.reflect.read(partial, 'value')
 		if (stop !== undefined) {
 			if (!(isObject(stop) || isFunction(stop))) return false
 			const layer = INTRINSICS.reflect.read(stop, 'layer')
@@ -152,7 +155,7 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
  * `authority` / `scheduler` / `build`, whose `context` names the `category` and the `name`, and a
  * job `build` refuses as a record, whose `context` holds the contract's `faults` or the
  * `refusals` lines `collectJobRefusals` returns. `'SCHEMA'` reports a `strict` run whose final
- * answer fails the run's `schema`; it rejects the run's `result`.
+ * answer fails the run's `schema`, `contract`, or `check`; it rejects the run's `result`.
  * Narrow a caught value with {@link isAgentError} and branch on `error.code`.
  */
 export class AgentError extends Error {

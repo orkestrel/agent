@@ -687,3 +687,49 @@ export function writeLedgerRecord(path: string, record: unknown): void {
 export function resolveAgentMatrixDirectory(): string {
 	return join(fileURLToPath(resolveRoot(import.meta)), 'tests', 'fixtures', 'matrices')
 }
+
+/**
+ * Lists higher-layer and domain `@orkestrel/*` packages that `@orkestrel/agent` must never declare
+ * in its runtime `dependencies` (keeping the dependency graph acyclic and domain-free).
+ */
+export const AGENT_FORBIDDEN_DEPENDENCIES = Object.freeze([
+	'@orkestrel/infer',
+	'@orkestrel/ollama',
+	'@orkestrel/intake',
+	'@orkestrel/reason',
+	'@orkestrel/interpret',
+	'@orkestrel/qualifier',
+	'@orkestrel/rater',
+	'@orkestrel/program',
+	'@orkestrel/brief',
+] as const)
+
+/**
+ * Reads the runtime `dependencies` package names declared in a manifest (`package.json`).
+ *
+ * @param manifestPath - Path to the manifest JSON; defaults to the repository root `package.json`
+ * @returns Sorted runtime dependency package names
+ */
+export function readAgentRuntimeDependencies(manifestPath?: string): readonly string[] {
+	const target = manifestPath ?? join(fileURLToPath(resolveRoot(import.meta)), 'package.json')
+	const parsed = parseJSONAs(readFileSync(target, 'utf8'), isRecord)
+	if (parsed === undefined) throw new Error(`${target} is not a JSON object`)
+	const deps = parsed.dependencies
+	if (deps === undefined) return []
+	if (!isRecord(deps)) throw new Error(`${target} dependencies is not an object`)
+	return Object.keys(deps).sort()
+}
+
+/**
+ * Collects any runtime dependency names that belong to the forbidden higher-layer or domain set.
+ *
+ * @param dependencies - Runtime dependency names read from a manifest
+ * @param forbidden - Forbidden package names; defaults to {@link AGENT_FORBIDDEN_DEPENDENCIES}
+ * @returns Every forbidden package present in `dependencies`, in input order
+ */
+export function collectForbiddenDependencies(
+	dependencies: readonly string[],
+	forbidden: readonly string[] = AGENT_FORBIDDEN_DEPENDENCIES,
+): readonly string[] {
+	return dependencies.filter((name) => forbidden.includes(name))
+}

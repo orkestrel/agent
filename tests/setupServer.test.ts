@@ -10,9 +10,11 @@ import { createScratch } from '@orkestrel/test/server'
 import { describe, expect, it } from 'vitest'
 import { seedLedgerPrefix } from './setup.js'
 import {
+	AGENT_FORBIDDEN_DEPENDENCIES,
 	addBusyWait,
 	addLedgerHeartbeat,
 	checkLedgerSample,
+	collectForbiddenDependencies,
 	createFixtureServer,
 	createLedgerPace,
 	fireLedgerHeartbeat,
@@ -23,6 +25,7 @@ import {
 	loadLedgerSeed,
 	logLedgerSample,
 	measureOtherLoad,
+	readAgentRuntimeDependencies,
 	readHostTimes,
 	readLedgerCell,
 	readLedgerHeartbeat,
@@ -570,5 +573,35 @@ describe('resolveAgentMatrixDirectory', () => {
 		const directory = resolveAgentMatrixDirectory()
 		expect(readFileSync(join(directory, 'agent.md'), 'utf8')).toContain('# Agent')
 		expect(readFileSync(join(directory, 'authority.md'), 'utf8')).toContain('# Authority')
+	})
+})
+
+describe('readAgentRuntimeDependencies and collectForbiddenDependencies', () => {
+	it('reads runtime dependencies from a manifest fixture and flags any forbidden edge', () => {
+		const scratch = createScratch({ prefix: 'agent-deps-' })
+		try {
+			const cleanPath = scratch.write(
+				'clean.json',
+				JSON.stringify({
+					dependencies: { '@orkestrel/contract': '^0.0.29', '@orkestrel/abort': '^0.0.22' },
+					devDependencies: { '@orkestrel/ollama': '^0.0.50' },
+				}),
+			)
+			const cleanDeps = readAgentRuntimeDependencies(cleanPath)
+			expect(cleanDeps).toEqual(['@orkestrel/abort', '@orkestrel/contract'])
+			expect(collectForbiddenDependencies(cleanDeps)).toEqual([])
+
+			const cyclicPath = scratch.write(
+				'cyclic.json',
+				JSON.stringify({
+					dependencies: { '@orkestrel/contract': '^0.0.29', '@orkestrel/infer': '^0.0.8' },
+				}),
+			)
+			const cyclicDeps = readAgentRuntimeDependencies(cyclicPath)
+			expect(collectForbiddenDependencies(cyclicDeps)).toEqual(['@orkestrel/infer'])
+			expect(AGENT_FORBIDDEN_DEPENDENCIES.length).toBeGreaterThan(0)
+		} finally {
+			scratch.destroy()
+		}
 	})
 })

@@ -225,6 +225,8 @@ export const AGENT_DELEGATE_KEYS = Object.freeze([
 export const AGENT_RUN_KEYS = Object.freeze([
 	'think',
 	'schema',
+	'contract',
+	'check',
 	'limit',
 	'timeout',
 	'budget',
