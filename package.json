@@ -82,33 +82,33 @@
 		"@orkestrel/abort": "^0.0.22",
 		"@orkestrel/budget": "^0.0.23",
 		"@orkestrel/contract": "^0.0.29",
-		"@orkestrel/database": "^0.0.31",
+		"@orkestrel/database": "^0.0.32",
 		"@orkestrel/emitter": "^0.0.21",
-		"@orkestrel/ndjson": "^0.0.22",
-		"@orkestrel/queue": "^0.0.28",
+		"@orkestrel/ndjson": "^0.0.23",
+		"@orkestrel/queue": "^0.0.29",
 		"@orkestrel/timeout": "^0.0.22",
-		"@orkestrel/tool": "^0.0.28",
-		"@orkestrel/workflow": "^0.0.34",
-		"@orkestrel/workspace": "^0.0.24"
+		"@orkestrel/tool": "^0.0.29",
+		"@orkestrel/workflow": "^0.0.35",
+		"@orkestrel/workspace": "^0.0.25"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.60.2",
-		"@orkestrel/guide": "^0.0.37",
+		"@orkestrel/guide": "^0.0.38",
 		"@orkestrel/ollama": "^0.0.48",
-		"@orkestrel/probe": "^0.0.34",
-		"@orkestrel/router": "^0.0.27",
-		"@orkestrel/scaffold": "^0.0.156",
-		"@orkestrel/server": "^0.0.33",
+		"@orkestrel/probe": "^0.0.36",
+		"@orkestrel/router": "^0.0.28",
+		"@orkestrel/scaffold": "^0.0.159",
+		"@orkestrel/server": "^0.0.34",
 		"@orkestrel/study": "^0.0.34",
-		"@orkestrel/test": "^0.0.55",
+		"@orkestrel/test": "^0.0.57",
 		"@types/node": "^24.19.4",
-		"oxfmt": "^0.81.0",
-		"oxlint": "^1.96.0",
+		"oxfmt": "^0.82.0",
+		"oxlint": "1.96.0",
 		"typescript": "^7.0.2",
 		"vite": "^8.4.1",
 		"vitest": "^5.1.2"
 	},
 	"engines": {
-		"node": "^22.18.0 || >=24.4.0"
+		"node": ">=22.18.0"
 	}
 }
