@@ -1699,6 +1699,7 @@ export function requireDelegates(
 		const scopeTools = scope.tools
 		const files = scope.files
 		const workspaces = scope.workspaces
+		const recollections = scope.recollections
 		for (const [key, list] of [
 			['instructions', instructions],
 			['skills', skills],
@@ -1706,6 +1707,7 @@ export function requireDelegates(
 			['tools', scopeTools],
 			['files', files],
 			['workspaces', workspaces],
+			['recollections', recollections],
 		] as const) {
 			if (list !== undefined && !listGuard(list)) {
 				throw new AgentError(
@@ -1772,6 +1774,7 @@ export function requireDelegates(
 			...(listGuard(scopeTools) ? { tools: Object.freeze([...scopeTools]) } : {}),
 			...(listGuard(files) ? { files: Object.freeze([...files]) } : {}),
 			...(listGuard(workspaces) ? { workspaces: Object.freeze([...workspaces]) } : {}),
+			...(listGuard(recollections) ? { recollections: Object.freeze([...recollections]) } : {}),
 		})
 		return Object.freeze({
 			name,
@@ -2032,6 +2035,7 @@ export function matchesHeadLists(left: ScopeFilter, right: ScopeFilter): boolean
 		[left.memos, right.memos],
 		[left.files, right.files],
 		[left.workspaces, right.workspaces],
+		[left.recollections, right.recollections],
 	].every(([one, other]) =>
 		one === undefined || other === undefined
 			? one === other

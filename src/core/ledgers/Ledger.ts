@@ -14,6 +14,9 @@ import type {
 } from '../agents/types.js'
 import type {
 	AgentDisclosure,
+	Recollection,
+	RecollectionEntry,
+	RecollectionHandler,
 	ScopeFilter,
 	ScopeInterface,
 	Selection,
@@ -86,10 +89,14 @@ import {
 } from '../agents/helpers.js'
 import { isAgentCaller } from '../agents/validators.js'
 import { createScope } from '../contexts/factories.js'
+import { RECOLLECTION_SECTION_HEADER } from '../contexts/constants.js'
 import {
 	intersectFilters,
 	intersectKeys,
+	readRecollection,
 	renderIndexEntry,
+	renderSection,
+	renderSkillBody,
 	resolveWorkspace,
 } from '../contexts/helpers.js'
 import { createConversationManager } from '../conversations/factories.js'
@@ -101,6 +108,7 @@ import {
 	findToolCall,
 	estimateTokens,
 	hasCalls,
+	sanitizeUsage,
 	stripThinking,
 	sumUsage,
 } from '../helpers.js'
@@ -388,6 +396,7 @@ export class Ledger implements LedgerInterface {
 			fallback: { zone: 'ledger', verdict: 'deny', reason: 'the ledger advertises no such tool' },
 		})
 		const replay = provider.replay
+		const hostRecollect = options.agent?.recollect
 		this.#agent = createAgent(
 			{
 				id: provider.id,
@@ -406,6 +415,7 @@ export class Ledger implements LedgerInterface {
 			},
 			{
 				...options.agent,
+				...(hostRecollect === undefined ? {} : { recollect: this.#wrapRecollect(hostRecollect) }),
 				...(delegates.length === 0 ? {} : { delegates }),
 				// A selection fault rejects the request it belongs to; a held question is a recovery, never a fault.
 				strict: true,
@@ -689,18 +699,34 @@ export class Ledger implements LedgerInterface {
 			this.#requests.add(entered.id)
 			// The answer pass recovers a provider failure in the first pass; the agent's error event carries
 			// its cause. A selection failure that reached here rejected the strict run, and it stands.
+			const entryRecollect = scope?.recollect ?? this.#options.agent?.recollect
+			const passScope = createScope({
+				name: scope?.name ?? 'request',
+				...intersectFilters(
+					scope,
+					entryRecollect === undefined ? { recollections: [] } : undefined,
+				),
+				...(scope?.select === undefined ? {} : { select: scope.select }),
+				...(entryRecollect === undefined
+					? {}
+					: { recollect: this.#wrapRecollect(entryRecollect, scope) }),
+			})
 			const first = this.#dropStrayCalls(
 				request,
-				await this.#generatePass(request, caller, this.#options.think, scope, sink?.channel).catch(
-					(error: unknown): AgentResult => {
-						if (request.faulted(error)) throw error
-						return {
-							content: '',
-							partial: true,
-							...(request.usage === undefined ? {} : { usage: request.usage }),
-						}
-					},
-				),
+				await this.#generatePass(
+					request,
+					caller,
+					this.#options.think,
+					passScope,
+					sink?.channel,
+				).catch((error: unknown): AgentResult => {
+					if (request.faulted(error)) throw error
+					return {
+						content: '',
+						partial: true,
+						...(request.usage === undefined ? {} : { usage: request.usage }),
+					}
+				}),
 			)
 			const passes = [first]
 			if (!caller.aborted && (first.partial || first.content.trim() === '')) {
@@ -713,10 +739,17 @@ export class Ledger implements LedgerInterface {
 					this.#conversation.add({ role: 'user', content: LEDGER_NOTES.cue }).id,
 				)
 				// The answer pass's run scope advertises nothing and never touches the context scope.
-				const filter = intersectFilters(scope, { tools: [] })
+				const admittedNames = [
+					...new Set((request.recollection?.entries ?? []).map((entry) => entry.name)),
+				]
+				const filter = intersectFilters(scope, {
+					tools: [],
+					recollections: admittedNames,
+				})
 				const answer = createScope({
 					...filter,
 					name: 'answer',
+					...(admittedNames.length > 0 ? { recollect: this.#replayRecollection(request) } : {}),
 					select: async (conversation, message, runSignal) => {
 						const selection = await this.#select(conversation, message, runSignal, filter)
 						if (selection.fault !== undefined) return selection
@@ -1086,6 +1119,7 @@ export class Ledger implements LedgerInterface {
 			stripThinking(
 				this.#agent.context.build({
 					...(request.selection === undefined ? {} : { selection: request.selection }),
+					...(request.recollection === undefined ? {} : { recollection: request.recollection }),
 					disclosure: shown,
 					switchable: this.#advertise(ceiling, shown.skills).some((tool) => tool.name === 'switch'),
 				}),
@@ -1294,6 +1328,96 @@ export class Ledger implements LedgerInterface {
 			)
 	}
 
+	#wrapRecollect(handler: RecollectionHandler, scope?: ScopeInterface): RecollectionHandler {
+		return (conversation, message, signal) =>
+			this.#recollect(handler, conversation, message, signal, scope)
+	}
+
+	#replayRecollection(request: LedgerRequest): RecollectionHandler {
+		return async () => ({ entries: request.recollection?.entries ?? [] })
+	}
+
+	// Invokes a host recollection handler once on Pass 1, enforces `share.recollection` by whole
+	// entries in handler order, records overflow drops in `recoveries`, and seats the admitted
+	// entries on the active `LedgerRequest` before `#plan` prices the head.
+	async #recollect(
+		handler: RecollectionHandler,
+		conversation: ConversationInterface,
+		message: Message,
+		signal: AbortSignal,
+		scope?: ScopeInterface,
+	): Promise<Recollection> {
+		const request = this.#current()
+		const selected = request?.message
+		if (
+			conversation !== this.#conversation ||
+			request === undefined ||
+			selected === undefined ||
+			(message.id !== selected.id && !this.#annotations.has(message.id))
+		) {
+			return {
+				entries: [],
+				fault: new LedgerError(
+					'REQUEST',
+					'ledger recollection requires a request owned by an active respond call',
+				),
+			}
+		}
+		const recollection = readRecollection(await handler(conversation, message, signal))
+		if (recollection.fault !== undefined) return recollection
+		const ceiling = intersectFilters(this.#agent.context.scope, scope ?? this.#live.get(request))
+		const candidates = filterAllowList(
+			ceiling.recollections,
+			recollection.entries,
+			(one) => one.name,
+		).filter((one) => one.content.trim() !== '')
+		const cap =
+			this.#share.recollection * ((this.#options.capacity - this.#predict) * this.#share.prompt)
+		const scale = this.#gauge?.scale ?? 1
+		const kept: RecollectionEntry[] = []
+		const dropped: RecollectionEntry[] = []
+		for (const entry of candidates) {
+			if (dropped.length > 0) {
+				dropped.push(entry)
+				continue
+			}
+			const rendered = renderSection(
+				RECOLLECTION_SECTION_HEADER,
+				[...kept, entry],
+				renderSkillBody,
+				undefined,
+			)
+			const tokens = rendered === undefined ? 0 : scale * estimateTokens(rendered)
+			if (tokens <= cap) {
+				kept.push(entry)
+			} else {
+				dropped.push(entry)
+			}
+		}
+		const overflow =
+			dropped.length === 0
+				? undefined
+				: new Error(
+						`recollection overflow: dropped ${dropped.length} ${dropped.length === 1 ? 'entry' : 'entries'} (${dropped.map((one) => one.name).join(', ')}) exceeding the recollection share`,
+					)
+		const recoveries = [
+			...(recollection.recoveries ?? []),
+			...(overflow === undefined ? [] : [overflow]),
+		]
+		const usage = recollection.usage === undefined ? undefined : sanitizeUsage(recollection.usage)
+		if (!signal.aborted) {
+			request.recollect({
+				entries: kept,
+				...(usage === undefined ? {} : { usage }),
+			})
+		}
+		return {
+			...recollection,
+			entries: kept,
+			...(recoveries.length === 0 ? {} : { recoveries }),
+		}
+	}
+
 	// A selection is owned only on the ledger's conversation, by identity, and only for the active
 	// call's request or a ledger note; any other, which only a host's direct `context.select` call can
 	// ask for, is refused over its own conversation's view, so the refusal never carries the ledger's
@@ -1443,8 +1567,10 @@ export class Ledger implements LedgerInterface {
 		const lists = intersectFilters(undefined, filter)
 		const disclosure = this.#show(lists)
 		const advertised = this.#advertise(lists, disclosure.skills)
+		const recollection = this.#current()?.recollection
 		const built = this.#agent.context.build({
 			selection: { messages: [request], judgments: [] },
+			...(recollection === undefined ? {} : { recollection }),
 			disclosure,
 			switchable: advertised.some((tool) => tool.name === 'switch'),
 		})

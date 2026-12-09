@@ -164,7 +164,8 @@ export function isAgentDelegate(value: unknown): value is AgentDelegate {
 			!list(scope.memos) ||
 			!list(scope.tools) ||
 			!list(scope.files) ||
-			!list(scope.workspaces)
+			!list(scope.workspaces) ||
+			!list(scope.recollections)
 		)
 			return false
 		if (calls !== undefined && !isPositiveSafeInteger(calls)) return false

@@ -6,6 +6,8 @@ import {
 	isMemo,
 	isMemoOrigin,
 	isMemoSnapshot,
+	isRecollection,
+	isRecollectionEntry,
 	isScope,
 } from '@src/core'
 import { createRecorder, roundTripJSON } from '@orkestrel/test'
@@ -244,7 +246,10 @@ describe('isScope', () => {
 			{ ...base, memos: [true] },
 			{ ...base, workspaces: 'orders' },
 			{ ...base, workspaces: ['orders', 1] },
+			{ ...base, recollections: 'facts' },
+			{ ...base, recollections: ['facts', 1] },
 			{ ...base, select: 'select' },
+			{ ...base, recollect: 'recollect' },
 			undefined,
 			null,
 			'scope',
@@ -292,9 +297,73 @@ describe('isScope', () => {
 				'tools',
 				'files',
 				'workspaces',
+				'recollections',
 				'select',
+				'recollect',
 				'narrow',
 			]),
 		)
+	})
+})
+
+describe('isRecollectionEntry and isRecollection', () => {
+	it('accepts valid entries and recollections and rejects malformed members or throwing traps', () => {
+		const entry = { name: 'facts', content: 'VIP account.' }
+		const err = new Error('transient miss')
+		expect(isRecollectionEntry(entry)).toBe(true)
+		expect(isRecollectionEntry({ name: 'facts' })).toBe(false)
+		expect(isRecollectionEntry(null)).toBe(false)
+
+		const revoked = Proxy.revocable({}, {})
+		revoked.revoke()
+		expect(isRecollectionEntry(revoked.proxy)).toBe(false)
+		expect(
+			isRecollectionEntry({
+				name: 'facts',
+				get content(): never {
+					throw new Error('trap')
+				},
+			}),
+		).toBe(false)
+
+		expect(isRecollection({ entries: [entry] })).toBe(true)
+		expect(
+			isRecollection({
+				entries: [entry],
+				usage: { prompt: 2, completion: 1, total: 3 },
+				fault: err,
+				recoveries: [err],
+			}),
+		).toBe(true)
+		expect(isRecollection({ entries: [], usage: null })).toBe(false)
+		expect(isRecollection({ entries: [], usage: { prompt: -1, completion: 0, total: 0 } })).toBe(
+			false,
+		)
+		expect(isRecollection({ entries: [], recoveries: 123 })).toBe(false)
+		expect(isRecollection({ entries: [], recoveries: ['oops'] })).toBe(false)
+		expect(isRecollection({ entries: [], fault: 'not-an-error' })).toBe(false)
+		expect(isRecollection(revoked.proxy)).toBe(false)
+		expect(
+			isRecollection({
+				get entries(): never {
+					throw new Error('trap')
+				},
+			}),
+		).toBe(false)
+
+		const reads = createRecorder<readonly [member: string | symbol]>()
+		const counted = new Proxy(
+			{ entries: [entry], usage: { prompt: 1, completion: 1, total: 2 }, recoveries: [err] },
+			{
+				get(target, key, receiver) {
+					reads.handler(key)
+					return Reflect.get(target, key, receiver)
+				},
+			},
+		)
+		expect(isRecollection(counted)).toBe(true)
+		const keys = reads.calls.map(([key]) => key)
+		expect(new Set(keys).size).toBe(keys.length)
+		expect(keys).toEqual(expect.arrayContaining(['entries', 'usage', 'fault', 'recoveries']))
 	})
 })

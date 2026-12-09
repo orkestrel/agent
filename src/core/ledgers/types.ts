@@ -6,7 +6,13 @@ import type {
 	StreamInterface,
 	ThinkHandler,
 } from '../agents/index.js'
-import type { AgentDisclosure, ScopeFilter, ScopeInterface, Selection } from '../contexts/index.js'
+import type {
+	AgentDisclosure,
+	Recollection,
+	ScopeFilter,
+	ScopeInterface,
+	Selection,
+} from '../contexts/index.js'
 import type { ConversationInterface, ConversationSnapshot } from '../conversations/index.js'
 import type { ThinkingReplay } from '../types.js'
 import type {
@@ -89,8 +95,8 @@ export interface LedgerTopic {
 }
 
 /**
- * Carries the share of the context capacity the prompt can take and the share of that budget a
- * thread's shown skills can take.
+ * Carries the shares of context capacity and prompt budget: the overall prompt share, the skills
+ * share, and the recollection share.
  *
  * @remarks
  * `prompt` is a share of the ledger's `capacity`; the overhead tokens of the gauge come out of it
@@ -98,15 +104,19 @@ export interface LedgerTopic {
  * copy with its Earlier index. `skills` is the share of the prompt budget, `(capacity - predict) * prompt`, that a thread's shown
  * skills can take: their bodies and the definitions they add beyond the calibrated set. A `load`
  * that would take the shown skills, the loads its batch already admitted, and its own skill past it
- * is denied with the {@link LedgerNote} `overflow` text.
- * Each share must be finite, greater than 0, and at most 1, and a member `LEDGER_SHARE_KEYS` does
- * not list refuses with a `ContractError` coded `'structure'`. Default: the `DEFAULT_LEDGER_SHARE`
- * constant, leaf by leaf.
+ * is denied with the {@link LedgerNote} `overflow` text. `recollection` is the share of that same
+ * prompt budget that Pass 1's rendered `## Recollections` block can take: entries are admitted whole
+ * in handler order while they fit, and any overflow entries are dropped and reported through
+ * `recoveries`. Each share must be finite, greater than 0, and at most 1, and a member
+ * `LEDGER_SHARE_KEYS` does not list refuses with a `ContractError` coded `'structure'`. Default:
+ * the `DEFAULT_LEDGER_SHARE` constant, leaf by leaf.
  */
 export interface LedgerShare {
 	readonly prompt: number
 	/** Holds the share of the prompt budget a thread's shown skills can take, bodies and tools together. */
 	readonly skills: number
+	/** Holds the share of the prompt budget Pass 1's rendered recollections block can take. */
+	readonly recollection: number
 }
 
 /**
@@ -401,6 +411,7 @@ export type LedgerAgentOptions = Pick<
 	| 'builtins'
 	| 'delegates'
 	| 'workspace'
+	| 'recollect'
 >
 
 /**
@@ -546,7 +557,7 @@ export interface LedgerRecovery {
 
 /**
  * Holds what one `respond` call of a ledger keeps while it serves its request: the request message,
- * the filing attempts and the plan its selections produced, the gauge calls of its passes, and its
+ * the filing attempts, admitted recollection, and plan its selections produced, the gauge calls of its passes, and its
  * repeat and recall stops.
  *
  * @remarks
@@ -575,6 +586,8 @@ export interface LedgerRequestInterface {
 	readonly message: Message | undefined
 	/** Holds the selection the request's last successful plan produced, or undefined before one. */
 	readonly plan: Selection | undefined
+	/** Holds the recollection Pass 1 admitted for this request, or undefined when none ran. */
+	readonly recollection: Recollection | undefined
 	/** Holds the selection the current pass's run adopted last, or undefined before one. */
 	readonly selection: Selection | undefined
 	/** Holds the conversation length at the current pass's start or at its last adopted selection, or undefined before a pass. */
@@ -610,6 +623,13 @@ export interface LedgerRequestInterface {
 	 * @param boundary - The conversation length when the pass's run starts
 	 */
 	open(boundary: number): void
+	/**
+	 * Records the recollection Pass 1 admitted for this request and adds any spent usage to the
+	 * current pass.
+	 *
+	 * @param recollection - The admitted recollection
+	 */
+	recollect(recollection: Recollection): void
 	/**
 	 * Records the selection the current pass's run adopted and adds the usage it spent.
 	 *

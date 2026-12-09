@@ -194,6 +194,7 @@ export const AGENT_OPTION_KEYS = Object.freeze([
 	'conversations',
 	'strict',
 	'select',
+	'recollect',
 	'builtins',
 	'delegates',
 	'workspace',

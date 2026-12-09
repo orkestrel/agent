@@ -107,6 +107,7 @@ import {
 	LOADED_SECTION_HEADER,
 	AGENT_OPTION_KEYS,
 	AGENT_RUN_KEYS,
+	RECOLLECTION_SECTION_HEADER,
 	SKILL_SECTION_HEADER,
 	WORKSPACE_INDEX_HEADER,
 	isAgentCaller,
@@ -10641,7 +10642,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, builtins, delegates, workspace, think',
+			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, recollect, builtins, delegates, workspace, think',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['sytem'],
@@ -13329,5 +13330,264 @@ describe('Agent — contract and check admission', () => {
 		const failErr = await failAgent.generate({ contract: failContract }).catch((e: unknown) => e)
 		expect(isAgentError(failErr) && failErr.code).toBe('SCHEMA')
 		expect(failReads.length).toBe(1)
+	})
+})
+
+describe('Agent — Tier A recollect lifecycle', () => {
+	it('keeps the zero-await default path when neither recollect nor select runs', async () => {
+		const provider = createScriptedProvider([{ content: 'sync' }], AGENT_SCRIPT_OPTIONS)
+		const agent = createAgent(provider)
+		agent.context.messages.add({ role: 'user', content: 'Hi' })
+		const stream = agent.stream()
+		expect(provider.started).toBe(1)
+		const settled = await stream.result
+		expect(settled.content).toBe('sync')
+	})
+
+	it('runs recollect sequentially before select, charges and sums usage, and skips select on strict fault', async () => {
+		const order: string[] = []
+		const budget = createTokenBudget({ max: 1000, scope: 'total' })
+		const recollectEvents = createRecorder<AgentEventMap['recollect']>()
+		const selectEvents = createRecorder<AgentEventMap['select']>()
+		const provider = createScriptedProvider(
+			[{ content: 'done', usage: { prompt: 10, completion: 5, total: 15 } }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			budget,
+			on: {
+				recollect: recollectEvents.handler,
+				select: selectEvents.handler,
+			},
+			recollect: async () => {
+				order.push('recollect:start')
+				await Promise.resolve()
+				order.push('recollect:end')
+				return {
+					entries: [{ name: 'facts', content: 'VIP account.' }],
+					usage: { prompt: 3, completion: 1, total: 4 },
+				}
+			},
+			select: async (conversation) => {
+				order.push('select:start')
+				return {
+					messages: conversation.messages(),
+					judgments: [],
+					usage: { prompt: 4, completion: 2, total: 6 },
+				}
+			},
+		})
+		const result = await agent.generate({ prompt: { content: 'Check account' } })
+
+		expect(order).toEqual(['recollect:start', 'recollect:end', 'select:start'])
+		expect(result.usage).toEqual({ prompt: 17, completion: 8, total: 25 })
+		expect(budget.consumed).toBe(25)
+		expect(recollectEvents.calls).toHaveLength(1)
+		expect(selectEvents.calls).toHaveLength(1)
+		expect(provider.calls[0]?.messages[0]?.role).toBe('user')
+		expect(provider.calls[0]?.messages[0]?.content).toContain(
+			`${RECOLLECTION_SECTION_HEADER}\n\n### facts\n\nVIP account.`,
+		)
+
+		// Strict fault in recollect stops before select runs.
+		const skippedSelect = createRecorder<readonly []>()
+		const strictFaults = createRecorder<AgentEventMap['fault']>()
+		const strictProvider = createScriptedProvider([{ content: 'unused' }], AGENT_SCRIPT_OPTIONS)
+		const strictAgent = createAgent(strictProvider, {
+			on: { fault: strictFaults.handler },
+			recollect: async () => ({ entries: [], fault: new Error('memory store down') }),
+			select: async (conversation) => {
+				skippedSelect.handler()
+				return { messages: conversation.messages(), judgments: [] }
+			},
+		})
+		strictAgent.context.messages.add({ role: 'user', content: 'Hi' })
+		const err = await strictAgent.generate().catch((e: unknown) => e)
+		expect(err).toBeInstanceOf(Error)
+		expect(skippedSelect.calls).toHaveLength(0)
+		expect(strictProvider.started).toBe(0)
+		expect(strictFaults.calls).toHaveLength(1)
+	})
+
+	it('emits recoveries and faults, continues without recollection when strict is false, and suppresses recollect on abort', async () => {
+		const recoveredError = new Error('transient miss')
+		const returnedFault = new Error('partial store error')
+		const faults = createRecorder<AgentEventMap['fault']>()
+		const recollectEvents = createRecorder<AgentEventMap['recollect']>()
+		const lenientProvider = createScriptedProvider(
+			[{ content: 'ok' }, { content: 'fallback' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const lenient = createAgent(lenientProvider, {
+			strict: false,
+			on: { fault: faults.handler, recollect: recollectEvents.handler },
+			recollect: async () => ({
+				entries: [{ name: 'facts', content: 'Recovered entry' }],
+				recoveries: [recoveredError],
+				fault: returnedFault,
+			}),
+		})
+		const first = await lenient.generate({ prompt: { content: 'First' } })
+		expect(first.content).toBe('ok')
+		expect(faults.calls.map(([e]) => e)).toEqual([recoveredError, returnedFault])
+		expect(recollectEvents.calls).toHaveLength(1)
+		expect(
+			lenientProvider.calls[0]?.messages.some((m) =>
+				m.content.includes(RECOLLECTION_SECTION_HEADER),
+			),
+		).toBe(false)
+		expect(
+			lenientProvider.calls[0]?.messages.some((m) => m.content.includes('Recovered entry')),
+		).toBe(false)
+
+		const malformedLenient = createAgent(lenientProvider, {
+			strict: false,
+			on: { fault: faults.handler, recollect: recollectEvents.handler },
+			recollect: async () => JSON.parse('{"entries":[],"usage":null,"recoveries":123}'),
+		})
+		const third = await malformedLenient.generate({ prompt: { content: 'Malformed' } })
+		expect(third.content).toBe('fallback')
+		expect(recollectEvents.calls).toHaveLength(2)
+		expect(faults.calls).toHaveLength(3)
+		expect(faults.calls[2]?.[0]).toBeInstanceOf(Error)
+
+		const throwingProvider = createScriptedProvider(
+			[{ content: 'recovered' }],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const throwingAgent = createAgent(throwingProvider, {
+			strict: false,
+			on: { fault: faults.handler, recollect: recollectEvents.handler },
+			recollect: async () => {
+				throw new Error('boom')
+			},
+		})
+		const second = await throwingAgent.generate({ prompt: { content: 'Second' } })
+		expect(second.content).toBe('recovered')
+		expect(recollectEvents.calls).toHaveLength(2)
+		expect(faults.calls).toHaveLength(4)
+
+		// Abort during recollection omits the recollect event and skips provider dispatch.
+		const abortedEvents = createRecorder<AgentEventMap['recollect']>()
+		const abortedBudget = createTokenBudget({ max: 100, scope: 'total' })
+		const controller = new AbortController()
+		const abortedAgent = createAgent(
+			createScriptedProvider([{ content: 'unused' }], AGENT_SCRIPT_OPTIONS),
+			{
+				budget: abortedBudget,
+				on: { recollect: abortedEvents.handler },
+				recollect: async () => {
+					controller.abort('cancelled')
+					return {
+						entries: [{ name: 'facts', content: 'Late entry' }],
+						usage: { prompt: 2, completion: 1, total: 3 },
+					}
+				},
+			},
+		)
+		const abortedResult = await abortedAgent.generate({
+			prompt: { content: 'Stop' },
+			signal: controller.signal,
+		})
+		expect(abortedResult.partial).toBe(true)
+		expect(abortedEvents.calls).toHaveLength(0)
+		expect(abortedBudget.consumed).toBe(3)
+		expect(abortedResult.usage).toEqual({ prompt: 2, completion: 1, total: 3 })
+	})
+
+	it('re-filters cached recollection entries on mid-run scope change without re-invoking or re-charging', async () => {
+		const tools = createToolManager()
+		const recollectEvents = createRecorder<AgentEventMap['recollect']>()
+		const handlerCalls = createRecorder<readonly []>()
+		const budget = createTokenBudget({ max: 1000, scope: 'total' })
+		const provider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [createToolCall({ id: 't1', name: 'narrow_scope', arguments: {} })],
+					usage: { prompt: 10, completion: 2, total: 12 },
+				},
+				{ content: 'final', usage: { prompt: 10, completion: 3, total: 13 } },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider, {
+			tools,
+			budget,
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			scope: createScope({ name: 'open', recollections: ['public', 'secret'] }),
+			on: { recollect: recollectEvents.handler },
+			recollect: async () => {
+				handlerCalls.handler()
+				return {
+					entries: [
+						{ name: 'public', content: 'Public fact.' },
+						{ name: 'secret', content: 'Secret fact.' },
+					],
+					usage: { prompt: 4, completion: 1, total: 5 },
+				}
+			},
+		})
+		tools.add(
+			createTool({
+				name: 'narrow_scope',
+				execute: () => {
+					agent.context.apply(createScope({ name: 'tight', recollections: ['public'] }))
+					return 'narrowed'
+				},
+			}),
+		)
+		const result = await agent.generate({ prompt: { content: 'Go' } })
+
+		expect(result.content).toBe('final')
+		expect(handlerCalls.calls).toHaveLength(1)
+		expect(recollectEvents.calls).toHaveLength(1)
+		expect(result.usage).toEqual({ prompt: 24, completion: 6, total: 30 })
+		expect(budget.consumed).toBe(30)
+		expect(provider.calls[0]?.messages[0]?.content).toContain('Secret fact.')
+		expect(provider.calls[1]?.messages[0]?.content).toContain('Public fact.')
+		expect(provider.calls[1]?.messages[0]?.content).not.toContain('Secret fact.')
+	})
+
+	it('omits parent recollect handler from delegated child agents while intersecting recollections', async () => {
+		const childProvider = createScriptedProvider([{ content: 'child reply' }], AGENT_SCRIPT_OPTIONS)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						createToolCall({ id: 'd1', name: 'researcher', arguments: { task: 'check notes' } }),
+					],
+				},
+				{ content: 'parent done' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const calls: string[] = []
+		const agent = createAgent(parentProvider, {
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			scope: createScope({ name: 'parent', recollections: ['a', 'b'] }),
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Inspect sub-problem',
+					scope: { recollections: ['b', 'c'] },
+					provider: childProvider,
+				},
+			],
+			recollect: async () => {
+				calls.push('called')
+				return { entries: [{ name: 'b', content: 'Shared context' }] }
+			},
+		})
+		const result = await agent.generate({ prompt: { content: 'Run delegate' } })
+
+		expect(result.content).toBe('parent done')
+		expect(calls).toEqual(['called'])
+		expect(
+			childProvider.calls[0]?.messages.every(
+				(m) => !m.content.includes(RECOLLECTION_SECTION_HEADER),
+			),
+		).toBe(true)
 	})
 })

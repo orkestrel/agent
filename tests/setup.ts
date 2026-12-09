@@ -17704,6 +17704,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		conversations: createConversationManager(),
 		strict: true,
 		select: async (conversation) => ({ messages: conversation.messages(), judgments: [] }),
+		recollect: async () => ({ entries: [] }),
 		builtins: ['memo'],
 		delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
 		workspace: 'north',
@@ -17754,6 +17755,7 @@ export function buildRequiredLedgerAgentOptions(): Required<LedgerAgentOptions> 
 		builtins: ['memo'],
 		delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
 		workspace: 'north',
+		recollect: async () => ({ entries: [] }),
 	}
 }
 
@@ -17792,12 +17794,14 @@ export function buildRequiredScopeInput(): Required<ScopeInput> {
 	return {
 		name: 'all',
 		select: async (conversation) => ({ messages: conversation.messages(), judgments: [] }),
+		recollect: async () => ({ entries: [] }),
 		instructions: [],
 		skills: ['billing'],
 		memos: ['pref'],
 		tools: ['refund'],
 		files: ['north.txt'],
 		workspaces: ['north'],
+		recollections: ['facts'],
 	}
 }
 

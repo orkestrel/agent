@@ -2,6 +2,8 @@ import type {
 	AgentContextInterface,
 	InstructionManagerInterface,
 	MemoManagerInterface,
+	Recollection,
+	RecollectionHandler,
 	ScopeFilter,
 	ScopeInterface,
 	Selection,
@@ -410,10 +412,11 @@ export type AgentEventMap = {
 	 */
 	readonly exhaust: readonly [turns: number]
 	/**
-	 * Reports a failure the run recovered from or is about to settle on: a thrown selection handler,
-	 * a returned selection `fault`, each error a selection lists in `recoveries`, which never rejects
-	 * the run, a conversation changed under the handler, or, under `strict: false`, a final answer
-	 * that misses the run's `schema`, `contract`, or `check`. The run still settles through
+	 * Reports a failure the run recovered from or is about to settle on: a thrown selection or
+	 * recollection handler, a returned selection or recollection `fault`, each error a selection or
+	 * recollection lists in `recoveries`, which never rejects the run, a conversation changed under
+	 * the selection handler, or, under `strict: false`, a final answer that misses the run's
+	 * `schema`, `contract`, or `check`. The run still settles through
 	 * the other events — `finish` when it continues, and `error` when {@link AgentOptions.strict}
 	 * rethrows the same value — so `fault` reports the failure and never the run's own outcome. A
 	 * domain event (the emitter isolates a listener throw separately, routing it to its `error`
@@ -426,6 +429,12 @@ export type AgentEventMap = {
 	 * carries the cost; a thrown handler and a run aborted during selection fire none.
 	 */
 	readonly select: readonly [selection: Selection]
+	/**
+	 * Reports the {@link Recollection} a handler returned at run entry. A returned `fault` the
+	 * lenient run builds past still fires it, so the receipt carries the cost; a thrown handler
+	 * and a run aborted during recollection fire none.
+	 */
+	readonly recollect: readonly [recollection: Recollection]
 	/**
 	 * Reports the exact request a turn dispatches, with the turn's `index` and the conversation its
 	 * run is bound to, once a turn after the loop composes the request and before the provider
@@ -677,8 +686,8 @@ export interface ApproverInterface {
 /**
  * Configures `createAgent` — the loop's bounds and pacing, the reserved `on` hooks, the
  * construction-time context wiring (`instructions` / `skills` / `memos` / `workspaces` / `scope`), the `conversations`
- * registry holding every run's default, the `builtins` each run serves and the `workspace` it
- * renders, and the `strict` switch that settles the run `error` on a selection fault or a schema
+ * registry holding every run's default, the `select` and `recollect` handlers, the `builtins` each run serves and the `workspace` it
+ * renders, and the `strict` switch that settles the run `error` on a selection/recollection fault or a schema
  * miss, or continues past them when `false`.
  *
  * @remarks
@@ -837,13 +846,15 @@ export interface AgentOptions {
 	 */
 	readonly conversations?: ConversationManagerInterface
 	/**
-	 * If `true`, a thrown selection handler, a returned selection `fault`, a conversation changed
-	 * during selection, and a selected message whose role is not a `ConversationRole` emit `fault`
-	 * and settle the run `error`, and a final answer that misses the run's `schema`, `contract`, or
-	 * `check` settles `error` with an `AgentError` coded `'SCHEMA'`. If `false`, the run continues — on the run's
-	 * conversation's `messages()` after a selection fault, and with the raw content (with `value`
-	 * absent) after a schema, contract, or check miss, which emits `fault`. A cancel at the selection site, a `fault` listener's included,
-	 * settles partial instead of `error`. Default: `true`.
+	 * If `true`, a thrown selection or recollection handler, a returned selection or recollection
+	 * `fault`, a conversation changed during selection, and a selected message whose role is not a
+	 * `ConversationRole` emit `fault` and settle the run `error`, and a final answer that misses
+	 * the run's `schema`, `contract`, or `check` settles `error` with an `AgentError` coded
+	 * `'SCHEMA'`. If `false`, the run continues — on the run's conversation's `messages()` after a
+	 * selection fault, without recollections after a recollection fault, and with the raw content
+	 * (with `value` absent) after a schema, contract, or check miss, which emits `fault`. A cancel
+	 * at the selection or recollection site, a `fault` listener's included, settles partial instead
+	 * of `error`. Default: `true`.
 	 */
 	readonly strict?: boolean
 	/**
@@ -854,6 +865,14 @@ export interface AgentOptions {
 	 * builds from the run's conversation's `messages()` and awaits nothing.
 	 */
 	readonly select?: SelectionHandler
+	/**
+	 * Holds the default recollection handler forwarded to the agent's context; the active scope's
+	 * `recollect` overrides it while that scope is active, and a run scope's `recollect` overrides
+	 * both for its run. The loop runs it sequentially before `select` at run entry, for the user
+	 * message that ends the run's conversation, and charges its usage to the cost `budget`. Omitted
+	 * ⇒ with no scope handler either, the loop awaits no recollection.
+	 */
+	readonly recollect?: RecollectionHandler
 	/** Lists the built-in tools each run serves itself, each subject to the ceiling and the authority. Default: none. */
 	readonly builtins?: readonly AgentBuiltin[]
 	/** Lists the delegates each run serves itself as tools, each subject to the ceiling and the authority. Default: none. */

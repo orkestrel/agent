@@ -121,7 +121,7 @@ export const LEDGER_NOTES: LedgerNote = Object.freeze({
 })
 
 /**
- * Supplies the default prompt and skills shares.
+ * Supplies the default prompt, skills, and recollection shares.
  *
  * @remarks
  * The prompt share is the one the chat and memory study sessions pass.
@@ -129,6 +129,7 @@ export const LEDGER_NOTES: LedgerNote = Object.freeze({
 export const DEFAULT_LEDGER_SHARE: LedgerShare = Object.freeze({
 	prompt: 1,
 	skills: 0.5,
+	recollection: 0.2,
 })
 
 /**
@@ -141,6 +142,7 @@ export const DEFAULT_LEDGER_SHARE: LedgerShare = Object.freeze({
 export const LEDGER_SHARE_KEYS = Object.freeze([
 	'prompt',
 	'skills',
+	'recollection',
 ] as const) satisfies ReadonlyArray<keyof LedgerShare>
 
 /**
@@ -314,6 +316,7 @@ export const LEDGER_AGENT_KEYS = Object.freeze([
 	'builtins',
 	'delegates',
 	'workspace',
+	'recollect',
 ] as const) satisfies ReadonlyArray<keyof LedgerAgentOptions>
 
 /** Lists the members `ClassifierOptions` declares, frozen — the keys the `Classifier` constructor admits. */

@@ -18,7 +18,12 @@ import type {
 	ThinkHandler,
 } from './types.js'
 import type { ProviderInterface, ProviderRequest, ProviderResult } from '../providers/index.js'
-import type { AgentContextInterface, ScopeInterface, Selection } from '../contexts/index.js'
+import type {
+	AgentContextInterface,
+	Recollection,
+	ScopeInterface,
+	Selection,
+} from '../contexts/index.js'
 import type { ConversationInterface } from '../conversations/index.js'
 import type { Message, ThinkingReplay } from '../types.js'
 import type { AbortInterface } from '@orkestrel/abort'
@@ -220,6 +225,7 @@ export class Agent implements AgentInterface {
 			...(options?.scope === undefined ? {} : { scope: options.scope }),
 			...(options?.conversations === undefined ? {} : { conversations: options.conversations }),
 			...(options?.select === undefined ? {} : { select: options.select }),
+			...(options?.recollect === undefined ? {} : { recollect: options.recollect }),
 		})
 		// A built-in runs only behind an authority, as a tool does, and the run serves its name itself,
 		// so the host's manager may hold no tool under it.
@@ -547,11 +553,34 @@ export class Agent implements AgentInterface {
 		const request = last?.role === 'user' ? last : undefined
 		// The entry build renders what the run shows from its first request, so the view is resolved first.
 		run.observe()
-		// `#select` returns `undefined` when no handler is set, so the default path awaits nothing
-		// before the first provider request.
-		const selection = this.#select(run, request, abort, budget)
-		const entry =
-			selection === undefined ? { messages: this.#build(run), usage: undefined } : await selection
+		// `#recollect` and `#select` return `undefined` synchronously when no handler runs, so the
+		// default path awaits nothing before the first provider request.
+		const recollecting = this.#recollect(run, request, abort, budget)
+		const recollected =
+			recollecting === undefined
+				? { recollection: undefined, usage: undefined }
+				: await recollecting
+		const selecting = abort.signal.aborted
+			? undefined
+			: this.#select(run, request, abort, budget, recollected.recollection)
+		const selected =
+			selecting === undefined
+				? {
+						messages: this.#build(
+							run,
+							undefined,
+							abort.signal.aborted ? undefined : recollected.recollection,
+						),
+						usage: undefined,
+					}
+				: await selecting
+		const entryUsage =
+			recollected.usage === undefined
+				? selected.usage
+				: selected.usage === undefined
+					? recollected.usage
+					: sumUsage(recollected.usage, selected.usage)
+		const entry = { messages: selected.messages, usage: entryUsage }
 		// One readonly record per turn and whether that turn ended with any failed or denied tool call;
 		// the turn index is the list length.
 		const turns: Array<AgentTurn<T>> = []
@@ -855,10 +884,9 @@ export class Agent implements AgentInterface {
 		}
 	}
 
-	// The select site: the handler's pending selection settled into the working messages and the
-	// usage it spent, or `undefined` when there is no request or no handler, so the caller builds from
-	// the conversation's `messages()` without an await.
-	#select(
+	// The recollect site: the handler's pending recollection settled into the recollection and
+	// spent usage, or `undefined` synchronously when no handler runs.
+	#recollect(
 		run: AgentRun,
 		request: Message | undefined,
 		abort: AbortInterface,
@@ -867,12 +895,68 @@ export class Agent implements AgentInterface {
 		const pending =
 			request === undefined
 				? undefined
+				: this.#context.recollect(run.conversation, request, abort.signal, run.scope)
+		return pending === undefined
+			? undefined
+			: pending.then(
+					(recollection) => this.#adoptRecollection(recollection, abort, budget),
+					(error: unknown) => this.#rejectRecollection(error, abort),
+				)
+	}
+
+	// A resolved recollection: charge its usage before the abort check, report each recovered error,
+	// emit `recollect`, and fail or continue per `strict`. A cancelled site emits no `recollect`.
+	#adoptRecollection(
+		recollection: Recollection,
+		abort: AbortInterface,
+		budget: BudgetInterface<TokenUsage> | undefined,
+	) {
+		const usage = recollection.usage === undefined ? undefined : sanitizeUsage(recollection.usage)
+		if (usage !== undefined) chargeUsage(budget, usage, 0)
+		if (abort.signal.aborted) return { recollection: undefined, usage }
+		for (const recovery of recollection.recoveries ?? []) this.#emitter.emit('fault', recovery)
+		if (abort.signal.aborted) return { recollection: undefined, usage }
+		if (recollection.fault !== undefined) {
+			this.#emitter.emit('fault', recollection.fault)
+			if (abort.signal.aborted) return { recollection: undefined, usage }
+			if (this.#strict) throw recollection.fault
+		}
+		this.#emitter.emit('recollect', recollection)
+		if (abort.signal.aborted) return { recollection: undefined, usage }
+		return {
+			recollection: recollection.fault === undefined ? recollection : undefined,
+			usage,
+		}
+	}
+
+	// A rejected recollection: a fault unless cancelled, rethrown under `strict`, else no recollection.
+	#rejectRecollection(error: unknown, abort: AbortInterface) {
+		if (!abort.signal.aborted) {
+			this.#emitter.emit('fault', error)
+			if (this.#strict && !abort.signal.aborted) throw error
+		}
+		return { recollection: undefined, usage: undefined }
+	}
+
+	// The select site: the handler's pending selection settled into the working messages and the
+	// usage it spent, or `undefined` when there is no request or no handler, so the caller builds from
+	// the conversation's `messages()` without an await.
+	#select(
+		run: AgentRun,
+		request: Message | undefined,
+		abort: AbortInterface,
+		budget: BudgetInterface<TokenUsage> | undefined,
+		recollection: Recollection | undefined,
+	) {
+		const pending =
+			request === undefined
+				? undefined
 				: this.#context.select(run.conversation, request, abort.signal, run.scope)
 		return pending === undefined
 			? undefined
 			: pending.then(
-					(selection) => this.#adopt(run, selection, abort, budget),
-					(error: unknown) => this.#reject(run, error, abort),
+					(selection) => this.#adopt(run, selection, abort, budget, recollection),
+					(error: unknown) => this.#reject(run, error, abort, recollection),
 				)
 	}
 
@@ -885,6 +969,7 @@ export class Agent implements AgentInterface {
 		selection: Selection,
 		abort: AbortInterface,
 		budget: BudgetInterface<TokenUsage> | undefined,
+		recollection: Recollection | undefined,
 	) {
 		const usage = selection.usage === undefined ? undefined : sanitizeUsage(selection.usage)
 		if (usage !== undefined) chargeUsage(budget, usage, 0)
@@ -896,44 +981,53 @@ export class Agent implements AgentInterface {
 			if (abort.signal.aborted) return { messages: this.#build(run), usage }
 			if (this.#strict) throw selection.fault
 		}
-		const messages = this.#build(run, selection)
+		const messages = this.#build(run, selection, recollection)
 		this.#emitter.emit('select', selection)
 		return { messages, usage }
 	}
 
 	// A rejected selection: a fault unless cancelled, rethrown under `strict`, then the default build.
-	#reject(run: AgentRun, error: unknown, abort: AbortInterface) {
+	#reject(
+		run: AgentRun,
+		error: unknown,
+		abort: AbortInterface,
+		recollection: Recollection | undefined,
+	) {
 		if (!abort.signal.aborted) {
 			this.#emitter.emit('fault', error)
 			// A `fault` listener can cancel the run synchronously; the cancel then wins over `strict`.
 			if (this.#strict && !abort.signal.aborted) throw error
 		}
-		return { messages: this.#build(run), usage: undefined }
+		return {
+			messages: this.#build(run, undefined, abort.signal.aborted ? undefined : recollection),
+			usage: undefined,
+		}
 	}
 
 	// Every build of a run renders its bound conversation: a selection's messages when one is given,
 	// else that conversation's `messages()`, never the pointer a later `switch` may have moved, under
 	// the context scope intersected with the run scope, with what the run's last view shows. The run
-	// records the selection, the built length, and that view, which the next turn compares.
-	#build(run: AgentRun, selection?: Selection): readonly Message[] {
+	// records the selection, the recollection, the built length, and that view, which the next turn compares.
+	#build(run: AgentRun, selection?: Selection, recollection?: Recollection): readonly Message[] {
 		const rendered = selection ?? { messages: run.conversation.messages(), judgments: [] }
 		const scope = run.snapshot
 		const disclosure = run.disclosure
 		const messages = this.#context.build({
 			selection: rendered,
+			...(recollection === undefined ? {} : { recollection }),
 			...(scope === undefined ? {} : { scope }),
 			...(disclosure === undefined ? {} : { disclosure }),
 			...(run.switchable ? { switchable: true } : {}),
 		})
-		run.record(rendered, messages.length)
+		run.record(rendered, messages.length, recollection)
 		return messages
 	}
 
-	// Rebuilds a working head over the selection it rendered and keeps every message added after it,
-	// so no stored message enters twice and the additions keep their ids.
+	// Rebuilds a working head over the selection and recollection it rendered and keeps every message
+	// added after it, so no stored message enters twice and the additions keep their ids.
 	#refresh(run: AgentRun, messages: readonly Message[]): readonly Message[] {
 		const added = messages.slice(run.length)
-		return [...this.#build(run, run.selection), ...added]
+		return [...this.#build(run, run.selection, run.recollection), ...added]
 	}
 
 	// Evaluate policy and emit each verdict before the run's final pre-dispatch abort guard, in call

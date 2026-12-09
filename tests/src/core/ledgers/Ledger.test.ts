@@ -34,6 +34,7 @@ import {
 	LEDGER_PREVIOUS_KEY,
 	LEDGER_SAMPLE_BYTES,
 	LEDGER_SCALE_DRIFT,
+	RECOLLECTION_SECTION_HEADER,
 	WORKSPACE_SECTION_HEADER,
 	Ledger,
 	SCOPE_NOTE,
@@ -62,7 +63,13 @@ import {
 	SKILL_SECTION_HEADER,
 } from '@src/core'
 import { createTokenBudget } from '@orkestrel/budget'
-import { canonicalStringify, isContractError, isString, parseJSONAs } from '@orkestrel/contract'
+import {
+	canonicalStringify,
+	isContractError,
+	isError,
+	isString,
+	parseJSONAs,
+} from '@orkestrel/contract'
 import { OllamaProvider } from '@orkestrel/ollama'
 import { hashStudyBytes } from '@orkestrel/study/server'
 import type { ToolCall, ToolDefinition, ToolResult } from '@orkestrel/tool'
@@ -3943,7 +3950,7 @@ describe('Ledger — the measured share', () => {
 			),
 		)
 
-		expect(DEFAULT_LEDGER_SHARE).toEqual({ prompt: 1, skills: 0.5 })
+		expect(DEFAULT_LEDGER_SHARE).toEqual({ prompt: 1, skills: 0.5, recollection: 0.2 })
 		expect(prompts[1]).toEqual(prompts[0])
 		expect(requireValue(prompts[2]).length).toBeLessThan(requireValue(prompts[0]).length)
 	})
@@ -10582,7 +10589,7 @@ describe('Ledger — the option doors refuse a member their type does not declar
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, scheduler, instructions, skills, memos, workspaces, authority, builtins, delegates, workspace',
+			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, scheduler, instructions, skills, memos, workspaces, authority, builtins, delegates, workspace, recollect',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['timout'],
@@ -12042,7 +12049,7 @@ describe('Ledger — the lean opening', () => {
 		)
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Ledger share: unknown option "tail"; the options are prompt, skills',
+			'Ledger share: unknown option "tail"; the options are prompt, skills, recollection',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['tail'],
@@ -15741,5 +15748,301 @@ describe('Ledger — derived replaced recall state (ROADMAP 1)', () => {
 		expect(retiredWrite.success ? String(retiredWrite.value) : '').toContain(
 			'nothing stored matches "NT-1".',
 		)
+	})
+})
+
+describe('Ledger — Tier A recollect and share enforcement', () => {
+	it('runs host recollect once on Pass 1, enforces share.recollection with overflow recoveries, and replays admitted entries on Pass 2 without double-charging', async () => {
+		const handlerCalls = createRecorder<readonly []>()
+		const faults = createRecorder<AgentEventMap['fault']>()
+		const provider = createScriptedProvider(
+			[
+				// Calibration: with, without (head ~10 estimate units -> scale ~ 2)
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				// Pass 1 returns empty content (triggers Pass 2 answer pass)
+				{ content: '', usage: { prompt: 20, completion: 0, total: 20 } },
+				// Pass 2 answers cleanly
+				{ content: 'Final answer.', usage: { prompt: 30, completion: 5, total: 35 } },
+			],
+			{ recorded: true },
+		)
+		const largeEntry = { name: 'overflowed', content: 'z'.repeat(4000) }
+		const smallEntry = { name: 'kept', content: 'Short customer note.' }
+		const { gauge: _gauge, ...uncalibrated } = buildLedgerOptions({
+			capacity: 4_000,
+			predict: 100,
+		})
+		const ledger = createLedger(provider, {
+			...uncalibrated,
+			share: { prompt: 1, recollection: 0.2 },
+			agent: {
+				on: { fault: faults.handler },
+				recollect: async () => {
+					handlerCalls.handler()
+					return {
+						entries: [smallEntry, largeEntry],
+						usage: { prompt: 11, completion: 4, total: 15 },
+					}
+				},
+			},
+		})
+
+		const result = await ledger.respond('Check status.')
+
+		expect(result.content).toBe('Final answer.')
+		expect(result.passes).toHaveLength(2)
+		expect(handlerCalls.calls).toHaveLength(1)
+		// Total usage: Pass 1 (recollection 15 + provider 20) + Pass 2 (provider 35) = 70 (no second 15)
+		expect(result.usage).toEqual({ prompt: 61, completion: 9, total: 70 })
+		expect(faults.calls).toHaveLength(1)
+		const firstFault = faults.calls[0]?.[0]
+		expect(isError(firstFault) ? firstFault.message : '').toContain('overflowed')
+
+		// Calibration calls (#0, #1) never include Recollections; Pass 1 (#2) and Pass 2 (#3) both include kept entry alone.
+		expect(
+			provider.calls[0]?.messages.some((m) => m.content.includes(RECOLLECTION_SECTION_HEADER)),
+		).toBe(false)
+		expect(
+			provider.calls[1]?.messages.some((m) => m.content.includes(RECOLLECTION_SECTION_HEADER)),
+		).toBe(false)
+		expect(provider.calls[2]?.messages[1]?.content).toContain(
+			`${RECOLLECTION_SECTION_HEADER}\n\n### kept\n\nShort customer note.`,
+		)
+		expect(provider.calls[2]?.messages[1]?.content).not.toContain('overflowed')
+		expect(provider.calls[3]?.messages[1]?.content).toContain(
+			`${RECOLLECTION_SECTION_HEADER}\n\n### kept\n\nShort customer note.`,
+		)
+		expect(provider.calls[3]?.messages[1]?.content).not.toContain('overflowed')
+	})
+
+	it('preserves recollection usage once and replays admitted entries when recovering from a Pass 1 provider failure', async () => {
+		const handlerCalls = createRecorder<readonly []>()
+		const provider = createScriptedProvider(
+			[
+				// Pass 1 fails with a transient provider error
+				{ content: 'transport failed' },
+				// Pass 2 recovers
+				{ content: 'Recovered with context.', usage: { prompt: 25, completion: 6, total: 31 } },
+			],
+			{
+				recorded: true,
+				chunk: (content) => {
+					if (content === 'transport failed') throw new Error(content)
+					return [content]
+				},
+			},
+		)
+		const ledger = createLedger(provider, {
+			...buildLedgerOptions({ capacity: 4_000, predict: 100 }),
+			gauge: { scale: 1, overhead: 0 },
+			agent: {
+				recollect: async () => {
+					handlerCalls.handler()
+					return {
+						entries: [{ name: 'facts', content: 'SLA priority 1.' }],
+						usage: { prompt: 7, completion: 3, total: 10 },
+					}
+				},
+			},
+		})
+
+		const result = await ledger.respond('Check priority.')
+		expect(result.content).toBe('Recovered with context.')
+		expect(result.passes).toHaveLength(2)
+		expect(handlerCalls.calls).toHaveLength(1)
+		expect(result.usage).toEqual({ prompt: 32, completion: 9, total: 41 })
+		expect(provider.calls[1]?.messages[1]?.content).toContain(
+			`${RECOLLECTION_SECTION_HEADER}\n\n### facts\n\nSLA priority 1.`,
+		)
+	})
+
+	it('refuses direct ledger.agent.context.recollect outside an active respond call with REQUEST', async () => {
+		const ledger = createLedger(createScriptedProvider([], { recorded: true }), {
+			...buildLedgerOptions(),
+			gauge: { scale: 1, overhead: 0 },
+			agent: {
+				recollect: async () => ({ entries: [{ name: 'facts', content: 'Note' }] }),
+			},
+		})
+		const req = ledger.conversation.add({ role: 'user', content: 'Outside call' })
+		const direct = await ledger.agent.context.recollect(
+			ledger.conversation,
+			req,
+			new AbortController().signal,
+		)
+		expect(direct?.entries).toEqual([])
+		expect(isLedgerError(direct?.fault) && direct.fault.code).toBe('REQUEST')
+	})
+
+	it('short-circuits Pass 2 when zero entries are admitted and converts malformed handler returns into faults', async () => {
+		const handlerCalls = createRecorder<readonly []>()
+		const recollectEvents = createRecorder<AgentEventMap['recollect']>()
+		const provider = createScriptedProvider(
+			[
+				{ content: '', usage: { prompt: 15, completion: 0, total: 15 } },
+				{ content: 'Recovered without entries.', usage: { prompt: 20, completion: 4, total: 24 } },
+			],
+			{ recorded: true },
+		)
+		const ledger = createLedger(provider, {
+			...buildLedgerOptions({ capacity: 4_000, predict: 100 }),
+			gauge: { scale: 1, overhead: 0 },
+			agent: {
+				on: { recollect: recollectEvents.handler },
+				recollect: async () => {
+					handlerCalls.handler()
+					return {
+						entries: [{ name: 'blank', content: '   ' }],
+					}
+				},
+			},
+		})
+		const settled = await ledger.respond('Check empty pass.')
+		expect(settled.content).toBe('Recovered without entries.')
+		expect(settled.passes).toHaveLength(2)
+		expect(handlerCalls.calls).toHaveLength(1)
+		expect(recollectEvents.calls).toHaveLength(1)
+
+		const badLedger = createLedger(createScriptedProvider([], { recorded: true }), {
+			...buildLedgerOptions(),
+			gauge: { scale: 1, overhead: 0 },
+			agent: {
+				recollect: async () => JSON.parse('{"entries":[],"recoveries":123,"usage":null}'),
+			},
+		})
+		const badCaught = await badLedger.respond('Malformed return.').then(
+			() => undefined,
+			(error: unknown) => error,
+		)
+		expect(badCaught).toBeInstanceOf(Error)
+		expect(badCaught).not.toBeInstanceOf(TypeError)
+		expect(isError(badCaught) ? badCaught.message : '').toContain(
+			'recollection handler must return an object with valid entries',
+		)
+	})
+
+	it('binds entry scope recollections across calibration, Pass 1, and Pass 2 even when a late scope adds recollect', async () => {
+		const lateApplied = createRecorder<readonly []>()
+		const lateCalls = createRecorder<readonly []>()
+		const lateEvents = createRecorder<AgentEventMap['recollect']>()
+		const lateScope = createScope({
+			name: 'late',
+			recollect: async () => {
+				lateCalls.handler()
+				return { entries: [{ name: 'sneak', content: 'Injected on Pass 2.' }] }
+			},
+		})
+		const lateProvider = createScriptedProvider(
+			[
+				// Calibration (with, without) + Pass 1 (empty triggers Pass 2) + Pass 2
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				{ content: '', usage: { prompt: 10, completion: 0, total: 10 } },
+				{ content: 'Clean fallback.', usage: { prompt: 12, completion: 3, total: 15 } },
+			],
+			{ recorded: true },
+		)
+		const { gauge: _lateGauge, ...lateUncalibrated } = buildLedgerOptions({
+			capacity: 4_000,
+			predict: 100,
+		})
+		const noRecollectLedger = createLedger(
+			{
+				id: lateProvider.id,
+				name: lateProvider.name,
+				model: lateProvider.model,
+				generate: async (...args) => {
+					lateApplied.handler()
+					noRecollectLedger.agent.context.apply(lateScope)
+					return lateProvider.generate(...args)
+				},
+				stream: async function* (...args) {
+					lateApplied.handler()
+					noRecollectLedger.agent.context.apply(lateScope)
+					return yield* lateProvider.stream(...args)
+				},
+			},
+			{
+				...lateUncalibrated,
+				agent: {
+					on: { recollect: lateEvents.handler },
+				},
+			},
+		)
+		const noRecollectResult = await noRecollectLedger.respond(
+			'Check late scope on no-recollect ledger.',
+		)
+		expect(noRecollectResult.content).toBe('Clean fallback.')
+		expect(noRecollectResult.passes).toHaveLength(2)
+		expect(lateApplied.calls.length).toBeGreaterThanOrEqual(3)
+		expect(noRecollectLedger.agent.context.scope?.name).toBe('late')
+		expect(lateCalls.calls).toHaveLength(0)
+		expect(lateEvents.calls).toHaveLength(0)
+		expect(JSON.stringify(lateProvider.calls)).not.toContain('Injected on Pass 2.')
+
+		const overrideApplied = createRecorder<readonly []>()
+		const entryCalls = createRecorder<readonly []>()
+		const overriddenCalls = createRecorder<readonly []>()
+		const overrideScope = createScope({
+			name: 'late-override',
+			recollect: async () => {
+				overriddenCalls.handler()
+				return { entries: [{ name: 'override', content: 'Must not run.' }] }
+			},
+		})
+		const rawEntryProvider = createScriptedProvider(
+			[
+				// Calibration (with, without) + Pass 1 (empty triggers Pass 2) + Pass 2
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				{ content: '', usage: { prompt: 15, completion: 0, total: 15 } },
+				{ content: 'Entry handler preserved.', usage: { prompt: 20, completion: 5, total: 25 } },
+			],
+			{ recorded: true },
+		)
+		const { gauge: _entryGauge, ...uncalibrated } = buildLedgerOptions({
+			capacity: 4_000,
+			predict: 100,
+		})
+		const entryLedger = createLedger(
+			{
+				id: rawEntryProvider.id,
+				name: rawEntryProvider.name,
+				model: rawEntryProvider.model,
+				generate: async (...args) => {
+					overrideApplied.handler()
+					entryLedger.agent.context.apply(overrideScope)
+					return rawEntryProvider.generate(...args)
+				},
+				stream: async function* (...args) {
+					overrideApplied.handler()
+					entryLedger.agent.context.apply(overrideScope)
+					return yield* rawEntryProvider.stream(...args)
+				},
+			},
+			{
+				...uncalibrated,
+				agent: {
+					recollect: async () => {
+						entryCalls.handler()
+						return {
+							entries: [{ name: 'facts', content: 'Entry-bound fact.' }],
+							usage: { prompt: 4, completion: 1, total: 5 },
+						}
+					},
+				},
+			},
+		)
+		const entryResult = await entryLedger.respond(
+			'Verify entry-bound handler across calibration and Pass 2.',
+		)
+		expect(entryResult.content).toBe('Entry handler preserved.')
+		expect(entryResult.passes).toHaveLength(2)
+		expect(overrideApplied.calls.length).toBeGreaterThanOrEqual(3)
+		expect(entryLedger.agent.context.scope?.name).toBe('late-override')
+		expect(entryCalls.calls).toHaveLength(1)
+		expect(overriddenCalls.calls).toHaveLength(0)
+		expect(rawEntryProvider.calls.at(-1)?.messages[1]?.content).toContain('Entry-bound fact.')
 	})
 })

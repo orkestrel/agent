@@ -1,4 +1,4 @@
-import type { ScopeInterface, Selection } from '../contexts/types.js'
+import type { Recollection, ScopeInterface, Selection } from '../contexts/types.js'
 import type { ConversationInterface } from '../conversations/types.js'
 import type { Message } from '../types.js'
 import type {
@@ -39,6 +39,7 @@ export class LedgerRequest implements LedgerRequestInterface {
 	readonly #faults = new Set<unknown>()
 	#message: Message | undefined
 	#plan: Selection | undefined
+	#recollection: Recollection | undefined
 	#scope: ScopeInterface | undefined
 	#passes: readonly LedgerPass[] = []
 	#attempts: readonly ClassifierAttempt[] = []
@@ -74,6 +75,15 @@ export class LedgerRequest implements LedgerRequestInterface {
 	 */
 	get plan(): Selection | undefined {
 		return this.#plan
+	}
+
+	/**
+	 * Returns the recollection Pass 1 admitted for this request.
+	 *
+	 * @returns The admitted recollection, or undefined when none ran
+	 */
+	get recollection(): Recollection | undefined {
+		return this.#recollection
 	}
 
 	get scope(): ScopeInterface | undefined {
@@ -159,6 +169,11 @@ export class LedgerRequest implements LedgerRequestInterface {
 
 	adopt(selection: Selection, boundary: number): void {
 		this.#passes.at(-1)?.adopt(selection, boundary)
+	}
+
+	recollect(recollection: Recollection): void {
+		this.#recollection = recollection
+		if (recollection.usage !== undefined) this.#passes.at(-1)?.spend(recollection.usage)
 	}
 
 	abort(): void {

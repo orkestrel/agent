@@ -27,6 +27,7 @@ import {
 	InstructionManager,
 	isConversationError,
 	LOADED_SECTION_HEADER,
+	RECOLLECTION_SECTION_HEADER,
 	Scope,
 	WORKSPACE_INDEX_HEADER,
 	WORKSPACE_SECTION_HEADER,
@@ -2380,4 +2381,175 @@ describe('AgentContext.build — one workspace resolution (claim A.7)', () => {
 			expect(resolveWorkspace(workspaces, selected, allowed)?.id).toBe(expected)
 		},
 	)
+})
+
+describe('AgentContext — recollection hook and context rendering', () => {
+	it('resolves run > active > default handlers synchronously and skips empty recollections ceilings', async () => {
+		const abort = new AbortController().signal
+		const bare = new AgentContext()
+		const request = bare.messages.add({ role: 'user', content: 'Hello' })
+		expect(bare.recollect(bare.messages, request, abort)).toBeUndefined()
+
+		const calls: string[] = []
+		const context = new AgentContext({
+			recollect: async () => {
+				calls.push('default')
+				return { entries: [{ name: 'facts', content: 'From default' }] }
+			},
+		})
+		const req = context.messages.add({ role: 'user', content: 'Check account' })
+		expect(await context.recollect(context.messages, req, abort)).toEqual({
+			entries: [{ name: 'facts', content: 'From default' }],
+		})
+
+		context.apply(
+			createScope({
+				name: 'active',
+				recollect: async () => {
+					calls.push('active')
+					return { entries: [{ name: 'facts', content: 'From active' }] }
+				},
+			}),
+		)
+		expect(await context.recollect(context.messages, req, abort)).toEqual({
+			entries: [{ name: 'facts', content: 'From active' }],
+		})
+
+		const runScope = createScope({
+			name: 'run',
+			recollect: async () => {
+				calls.push('run')
+				return { entries: [{ name: 'facts', content: 'From run' }] }
+			},
+		})
+		expect(await context.recollect(context.messages, req, abort, runScope)).toEqual({
+			entries: [{ name: 'facts', content: 'From run' }],
+		})
+
+		const blocked = createScope({
+			name: 'blocked',
+			recollections: [],
+			recollect: async () => {
+				calls.push('should-not-run')
+				return { entries: [{ name: 'facts', content: 'Blocked' }] }
+			},
+		})
+		expect(context.recollect(context.messages, req, abort, blocked)).toBeUndefined()
+		expect(calls).toEqual(['default', 'active', 'run'])
+	})
+
+	it('turns malformed returns into faults without rejecting on conversation mutation', async () => {
+		const context = new AgentContext({
+			recollect: async (conversation) => {
+				conversation.add({ role: 'assistant', content: 'side note' })
+				return { entries: [{ name: 'facts', content: 'Preserved entry' }] }
+			},
+		})
+		const req = context.messages.add({ role: 'user', content: 'Query' })
+		const mutated = await context.recollect(context.messages, req, new AbortController().signal)
+		expect(mutated).toEqual({ entries: [{ name: 'facts', content: 'Preserved entry' }] })
+
+		const badContext = new AgentContext({
+			recollect: async () =>
+				JSON.parse(
+					'{"entries":[{"name":"only-name"}],"usage":{"prompt":2,"completion":1,"total":3}}',
+				),
+		})
+		const badReq = badContext.messages.add({ role: 'user', content: 'Query' })
+		const checked = await badContext.recollect(
+			badContext.messages,
+			badReq,
+			new AbortController().signal,
+		)
+		expect(checked?.entries).toEqual([])
+		expect(checked?.usage).toEqual({ prompt: 2, completion: 1, total: 3 })
+		expect(checked?.fault).toBeInstanceOf(Error)
+
+		const badRecoveriesContext = new AgentContext({
+			recollect: async () =>
+				JSON.parse('{"entries":[],"usage":null,"recoveries":123,"fault":"not-an-error"}'),
+		})
+		const badRecoveries = await badRecoveriesContext.recollect(
+			badRecoveriesContext.messages,
+			badRecoveriesContext.messages.add({ role: 'user', content: 'Query' }),
+			new AbortController().signal,
+		)
+		expect(badRecoveries?.entries).toEqual([])
+		expect(badRecoveries?.usage).toBeUndefined()
+		expect(badRecoveries?.recoveries).toBeUndefined()
+		expect(badRecoveries?.fault).toBeInstanceOf(Error)
+
+		const throwingContext = new AgentContext({
+			recollect: async () => JSON.parse('{"entries":[]}'),
+		})
+		const proxyReq = throwingContext.messages.add({ role: 'user', content: 'Query' })
+		const trapContext = new AgentContext({
+			recollect: async () => ({
+				get entries(): never {
+					throw new TypeError('hostile getter')
+				},
+			}),
+		})
+		const trapped = await trapContext.recollect(
+			trapContext.messages,
+			proxyReq,
+			new AbortController().signal,
+		)
+		expect(trapped?.entries).toEqual([])
+		expect(trapped?.fault).toBeInstanceOf(Error)
+		expect(trapped?.fault?.cause).toBeInstanceOf(TypeError)
+	})
+
+	it('renders admitted non-blank entries last in the context message and matches baseline when omitted or empty', () => {
+		const workspaces = createWorkspaceManager()
+		workspaces.add({
+			id: 'north',
+			seed: [createFile({ path: 'readme.md', content: createTextContent('Notes', 'markdown') })],
+		})
+		const memos = createMemoManager()
+		memos.add({ name: 'tone', description: 'Short answers.', content: 'Be brief.' })
+		const context = new AgentContext({ workspaces, memos })
+		const turn = context.messages.add({ role: 'user', content: 'Summarize status.' })
+
+		const baseline = context.build()
+		const withEmpty = context.build({
+			recollection: {
+				entries: [
+					{ name: 'blank', content: '   ' },
+					{ name: 'filtered', content: 'Hidden' },
+				],
+			},
+			scope: createScope({ name: 'filter', recollections: ['facts'] }),
+		})
+		expect(withEmpty.map(({ role, content }) => ({ role, content }))).toEqual(
+			baseline.map(({ role, content }) => ({ role, content })),
+		)
+
+		const built = context.build({
+			switchable: true,
+			scope: createScope({ name: 'admitted', recollections: ['facts', 'rules'] }),
+			recollection: {
+				entries: [
+					{ name: 'facts', content: 'Tier is Enterprise.' },
+					{ name: 'blank', content: '\n\t' },
+					{ name: 'hidden', content: 'Secret' },
+					{ name: 'rules', content: 'Escalate SLA misses.' },
+				],
+			},
+		})
+		expect(built.map((m) => m.role)).toEqual(['user', 'user'])
+		expect(built[1]?.id).toBe(turn.id)
+		const contextText = built[0]?.content ?? ''
+		expect(contextText).toContain(
+			`${RECOLLECTION_SECTION_HEADER}\n\n### facts\n\nTier is Enterprise.\n\n### rules\n\nEscalate SLA misses.`,
+		)
+		expect(contextText).not.toContain('hidden')
+		expect(contextText).not.toContain('blank')
+		expect(contextText.indexOf(RECOLLECTION_SECTION_HEADER)).toBeGreaterThan(
+			contextText.indexOf(`\n${WORKSPACE_SECTION_HEADER}\n`),
+		)
+		expect(contextText.indexOf(`\n${WORKSPACE_SECTION_HEADER}\n`)).toBeGreaterThan(
+			contextText.indexOf(WORKSPACE_INDEX_HEADER),
+		)
+	})
 })

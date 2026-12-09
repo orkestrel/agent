@@ -32,6 +32,13 @@ export const WORKSPACE_SECTION_HEADER = '## Workspace'
 export const LOADED_SECTION_HEADER = '## Loaded skills'
 
 /**
+ * Names the section header the `recollection` entries render under at the end of the user context
+ * message — `'## Recollections'`, placed last to preserve prefix prompt caching over memos and
+ * workspace files.
+ */
+export const RECOLLECTION_SECTION_HEADER = '## Recollections'
+
+/**
  * Names the section header the admitted workspace ids render under in the user context message —
  * `'## Workspaces'`, rendered only while a run can select a workspace.
  */
@@ -68,12 +75,14 @@ export const SKILL_SECTION_HEADER = '## Skills'
 export const SCOPE_KEYS = Object.freeze([
 	'name',
 	'select',
+	'recollect',
 	'instructions',
 	'skills',
 	'memos',
 	'tools',
 	'files',
 	'workspaces',
+	'recollections',
 ] as const) satisfies ReadonlyArray<keyof ScopeInput>
 
 /**
@@ -90,6 +99,7 @@ export const SCOPE_FILTER_KEYS = Object.freeze([
 	'tools',
 	'files',
 	'workspaces',
+	'recollections',
 ] as const) satisfies ReadonlyArray<keyof ScopeFilter>
 
 /** Lists the members `AgentContextOptions` declares, frozen — the keys the `AgentContext` constructor admits. */
@@ -103,11 +113,13 @@ export const CONTEXT_OPTION_KEYS = Object.freeze([
 	'scope',
 	'conversations',
 	'select',
+	'recollect',
 ] as const) satisfies ReadonlyArray<keyof AgentContextOptions>
 
 /** Lists the members `ContextBuildOptions` declares, frozen — the keys the `build` method of an `AgentContext` admits. */
 export const BUILD_OPTION_KEYS = Object.freeze([
 	'selection',
+	'recollection',
 	'scope',
 	'disclosure',
 	'switchable',

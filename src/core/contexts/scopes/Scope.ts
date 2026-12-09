@@ -1,12 +1,20 @@
-import type { ScopeFilter, ScopeInput, ScopeInterface, SelectionHandler } from '../types.js'
+import type {
+	RecollectionHandler,
+	ScopeFilter,
+	ScopeInput,
+	ScopeInterface,
+	SelectionHandler,
+} from '../types.js'
 import { refuseOptionKeys } from '@orkestrel/contract'
 import { SCOPE_FILTER_KEYS, SCOPE_KEYS } from '../constants.js'
 import { intersectFilters } from '../helpers.js'
 
 /**
  * Represents a named, immutable filter over a richer context's items — an optional allow-list per
- * category (`instructions` / `skills` / `memos` / `tools` / `files` / `workspaces`), each keyed by
- * that category's identity (an instruction's, a skill's, a memo's, or a tool's `name`, a workspace
+ * category (`instructions` / `skills` / `memos` / `tools` / `files` / `workspaces` /
+ * `recollections`), each keyed by
+ * that category's identity (an instruction's, a skill's, a memo's, a tool's, or a recollection
+ * entry's `name`, a workspace
  * file's `path`, a workspace's `id`) and read as an allow-list:
  * `undefined` lets everything pass, `[]` lets nothing pass, and a non-empty list passes the listed
  * keys alone. `narrow` composes a tighter child by set intersection.
@@ -24,7 +32,8 @@ import { intersectFilters } from '../helpers.js'
  *   `undefined` means "no constraint", so it acts as the universal set: intersecting
  *   `undefined` with a list yields the list, and `undefined` with `undefined` stays
  *   `undefined`. Narrowing can only tighten, never widen — a key excluded by a parent
- *   can never be re-admitted by a child. The child keeps this scope's `name` and `select` handler.
+ *   can never be re-admitted by a child. The child keeps this scope's `name`, `select`, and
+ *   `recollect` handlers.
  * - **Exact.** The constructor refuses an own enumerable member of its input outside
  *   `SCOPE_KEYS`, and `narrow` one of its filter outside `SCOPE_FILTER_KEYS`, with a
  *   `ContractError` coded `'structure'`, so a misspelled list never builds an open scope. A
@@ -49,12 +58,15 @@ export class Scope implements ScopeInterface {
 	readonly tools?: readonly string[]
 	readonly files?: readonly string[]
 	readonly workspaces?: readonly string[]
+	readonly recollections?: readonly string[]
 	readonly select?: SelectionHandler
+	readonly recollect?: RecollectionHandler
 
 	constructor(input: ScopeInput) {
 		refuseOptionKeys(input, SCOPE_KEYS, 'Scope', 'ScopeInput')
 		this.name = input.name
 		if (input.select !== undefined) this.select = input.select
+		if (input.recollect !== undefined) this.recollect = input.recollect
 		// Copy each supplied list in (a later mutation of the caller's array can't leak in);
 		// an omitted list stays `undefined` — the absence of a constraint.
 		if (input.instructions !== undefined) this.instructions = [...input.instructions]
@@ -63,6 +75,7 @@ export class Scope implements ScopeInterface {
 		if (input.tools !== undefined) this.tools = [...input.tools]
 		if (input.files !== undefined) this.files = [...input.files]
 		if (input.workspaces !== undefined) this.workspaces = [...input.workspaces]
+		if (input.recollections !== undefined) this.recollections = [...input.recollections]
 	}
 
 	narrow(config: ScopeFilter): ScopeInterface {
@@ -70,6 +83,7 @@ export class Scope implements ScopeInterface {
 		return new Scope({
 			name: this.name,
 			...(this.select === undefined ? {} : { select: this.select }),
+			...(this.recollect === undefined ? {} : { recollect: this.recollect }),
 			...intersectFilters(this, config),
 		})
 	}

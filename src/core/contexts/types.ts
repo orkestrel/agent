@@ -216,11 +216,11 @@ export interface ContextSectionFormat<T> {
 
 /**
  * Lists the per-category allow-lists a {@link ScopeInterface} carries — an optional `readonly
- * string[]` for `instructions`, for `skills`, for `memos`, for `tools`, for `files`, and for
- * `workspaces`, each keyed by that category's identity (an instruction's, a skill's, a memo's, or a
- * tool's `name`, a workspace file's `path`, a workspace's `id`) and read as an allow-list:
- * `undefined` lets everything pass, `[]` lets nothing pass, and a non-empty list passes the listed
- * keys alone.
+ * string[]` for `instructions`, for `skills`, for `memos`, for `tools`, for `files`, for
+ * `workspaces`, and for `recollections`, each keyed by that category's identity (an instruction's,
+ * a skill's, a memo's, a tool's, or a recollection entry's `name`, a workspace file's `path`, a
+ * workspace's `id`) and read as an allow-list: `undefined` lets everything pass, `[]` lets
+ * nothing pass, and a non-empty list passes the listed keys alone.
  *
  * @remarks
  * Each list is three-way (see {@link import('../helpers.js').filterAllowList}): `undefined`
@@ -266,7 +266,81 @@ export interface ScopeFilter {
 	 * `undefined` lets it select none.
 	 */
 	readonly workspaces?: readonly string[]
+	/**
+	 * Lists the allowed recollection entry names matched against the `name` property (`undefined` ⇒
+	 * all, `[]` ⇒ none, else only-listed). When the intersected list is `[]`, `recollect` returns
+	 * `undefined` without calling the handler.
+	 */
+	readonly recollections?: readonly string[]
 }
+
+/**
+ * Carries one remembered entry added by a {@link RecollectionHandler} for the turn's prompt.
+ *
+ * @remarks
+ * Rendered under `RECOLLECTION_SECTION_HEADER` as `### name` followed by `content`; entries whose
+ * `content` is blank are omitted when building the prompt.
+ */
+export interface RecollectionEntry {
+	/** Identifies the entry for `ScopeFilter.recollections` filtering and renders as its heading. */
+	readonly name: string
+	/** Holds the Markdown or plain-text body rendered under the entry heading. */
+	readonly content: string
+}
+
+/**
+ * Carries the remembered context entries of the next prompt and the receipt for them.
+ *
+ * @remarks
+ * A {@link RecollectionHandler} returns one per recollect site, and
+ * {@link AgentContextInterface.build} renders its scope-admitted non-blank `entries` into the
+ * `## Recollections` section at the end of the synthetic `user` context message. It never replaces
+ * conversation history and carries no conversation-mutation discard check.
+ *
+ * @example
+ * ```ts
+ * const recollection: Recollection = {
+ * 	entries: [{ name: 'account-facts', content: 'Account tier is Enterprise.' }],
+ * }
+ * ```
+ */
+export interface Recollection {
+	/** Lists the recollection entries rendered under `RECOLLECTION_SECTION_HEADER` in order. */
+	readonly entries: readonly RecollectionEntry[]
+	/** Holds the usage this recollection spent, on success and on failure alike. */
+	readonly usage?: TokenUsage
+	/** Holds the error a handler gave up on, or the fault `recollect` raises when the return is malformed. */
+	readonly fault?: Error
+	/** Lists the errors a handler recovered from and built this recollection past; reported through `fault` events without rejecting the run. */
+	readonly recoveries?: readonly Error[]
+}
+
+/**
+ * Retrieves persistent recollection entries to enrich the next prompt for one user request.
+ *
+ * @remarks
+ * Receives the run's conversation, the user message the run serves (captured by the loop at run
+ * entry), and the run's abort signal. A handler that spent metered calls before giving up returns
+ * a {@link Recollection} with `fault` set and the usage spent, rather than throwing. A handler that
+ * recovers from an error returns no `fault` and lists that error in `recoveries`.
+ *
+ * @param conversation - The conversation whose request triggered recollection
+ * @param request - The user message captured at run entry
+ * @param signal - The run's abort signal
+ * @returns The recollection entries and any usage, fault, or recoveries
+ *
+ * @example
+ * ```ts
+ * const recollect: RecollectionHandler = async () => ({
+ * 	entries: [{ name: 'facts', content: 'Customer prefers concise summaries.' }],
+ * })
+ * ```
+ */
+export type RecollectionHandler = (
+	conversation: ConversationInterface,
+	request: Message,
+	signal: AbortSignal,
+) => Promise<Recollection>
 
 /**
  * Carries the conversation part of the next prompt and the receipt for it.
@@ -338,6 +412,11 @@ export interface ScopeInput extends ScopeFilter {
 	 * overrides the active scope's too while this scope is a run's.
 	 */
 	readonly select?: SelectionHandler
+	/**
+	 * Holds the recollection handler that overrides the agent default while this scope is active,
+	 * and overrides the active scope's too while this scope is a run's.
+	 */
+	readonly recollect?: RecollectionHandler
 }
 
 /**
@@ -361,12 +440,17 @@ export interface ScopeInterface extends ScopeFilter {
 	 */
 	readonly select?: SelectionHandler
 	/**
+	 * Holds the recollection handler that overrides the agent default while this scope is active,
+	 * and overrides the active scope's too while this scope is a run's.
+	 */
+	readonly recollect?: RecollectionHandler
+	/**
 	 * Composes a tighter child scope — each category is the set intersection of this scope's
 	 * list and the list in `config` (an `undefined` side imposing no constraint), returned as a new
 	 * scope that leaves this one unchanged.
 	 *
 	 * @remarks
-	 * The child keeps this scope's `name` and `select`, and mints its own `id`.
+	 * The child keeps this scope's `name`, `select`, and `recollect`, and mints its own `id`.
 	 *
 	 * @param config - The narrowing allow-lists (a `name`-less {@link ScopeFilter})
 	 * @returns A new, tighter {@link ScopeInterface} (this one is left unchanged)
@@ -867,7 +951,8 @@ export interface SkillManagerInterface {
  * Configures `createAgentContext` — the optional system prompt plus the pre-built managers to
  * reuse: an `instructions` registry, a `skills` registry, a `memos` set, a `workspaces` registry
  * (the only document channel), a `conversations` registry (the message source), a `tools` registry
- * (the loop's advertise and dispatch surface), and an initial `scope`.
+ * (the loop's advertise and dispatch surface), an initial `scope`, and optional `select` and
+ * `recollect` handlers.
  *
  * @remarks
  * `system` is the optional system prompt prepended to the turn's input. `instructions` / `skills` /
@@ -929,6 +1014,12 @@ export interface AgentContextOptions {
 	 * active conversation's `messages()`.
 	 */
 	readonly select?: SelectionHandler
+	/**
+	 * Holds the agent's default recollection handler; the active scope's `recollect` overrides it,
+	 * and a run scope's `recollect` overrides both. Omitted ⇒ with no scope handler either,
+	 * `recollect()` returns `undefined` synchronously.
+	 */
+	readonly recollect?: RecollectionHandler
 }
 
 /**
@@ -951,6 +1042,8 @@ export interface AgentContextOptions {
 export interface ContextBuildOptions {
 	/** Holds the messages that replace the conversation's; omitted ⇒ the active conversation's `messages()`. */
 	readonly selection?: Selection
+	/** Holds the recollection entries rendered last in the synthetic `user` context message under `## Recollections`. */
+	readonly recollection?: Recollection
 	/** Holds a run's scope; the build filters by the context scope intersected with it. */
 	readonly scope?: ScopeInterface
 	/** Holds the skills whose bodies close the system message and the workspace to render. Default: no body, the active workspace. */
@@ -1076,13 +1169,50 @@ export interface AgentContextInterface {
 		scope?: ScopeInterface,
 	): Promise<Selection> | undefined
 	/**
+	 * Runs the recollection handler for one request — the run scope's `recollect`, else the active
+	 * scope's, else the agent default — and validates the returned {@link Recollection} shape.
+	 *
+	 * @remarks
+	 * Resolves the handler once per call. With no handler in either home, or when the intersected
+	 * `recollections` allow-list is `[]`, it returns `undefined` synchronously, so a caller awaits
+	 * nothing and skips invoking the handler. Unlike {@link select}, `recollect` reads supplementary
+	 * context rather than replacing messages, so no conversation-mutation discard check runs. A
+	 * malformed return turns into a {@link Recollection} whose `entries` are `[]` and whose `fault`
+	 * names the violation. A handler throw rejects the returned promise with the thrown value. The
+	 * context stays event-free; the agent emits the receipt.
+	 *
+	 * @param conversation - The conversation passed to the recollection handler
+	 * @param request - The user message the run serves
+	 * @param signal - The run's abort signal, passed to the handler
+	 * @param scope - The run's scope, whose `recollect` runs in place of the active scope's; omitted ⇒ none
+	 * @returns The pending {@link Recollection}, or `undefined` when no handler runs
+	 *
+	 * @example
+	 * ```ts
+	 * const request = context.messages.add({ role: 'user', content: 'Summarize my account.' })
+	 * const recollection = await context.recollect(
+	 * 	context.messages,
+	 * 	request,
+	 * 	new AbortController().signal,
+	 * )
+	 * context.build({ recollection })
+	 * ```
+	 */
+	recollect(
+		conversation: ConversationInterface,
+		request: Message,
+		signal: AbortSignal,
+		scope?: ScopeInterface,
+	): Promise<Recollection> | undefined
+	/**
 	 * Builds the provider input for the next turn: a leading `system` message folding the
 	 * prompt, the scope-filtered instructions, the scope-filtered skills index (each section's
 	 * header and each item's rendering resolved through the format cascade), and last the bodies of
 	 * the skills `disclosure` shows under `## Loaded skills`, then one `user` context message holding
 	 * the scope-filtered memos index, the admitted workspace ids under `## Workspaces` when
-	 * `switchable` is `true`, and the rendered workspace's scope-filtered (`scope.files`) text files
-	 * as fenced reference blocks in a `## Workspace` section, then the active conversation's
+	 * `switchable` is `true`, the rendered workspace's scope-filtered (`scope.files`) text files
+	 * as fenced reference blocks in a `## Workspace` section, and last the scope-filtered non-blank
+	 * `recollection` entries under `## Recollections`, then the active conversation's
 	 * `messages()`, or the selection's `messages` when a selection is passed, with the rendered
 	 * workspace's image files' `base64` payload attached to the last user message. With no override
 	 * set, each section renders on its manager's built-in framing. The `system` message is prepended

@@ -1,4 +1,4 @@
-import type { Memo, ScopeFilter, Skill } from './types.js'
+import type { Memo, Recollection, RecollectionEntry, ScopeFilter, Skill } from './types.js'
 import type { Message } from '../types.js'
 import type { ContractInterface } from '@orkestrel/contract'
 import type {
@@ -6,7 +6,16 @@ import type {
 	WorkspaceInterface,
 	WorkspaceManagerInterface,
 } from '@orkestrel/workspace'
-import { ContractError, describeFaults } from '@orkestrel/contract'
+import { isTokenUsage } from '@orkestrel/budget'
+import {
+	attempt,
+	ContractError,
+	describeFaults,
+	isError,
+	isObject,
+	isRecord,
+	isString,
+} from '@orkestrel/contract'
 import { isBinary } from '@orkestrel/workspace'
 import { ContextError } from './errors.js'
 import { filterAllowList } from '../helpers.js'
@@ -213,7 +222,7 @@ export function intersectKeys(
  * @remarks
  * Pure, and it can only tighten. Each list of the result is {@link intersectKeys} over the two
  * sides' lists, each read one time, in the order `instructions`, `skills`, `memos`, `tools`,
- * `files`, and `workspaces`. A list neither side constrains is omitted, and every returned list is
+ * `files`, `workspaces`, and `recollections`. A list neither side constrains is omitted, and every returned list is
  * a fresh copy.
  * `Scope.narrow`, a run's build, and a ledger's answer-pass scope compose their layers through it.
  *
@@ -239,6 +248,7 @@ export function intersectFilters(
 	const tools = intersectKeys(parent?.tools, child?.tools)
 	const files = intersectKeys(parent?.files, child?.files)
 	const workspaces = intersectKeys(parent?.workspaces, child?.workspaces)
+	const recollections = intersectKeys(parent?.recollections, child?.recollections)
 	return {
 		...(instructions === undefined ? {} : { instructions }),
 		...(skills === undefined ? {} : { skills }),
@@ -246,6 +256,7 @@ export function intersectFilters(
 		...(tools === undefined ? {} : { tools }),
 		...(files === undefined ? {} : { files }),
 		...(workspaces === undefined ? {} : { workspaces }),
+		...(recollections === undefined ? {} : { recollections }),
 	}
 }
 
@@ -387,4 +398,97 @@ export function requireRecordInput(
 		`${owner}: a ${shape} must hold each required member and no other, every member of its declared type\n${describeFaults(faults, contract.schema)}`,
 		{ code: 'structure', context: { path: faults[0]?.path ?? [], shape } },
 	)
+}
+
+/**
+ * Validates and copies an untrusted recollection handler return in a single read pass, turning any
+ * off-shape member, throwing getter, or revoked proxy into a faulted {@link Recollection} while
+ * preserving valid `usage` and `recoveries`.
+ *
+ * @param value - Untrusted value returned from a {@link RecollectionHandler}
+ * @returns Owned normalized {@link Recollection}
+ *
+ * @example
+ * ```ts
+ * import { readRecollection } from '@orkestrel/agent'
+ *
+ * readRecollection({ entries: [{ name: 'facts', content: 'VIP' }] })
+ * readRecollection({ entries: [], recoveries: 123 }) // { entries: [], fault: Error(...) }
+ * ```
+ */
+export function readRecollection(value: unknown): Recollection {
+	const reason =
+		'recollection handler must return an object with valid entries, optional TokenUsage usage, optional Error fault, and optional Error[] recoveries'
+	const outcome = attempt(() => {
+		if (!isObject(value)) return undefined
+		const rawEntries: unknown = Reflect.get(value, 'entries')
+		const rawUsage: unknown = Reflect.get(value, 'usage')
+		const rawFault: unknown = Reflect.get(value, 'fault')
+		const rawRecoveries: unknown = Reflect.get(value, 'recoveries')
+
+		const ownedUsage = isRecord(rawUsage)
+			? {
+					prompt: Reflect.get(rawUsage, 'prompt'),
+					completion: Reflect.get(rawUsage, 'completion'),
+					total: Reflect.get(rawUsage, 'total'),
+				}
+			: undefined
+		const usage = isTokenUsage(ownedUsage) ? ownedUsage : undefined
+		const usageValid = rawUsage === undefined || usage !== undefined
+
+		const fault = isError(rawFault) ? rawFault : undefined
+		const faultValid = rawFault === undefined || fault !== undefined
+
+		const mappedRecoveries = Array.isArray(rawRecoveries)
+			? Array.from(rawRecoveries, (entry: unknown) => (isError(entry) ? entry : undefined))
+			: undefined
+		const recoveries =
+			mappedRecoveries !== undefined && mappedRecoveries.every((entry) => entry !== undefined)
+				? mappedRecoveries.filter((entry): entry is Error => entry !== undefined)
+				: undefined
+		const recoveriesValid = rawRecoveries === undefined || recoveries !== undefined
+
+		const mappedEntries = Array.isArray(rawEntries)
+			? Array.from(rawEntries, (entry: unknown) => {
+					if (!isObject(entry)) return undefined
+					const name: unknown = Reflect.get(entry, 'name')
+					const content: unknown = Reflect.get(entry, 'content')
+					return isString(name) && isString(content) ? { name, content } : undefined
+				})
+			: undefined
+		const entries =
+			mappedEntries !== undefined && mappedEntries.every((entry) => entry !== undefined)
+				? mappedEntries.filter((entry): entry is RecollectionEntry => entry !== undefined)
+				: undefined
+		const entriesValid = entries !== undefined
+
+		return {
+			valid: entriesValid && usageValid && faultValid && recoveriesValid,
+			entries: entries ?? [],
+			usage,
+			fault,
+			recoveries,
+		}
+	})
+	if (!outcome.success) {
+		return { entries: [], fault: new Error(reason, { cause: outcome.error }) }
+	}
+	const snapshot = outcome.value
+	if (snapshot === undefined || !snapshot.valid) {
+		return {
+			entries: [],
+			...(snapshot?.usage === undefined ? {} : { usage: snapshot.usage }),
+			...(snapshot?.recoveries === undefined ? {} : { recoveries: snapshot.recoveries }),
+			fault:
+				snapshot?.fault === undefined
+					? new Error(reason)
+					: new Error(reason, { cause: snapshot.fault }),
+		}
+	}
+	return {
+		entries: snapshot.entries,
+		...(snapshot.usage === undefined ? {} : { usage: snapshot.usage }),
+		...(snapshot.fault === undefined ? {} : { fault: snapshot.fault }),
+		...(snapshot.recoveries === undefined ? {} : { recoveries: snapshot.recoveries }),
+	}
 }

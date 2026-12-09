@@ -5,6 +5,7 @@ import {
 	attachImages,
 	attachUserImages,
 	collectImageData,
+	readRecollection,
 	renderFencedFile,
 	intersectFilters,
 	intersectKeys,
@@ -417,4 +418,54 @@ describe('resolveWorkspace (claim A.7)', () => {
 			)
 		},
 	)
+})
+
+describe('readRecollection — single-read validation and snapshot ownership', () => {
+	it('snapshots valid entries once and turns malformed members or proxy traps into faults', () => {
+		const valid = readRecollection({
+			entries: [{ name: 'facts', content: 'Enterprise' }],
+			usage: { prompt: 2, completion: 1, total: 3 },
+			recoveries: [new Error('transient')],
+		})
+		expect(valid.entries).toEqual([{ name: 'facts', content: 'Enterprise' }])
+		expect(valid.usage).toEqual({ prompt: 2, completion: 1, total: 3 })
+		expect(valid.fault).toBeUndefined()
+		expect(valid.recoveries).toHaveLength(1)
+
+		const flipping = new Proxy(
+			{ count: 0 },
+			{
+				get(target, key) {
+					return key !== 'entries'
+						? undefined
+						: ((target.count += 1),
+							target.count === 1 ? [{ name: 'facts', content: 'A' }] : [{ bad: true }])
+				},
+			},
+		)
+		const snapped = readRecollection(flipping)
+		expect(snapped.fault).toBeUndefined()
+		expect(snapped.entries).toEqual([{ name: 'facts', content: 'A' }])
+
+		const badUsage = readRecollection({ entries: [], usage: null })
+		expect(badUsage.entries).toEqual([])
+		expect(badUsage.fault).toBeInstanceOf(Error)
+
+		const badRecoveries = readRecollection({ entries: [], recoveries: 123 })
+		expect(badRecoveries.entries).toEqual([])
+		expect(badRecoveries.fault).toBeInstanceOf(Error)
+
+		const badFault = readRecollection({ entries: [], fault: 'not-an-error' })
+		expect(badFault.entries).toEqual([])
+		expect(badFault.fault).toBeInstanceOf(Error)
+
+		const throwing = readRecollection({
+			get entries(): never {
+				throw new TypeError('trap')
+			},
+		})
+		expect(throwing.entries).toEqual([])
+		expect(throwing.fault).toBeInstanceOf(Error)
+		expect(throwing.fault?.cause).toBeInstanceOf(TypeError)
+	})
 })

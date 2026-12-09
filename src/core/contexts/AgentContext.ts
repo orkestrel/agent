@@ -4,6 +4,8 @@ import type {
 	ContextBuildOptions,
 	InstructionManagerInterface,
 	MemoManagerInterface,
+	Recollection,
+	RecollectionHandler,
 	ScopeInterface,
 	Selection,
 	SelectionHandler,
@@ -27,6 +29,8 @@ import {
 	attachUserImages,
 	collectImageData,
 	intersectFilters,
+	intersectKeys,
+	readRecollection,
 	renderFencedFile,
 	renderIndexLine,
 	renderSection,
@@ -35,6 +39,7 @@ import {
 } from './helpers.js'
 import {
 	LOADED_SECTION_HEADER,
+	RECOLLECTION_SECTION_HEADER,
 	WORKSPACE_INDEX_HEADER,
 	WORKSPACE_SECTION_HEADER,
 } from './constants.js'
@@ -134,8 +139,9 @@ export class AgentContext implements AgentContextInterface {
 	// active conversation through `conversations.switch(id)`.
 	readonly #conversations: ConversationManagerInterface
 	readonly #tools: ToolManagerInterface
-	// The agent default; the active scope's `select` and a run scope's override it at each `select` call.
+	// The agent defaults; the active scope's handlers and a run scope's override them at each call.
 	readonly #select: SelectionHandler | undefined
+	readonly #recollect: RecollectionHandler | undefined
 	#scope: ScopeInterface | undefined
 
 	constructor(options?: AgentContextOptions) {
@@ -157,6 +163,7 @@ export class AgentContext implements AgentContextInterface {
 		if (this.#conversations.active === undefined) this.#conversations.add()
 		this.#tools = options?.tools ?? new ToolManager()
 		this.#select = options?.select
+		this.#recollect = options?.recollect
 		this.#scope = options?.scope
 	}
 
@@ -217,6 +224,19 @@ export class AgentContext implements AgentContextInterface {
 		const handler = scope?.select ?? this.#scope?.select ?? this.#select
 		if (handler === undefined) return undefined
 		return this.#check(handler, conversation, request, signal)
+	}
+
+	recollect(
+		conversation: ConversationInterface,
+		request: Message,
+		signal: AbortSignal,
+		scope?: ScopeInterface,
+	): Promise<Recollection> | undefined {
+		const handler = scope?.recollect ?? this.#scope?.recollect ?? this.#recollect
+		if (handler === undefined) return undefined
+		const allowed = intersectKeys(this.#scope?.recollections, scope?.recollections)
+		if (allowed !== undefined && allowed.length === 0) return undefined
+		return this.#checkRecollection(handler, conversation, request, signal)
 	}
 
 	build(options?: ContextBuildOptions): readonly Message[] {
@@ -303,7 +323,19 @@ export class AgentContext implements AgentContextInterface {
 			(block) => block,
 			undefined,
 		)
-		const slots = [remembered, listed, documented].filter((slot) => slot !== undefined)
+		const recollections = filterAllowList(
+			scope.recollections,
+			options?.recollection?.entries ?? [],
+			(one) => one.name,
+		).filter((one) => one.content.trim() !== '')
+		const recollected = renderSection(
+			RECOLLECTION_SECTION_HEADER,
+			recollections,
+			renderSkillBody,
+			undefined,
+		)
+		// Recollections render last in the context message to keep the prefix stable for KV caching.
+		const slots = [remembered, listed, documented, recollected].filter((slot) => slot !== undefined)
 		const context: readonly Message[] =
 			slots.length === 0
 				? []
@@ -368,6 +400,15 @@ export class AgentContext implements AgentContextInterface {
 					? new Error(text)
 					: new Error(text, { cause: selection.fault }),
 		}
+	}
+
+	async #checkRecollection(
+		handler: RecollectionHandler,
+		conversation: ConversationInterface,
+		request: Message,
+		signal: AbortSignal,
+	): Promise<Recollection> {
+		return readRecollection(await handler(conversation, request, signal))
 	}
 
 	// A supplied registry can be emptied after construction. Re-seat a default so the message

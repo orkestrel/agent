@@ -271,7 +271,7 @@ describe('Scope — the input and filter doors refuse a member their type does n
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Scope: unknown option "tool"; the options are name, select, instructions, skills, memos, tools, files, workspaces',
+			'Scope: unknown option "tool"; the options are name, select, recollect, instructions, skills, memos, tools, files, workspaces, recollections',
 		)
 	})
 
@@ -281,7 +281,7 @@ describe('Scope — the input and filter doors refuse a member their type does n
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Scope: unknown option "tool"; the options are instructions, skills, memos, tools, files, workspaces',
+			'Scope: unknown option "tool"; the options are instructions, skills, memos, tools, files, workspaces, recollections',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['tool'],
@@ -291,9 +291,15 @@ describe('Scope — the input and filter doors refuse a member their type does n
 
 	it('admits an input and a filter that hold every declared member (claim O.2)', () => {
 		const scope = createScope(buildRequiredScopeInput())
-		const { name: _name, select: _select, ...filter } = buildRequiredScopeInput()
+		const {
+			name: _name,
+			select: _select,
+			recollect: _recollect,
+			...filter
+		} = buildRequiredScopeInput()
 
 		expect(scope.narrow(filter).tools).toEqual(['refund'])
+		expect(scope.narrow(filter).recollections).toEqual(['facts'])
 	})
 
 	it('reads each declared input member spelled undefined as omitted, from the first request (claim O.3)', async () => {
@@ -313,7 +319,12 @@ describe('Scope — the input and filter doors refuse a member their type does n
 
 	it('reads each declared filter member spelled undefined as omitted (claim O.3)', () => {
 		const scope = createScope({ name: 'reader', tools: ['search', 'read'] })
-		const { name: _name, select: _select, ...filter } = buildRequiredScopeInput()
+		const {
+			name: _name,
+			select: _select,
+			recollect: _recollect,
+			...filter
+		} = buildRequiredScopeInput()
 		const readings = SCOPE_FILTER_KEYS.map((key) => [
 			key,
 			omitMember(
@@ -331,5 +342,34 @@ describe('Scope — the input and filter doors refuse a member their type does n
 		expect(readings.map(([key, , spelled]) => [key, spelled])).toEqual(
 			readings.map(([key, omitted]) => [key, omitted]),
 		)
+	})
+
+	it('copies and narrows recollections three-way while preserving recollect across narrow()', () => {
+		const source = ['profile', 'orders']
+		const parent = createScope({
+			name: 'desk',
+			recollections: source,
+			recollect: async () => ({ entries: [{ name: 'profile', content: 'Enterprise tier.' }] }),
+		})
+		source.push('secret')
+
+		expect(parent.recollections).toEqual(['profile', 'orders'])
+		expect(typeof parent.recollect).toBe('function')
+
+		const openParent = createScope({
+			name: 'open',
+			recollect: async () => ({ entries: [{ name: 'profile', content: 'Open.' }] }),
+		})
+		expect(openParent.recollections).toBeUndefined()
+		expect(openParent.narrow({ recollections: ['profile'] }).recollections).toEqual(['profile'])
+		expect(openParent.narrow({ recollections: ['profile'] }).recollect).toBe(openParent.recollect)
+
+		const child = parent.narrow({ recollections: ['orders', 'billing'] })
+		expect(child.recollections).toEqual(['orders'])
+		expect(child.recollect).toBe(parent.recollect)
+
+		const closed = parent.narrow({ recollections: [] })
+		expect(closed.recollections).toEqual([])
+		expect(closed.narrow({ recollections: ['profile'] }).recollections).toEqual([])
 	})
 })

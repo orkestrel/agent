@@ -2,6 +2,7 @@ import type { AgentBuiltin, AgentCaller, AgentDelegate } from './types.js'
 import type {
 	AgentContextInterface,
 	AgentDisclosure,
+	Recollection,
 	ScopeFilter,
 	ScopeInterface,
 	Selection,
@@ -74,9 +75,10 @@ export class AgentRun {
 	#advertised: readonly ToolDefinition[] = []
 	// The run scope's lists as the last `observe` read them, which every build until the next one renders by.
 	#snapshot: ScopeInterface | undefined
-	// What the working head was built with: the selection it rendered, the length of the built
-	// array, and the view of that moment.
+	// What the working head was built with: the selection and recollection it rendered, the length
+	// of the built array, and the view of that moment.
 	#selection: Selection | undefined
+	#recollection: Recollection | undefined
 	#length = 0
 	#head:
 		| {
@@ -253,6 +255,15 @@ export class AgentRun {
 	}
 
 	/**
+	 * Returns the recollection the working head rendered.
+	 *
+	 * @returns The recollection, or undefined when none ran
+	 */
+	get recollection(): Recollection | undefined {
+		return this.#recollection
+	}
+
+	/**
 	 * Returns the declared delegate tool names this run serves.
 	 *
 	 * @returns The delegate names
@@ -277,8 +288,8 @@ export class AgentRun {
 	 * The ceiling's lists are each read one time. The conversation's record is read only while
 	 * `load`, `unload`, or `switch` is enabled, and only the records of an enabled built-in count.
 	 * Registered skills hold their tools back only while `load` is enabled. The view compared with
-	 * the working head's is the ceiling's `instructions`, `skills`, `memos`, `files`, and
-	 * `workspaces` lists, the shown skills by id, the shown workspace, the files that workspace
+	 * the working head's is the ceiling's `instructions`, `skills`, `memos`, `files`, `workspaces`,
+	 * and `recollections` lists, the shown skills by id, the shown workspace, the files that workspace
 	 * renders under the ceiling's `files` list, compared by identity, and whether `switch` is
 	 * advertised. An edit to a rendered file, by a tool or by the host, therefore makes the head
 	 * stale, and an edit to a file no build renders does not.
@@ -336,9 +347,11 @@ export class AgentRun {
 	 *
 	 * @param selection - The selection the build rendered
 	 * @param length - The length of the built array
+	 * @param recollection - The recollection the build rendered, or undefined when none ran
 	 */
-	record(selection: Selection, length: number): void {
+	record(selection: Selection, length: number, recollection?: Recollection): void {
 		this.#selection = selection
+		this.#recollection = recollection
 		this.#length = length
 		this.#head = {
 			ceiling: this.#ceiling,

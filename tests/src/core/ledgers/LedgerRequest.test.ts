@@ -243,4 +243,18 @@ describe('LedgerRequest', () => {
 		)
 		expect(request.listings.at(-1)?.groups).toEqual(['second group'])
 	})
+
+	it('stores the admitted recollection and bills its usage onto the current pass without changing calls', () => {
+		const request = new LedgerRequest('Check.')
+		expect(request.recollection).toBeUndefined()
+		request.open(1)
+		const recollection = {
+			entries: [{ name: 'facts', content: 'Enterprise customer.' }],
+			usage: { prompt: 7, completion: 3, total: 10 },
+		}
+		request.recollect(recollection)
+		expect(request.recollection).toBe(recollection)
+		expect(request.usage).toEqual({ prompt: 7, completion: 3, total: 10 })
+		expect(request.calls).toEqual([])
+	})
 })

@@ -1,7 +1,16 @@
-import type { Memo, MemoOrigin, MemoSnapshot, ScopeInterface } from './types.js'
+import type {
+	Memo,
+	MemoOrigin,
+	MemoSnapshot,
+	Recollection,
+	RecollectionEntry,
+	ScopeInterface,
+} from './types.js'
+import { isTokenUsage } from '@orkestrel/budget'
 import {
 	arrayOf,
 	holds,
+	isError,
 	isFiniteNumber,
 	isFunction,
 	isObject,
@@ -110,7 +119,8 @@ export function isMemoSnapshot(value: unknown): value is MemoSnapshot {
  *
  * @remarks
  * A scope is a string `id` and `name`, each of `instructions`, `skills`, `memos`, `tools`, `files`,
- * and `workspaces` absent or a dense array of strings, `select` absent or a function, and a `narrow`
+ * `workspaces`, and `recollections` absent or a dense array of strings, `select` and `recollect`
+ * each absent or a function, and a `narrow`
  * function. The guard reads each of those members one time and never calls a method. It admits
  * unknown members, a class instance, and a transparent proxy, and returns false for a throwing
  * getter, a revoked proxy, and any other malformed input.
@@ -139,8 +149,60 @@ export function isScope(value: unknown): value is ScopeInterface {
 			list(Reflect.get(value, 'tools')) &&
 			list(Reflect.get(value, 'files')) &&
 			list(Reflect.get(value, 'workspaces')) &&
+			list(Reflect.get(value, 'recollections')) &&
 			optionalOf(isFunction)(Reflect.get(value, 'select')) &&
+			optionalOf(isFunction)(Reflect.get(value, 'recollect')) &&
 			isFunction(Reflect.get(value, 'narrow'))
+		)
+	})
+}
+
+/**
+ * Checks whether a value is a {@link RecollectionEntry}: an object whose `name` and `content`
+ * members are strings; total, each member read once.
+ *
+ * @param value - The value to test
+ * @returns True if `value` carries string `name` and `content`; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isRecollectionEntry } from '@orkestrel/agent'
+ *
+ * isRecollectionEntry({ name: 'facts', content: 'Account tier is Enterprise.' }) // true
+ * isRecollectionEntry({ name: 'facts' }) // false
+ * ```
+ */
+export function isRecollectionEntry(value: unknown): value is RecollectionEntry {
+	return holds(() => {
+		if (!isObject(value)) return false
+		return isString(Reflect.get(value, 'name')) && isString(Reflect.get(value, 'content'))
+	})
+}
+
+/**
+ * Checks whether a value implements {@link Recollection}: a dense `entries` array of
+ * {@link isRecollectionEntry}, optional `usage` ({@link isTokenUsage}), optional `Error` `fault`,
+ * and optional dense `Error[]` `recoveries`; total, each member read once.
+ *
+ * @param value - The value to test
+ * @returns True if `value` satisfies {@link Recollection}; false otherwise
+ *
+ * @example
+ * ```ts
+ * import { isRecollection } from '@orkestrel/agent'
+ *
+ * isRecollection({ entries: [{ name: 'facts', content: 'VIP account.' }] }) // true
+ * isRecollection({ entries: [], recoveries: [123] }) // false
+ * ```
+ */
+export function isRecollection(value: unknown): value is Recollection {
+	return holds(() => {
+		if (!isObject(value)) return false
+		return (
+			arrayOf(isRecollectionEntry)(Reflect.get(value, 'entries')) &&
+			optionalOf(isTokenUsage)(Reflect.get(value, 'usage')) &&
+			optionalOf(isError)(Reflect.get(value, 'fault')) &&
+			optionalOf(arrayOf(isError))(Reflect.get(value, 'recoveries'))
 		)
 	})
 }

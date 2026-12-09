@@ -924,11 +924,12 @@ await new GuideCommand({
 				| 'exhaust'
 				| 'fault'
 				| 'select'
+				| 'recollect'
 				| 'request'
 				| 'delegate'
 			>()
 			expect(guideText).toContain(
-				'`AgentEventMap` (`start`, `turn`, `tool`, `usage`, `allow`, `ask`, `deny`, `finish`, `error`, `abort`, `exhaust`, `fault`, `select`, `request`, `delegate`)',
+				'`AgentEventMap` (`start`, `turn`, `tool`, `usage`, `allow`, `ask`, `deny`, `finish`, `error`, `abort`, `exhaust`, `fault`, `select`, `recollect`, `request`, `delegate`)',
 			)
 		})
 
