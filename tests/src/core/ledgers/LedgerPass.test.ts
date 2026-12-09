@@ -1,6 +1,27 @@
-import type { Selection } from '../../../../src/core/contexts/types.js'
+import type { Selection } from '@src/core'
+import { isContractError } from '@orkestrel/contract'
+import { captureError } from '@orkestrel/test'
 import { describe, expect, it } from 'vitest'
-import { LedgerPass } from '../../../../src/core/ledgers/LedgerPass.js'
+import { LedgerPass } from '@src/core'
+
+describe('LedgerPass — its boundary', () => {
+	it.each([
+		['a negative number', -1],
+		['a fraction', 1.5],
+		['NaN', Number.NaN],
+		['an unsafe integer', Number.MAX_SAFE_INTEGER + 1],
+		['a string', '3'],
+		['undefined', undefined],
+	])('refuses %s with a contract error', (_name, boundary) => {
+		const error = captureError(() => Reflect.construct(LedgerPass, [boundary]))
+		expect(isContractError(error) && error.code).toBe('bound')
+		expect(isContractError(error) && error.message).toContain('LedgerPass')
+	})
+
+	it.each([0, 7, Number.MAX_SAFE_INTEGER])('opens at the boundary %s', (boundary) => {
+		expect(new LedgerPass(boundary).boundary).toBe(boundary)
+	})
+})
 
 describe('LedgerPass', () => {
 	it('opens at its boundary with no selection, usage, call, or position', () => {

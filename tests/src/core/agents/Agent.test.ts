@@ -9154,8 +9154,11 @@ describe('Agent — a run scope narrows each turn ceiling', () => {
 			authority: AGENT_AUTHORITY,
 			on: { deny: denied.handler },
 		})
-		// The guard at `stream()` reads first, the entry build second, and each turn once after that.
-		const reads = new ScriptedReads<readonly string[]>([['beta'], ['beta'], ['alpha']], ['beta'])
+		// The guard at `stream()` reads first, `new AgentRun()` second, the entry build third, and each turn once after that.
+		const reads = new ScriptedReads<readonly string[]>(
+			[['beta'], ['beta'], ['beta'], ['alpha']],
+			['beta'],
+		)
 		const narrow = createScope({ name: 'run' })
 
 		const result = await agent.generate({
@@ -9177,7 +9180,7 @@ describe('Agent — a run scope narrows each turn ceiling', () => {
 		])
 		expect(executed.calls).toEqual([[{}]])
 		expect(denied.calls).toEqual([])
-		expect(reads.reported).toEqual([['beta'], ['beta'], ['alpha'], ['beta']])
+		expect(reads.reported).toEqual([['beta'], ['beta'], ['beta'], ['alpha'], ['beta']])
 	})
 })
 

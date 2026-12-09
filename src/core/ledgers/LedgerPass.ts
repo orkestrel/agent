@@ -1,7 +1,9 @@
 import type { Selection } from '../contexts/types.js'
-import type { GaugeCall } from './types.js'
+import type { GaugeCall, LedgerPassInterface } from './types.js'
 import type { TokenUsage } from '@orkestrel/budget'
 import { createAbort } from '@orkestrel/abort'
+import { refuseValue } from '@orkestrel/contract'
+import { isNonNegativeSafeInteger } from '../validators.js'
 import { sumUsage } from '../helpers.js'
 
 /**
@@ -10,13 +12,23 @@ import { sumUsage } from '../helpers.js'
  * abort that ends its run.
  *
  * @remarks
- * A `LedgerRequest` opens one pass per agent run and exposes only projections of it, so no public
- * signature names this class. The pass appends one final record to its log for each call observed,
+ * A `LedgerRequest` opens one pass per agent run and exposes only projections of it. The pass
+ * appends one final record to its log for each call observed,
  * each usage reported, and each thinking share, in emission order, and derives `calls`, `call`, and
  * `position` from it: a usage or thinking record joins the last call observed before it, and one
  * recorded before the first call joins none.
+ *
+ * @example
+ * ```ts
+ * import { LedgerPass } from '@orkestrel/agent'
+ *
+ * const pass = new LedgerPass(4)
+ * pass.observe({ estimate: 120, tools: 2 }, 4)
+ * pass.bill({ prompt: 118, completion: 9, total: 127 })
+ * pass.calls[0]?.prompt // 118
+ * ```
  */
-export class LedgerPass {
+export class LedgerPass implements LedgerPassInterface {
 	#log: ReadonlyArray<
 		| { readonly call: GaugeCall; readonly position: number }
 		| { readonly usage: { readonly prompt: number; readonly completion: number } }
@@ -32,8 +44,13 @@ export class LedgerPass {
 	 * Opens the pass at a conversation boundary.
 	 *
 	 * @param boundary - The conversation length when the pass's run starts
+	 * @throws {ContractError} Thrown with code `'bound'` when `boundary` is not a non-negative safe integer
 	 */
 	constructor(boundary: number) {
+		refuseValue(boundary, isNonNegativeSafeInteger, 'LedgerPass', {
+			path: ['boundary'],
+			limit: 'a non-negative safe integer',
+		})
 		this.#boundary = boundary
 	}
 

@@ -45,6 +45,7 @@ import {
 	isBoolean,
 	isObject,
 	isRecord,
+	pickDefined,
 	preview,
 	success,
 } from '@orkestrel/contract'
@@ -353,6 +354,17 @@ export class Agent implements AgentInterface {
 		// it can be composed first and armed only after nothing left can throw.
 		const timeoutMs = options?.timeout ?? this.#timeoutMs
 		const timeout = timeoutMs === undefined ? undefined : createTimeout({ ms: timeoutMs })
+		// The run's own entity: its built-in tools, and the view its turns and builds share. It is
+		// built before the first state change, so nothing throws once the run mutates the agent.
+		const run = new AgentRun({
+			context: this.#context,
+			conversation,
+			...pickDefined({ scope, workspace }),
+			builtins: this.#builtins,
+			delegates: this.#delegates,
+			handler: (spec, call, task, runSignal) =>
+				this.#delegate(conversation, scope, budget, allowance, spec, call, task, runSignal),
+		})
 		// The prompt joins the conversation from its named members after every guard, before `start()`.
 		if (prompt !== undefined) {
 			conversation.add({
@@ -379,17 +391,6 @@ export class Agent implements AgentInterface {
 		// `#execute` into the channel, and the run settles from its outcome regardless of whether
 		// anyone drains `events`. The per-run `think` / `schema` / `contract` preferences ride through to
 		// `provider.stream`; `limit` / `budget` / `allowance` ride through as the effective run bounds.
-		// The run's own entity: its built-in tools, and the view its turns and builds share.
-		const run = new AgentRun(
-			this.#context,
-			conversation,
-			scope,
-			workspace,
-			this.#builtins,
-			this.#delegates,
-			(spec, call, task, runSignal) =>
-				this.#delegate(conversation, scope, budget, allowance, spec, call, task, runSignal),
-		)
 		void this.#drive(
 			abort,
 			run,

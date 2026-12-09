@@ -1,5 +1,6 @@
 import type {
 	AgentContextInterface,
+	AgentDisclosure,
 	InstructionManagerInterface,
 	MemoManagerInterface,
 	Recollection,
@@ -23,12 +24,13 @@ import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkes
 import type { QueueStoreInterface } from '@orkestrel/queue'
 import type {
 	ToolCall,
+	ToolContext,
 	ToolDefinition,
 	ToolInterface,
 	ToolManagerInterface,
 	ToolResult,
 } from '@orkestrel/tool'
-import type { SchedulerInterface } from '@orkestrel/workflow'
+import type { ControllerInterface, SchedulerInterface } from '@orkestrel/workflow'
 import type { WorkspaceInterface, WorkspaceManagerInterface } from '@orkestrel/workspace'
 
 /**
@@ -1519,4 +1521,157 @@ export interface RequestMeasure {
 	readonly messages: readonly MessageMeasure[]
 	readonly tools: number
 	readonly schema: number
+}
+
+/**
+ * Defines one cell of a {@link ChannelInterface} buffer: a value and the cell pushed after it.
+ *
+ * @remarks
+ * The `link` method is a latch: the first cell it receives stays, and a later call changes nothing.
+ *
+ * @typeParam T - The value type the cell holds
+ */
+export interface ChannelCellInterface<T> {
+	/** Holds the value the cell holds. */
+	readonly value: T
+	/** Holds the cell pushed after this one, or undefined before one is linked. */
+	readonly next: ChannelCellInterface<T> | undefined
+	/**
+	 * Links the cell pushed after this one, once.
+	 *
+	 * @param cell - The cell pushed after this one
+	 */
+	link(cell: ChannelCellInterface<T>): void
+}
+
+/**
+ * Defines the handler that runs one delegate call on the owning agent: it receives the declared
+ * delegate, the delegate {@link ToolCall}, the task the call carries, and the abort signal of the call.
+ *
+ * @param spec - The declared delegate the call names
+ * @param call - The delegate tool call
+ * @param task - The task the call hands the delegate
+ * @param signal - The abort signal of the call
+ * @returns The delegate's answer text
+ */
+export type AgentDelegateHandler = (
+	spec: AgentDelegate,
+	call: ToolCall,
+	task: string,
+	signal: AbortSignal,
+) => Promise<string>
+
+/**
+ * Carries what `AgentRun` is created over: the agent's context and the conversation the run is
+ * bound to, the run's workspace, built-ins, and delegates, and the handler that runs a delegate call.
+ *
+ * @remarks
+ * `AgentRunOptions` already names the options of one `generate` or `stream` call, so the creation
+ * input of the run entity takes the `Input` suffix. `scope` is the run scope. `workspace` names the
+ * workspace the run renders in place of the active one. `builtins` lists the enabled built-ins and
+ * `delegates` lists the declared delegates. `handler` runs one delegate call on the owning agent.
+ */
+export interface AgentRunInput {
+	readonly context: AgentContextInterface
+	readonly conversation: ConversationInterface
+	readonly scope?: ScopeInterface
+	readonly workspace?: string
+	readonly builtins: readonly AgentBuiltin[]
+	/** Default: no delegates. */
+	readonly delegates?: readonly AgentDelegate[]
+	/** Default: none, so a delegate call refuses as stopped. */
+	readonly handler?: AgentDelegateHandler
+}
+
+/**
+ * Defines one agent run's own tools and the view its turns and builds share: the ceiling a turn
+ * read, what it shows, what it advertises, and what the working head was built with.
+ *
+ * @remarks
+ * The run's built-in tools live in a tool manager the run owns, so `tool` and `execute` answer a
+ * built-in or delegate name from the run's manager and every other name from the host's.
+ */
+export interface AgentRunInterface {
+	/** Holds the run's unique id. */
+	readonly id: string
+	/** Holds the conversation the run is bound to. */
+	readonly conversation: ConversationInterface
+	/** Holds the run scope, or undefined when the run has none. */
+	readonly scope: ScopeInterface | undefined
+	/** Holds an owned scope of the run scope's lists as the last `observe` read them, or undefined when the run has none. */
+	readonly snapshot: ScopeInterface | undefined
+	/** Holds the ceiling the last `observe` read: the context scope intersected with the run scope. */
+	readonly ceiling: ScopeFilter
+	/** Holds the definitions the last `observe` advertised. */
+	readonly advertised: readonly ToolDefinition[]
+	/** Holds what a build renders from the last `observe`, or undefined when it shows no skill and no workspace. */
+	readonly disclosure: AgentDisclosure | undefined
+	/** Reports whether the last `observe` advertised `switch`. */
+	readonly switchable: boolean
+	/** Holds a fresh {@link AgentCaller} for a tool call, read from the ceiling at that moment. */
+	readonly caller: AgentCaller
+	/** Holds the selection the working head rendered, or undefined before the first build. */
+	readonly selection: Selection | undefined
+	/** Holds the recollection the working head rendered, or undefined when none ran. */
+	readonly recollection: Recollection | undefined
+	/** Holds the declared delegate tool names the run serves. */
+	readonly delegates: ReadonlySet<string>
+	/** Holds the length of the array the working head was built as, `0` before the first build. */
+	readonly length: number
+	/**
+	 * Reads the ceiling, resolves what the run shows within it, and computes what it advertises.
+	 *
+	 * @returns True if the working head was built with another view and must be rebuilt; false otherwise
+	 */
+	observe(): boolean
+	/**
+	 * Records what the working head was built with.
+	 *
+	 * @param selection - The selection the build rendered
+	 * @param length - The length of the built array
+	 * @param recollection - The recollection the build rendered, or undefined when none ran
+	 */
+	record(selection: Selection, length: number, recollection?: Recollection): void
+	/**
+	 * Finds the tool a call names: the run's own for a built-in or delegate name, the host's for any other.
+	 *
+	 * @param name - The tool name
+	 * @returns The tool, or undefined when none is registered under the name
+	 */
+	tool(name: string): ToolInterface | undefined
+	/**
+	 * Executes one call through the run's manager for a built-in or delegate name, and the host's for any other.
+	 *
+	 * @param call - The call to execute
+	 * @param context - The execution context
+	 * @returns The correlated result
+	 */
+	execute(call: ToolCall, context: ToolContext): Promise<ToolResult>
+}
+
+/**
+ * Configures the fan-out of one runner.
+ *
+ * @remarks
+ * `partial` sets the partial policy as {@link AgentRunnerOptions} declares it: if `true`, a partial
+ * result resolves; if `false`, it throws an `AgentJobError`. Default: `false`.
+ */
+export type AgentFanoutOptions = Pick<AgentRunnerOptions, 'partial'>
+
+/**
+ * Defines the handler one agent-job runner calls for each unit attempt: it spawns the unit's
+ * declared children on the first attempt only, then runs the rehydrated unit under the partial policy.
+ */
+export interface AgentFanoutInterface {
+	/**
+	 * Executes one unit: refuses its tree when a job in it is malformed or exceeds its parent, spawns
+	 * its declared children unless an earlier attempt of the unit already did, then runs the
+	 * rehydrated agent and settles it under the partial policy.
+	 *
+	 * @param controller - The runner controller for this unit's attempt
+	 * @returns The settled agent result of the unit
+	 * @throws {AgentError} Thrown with code `'REGISTRY'` when a job in the unit's tree is malformed or exceeds its parent, or when the registry cannot rehydrate the unit
+	 * @throws {AgentJobError} Thrown when the run ended partial and the partial policy is `false`
+	 */
+	execute(controller: ControllerInterface<AgentJobInput, AgentResult>): Promise<AgentResult>
 }

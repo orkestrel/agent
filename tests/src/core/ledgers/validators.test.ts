@@ -1,18 +1,95 @@
 import { describe, expect, it } from 'vitest'
 import {
 	isFraction,
+	isLedgerFinding,
 	isLedgerQuestion,
 	isLedgerSnapshot,
 } from '../../../../src/core/ledgers/validators.js'
 import { createLedger, isLedgerError, LEDGER_QUESTIONS, ledgerSnapshotContract } from '@src/core'
 import { captureError } from '@orkestrel/test'
 import {
+	buildLedgerFinding,
 	buildLedgerOptions,
 	createScriptedProvider,
 	LEDGER_SNAPSHOT_SEED,
 	createInvalidLedgerSnapshotCases,
 	serveLedgerHistory,
 } from '../../../setup.js'
+
+describe('isLedgerFinding', () => {
+	const lookupArgs = { account: 'BW-20931' }
+	const owner = { id: 'BW-20931', names: ['Brightwater Studio'] }
+
+	it('accepts a finding with a result, with none, and with targets', () => {
+		expect(
+			isLedgerFinding(
+				buildLedgerFinding('result', 'lookup', lookupArgs, 'text', {
+					ids: ['BW-20931'],
+					owners: [owner],
+				}),
+			),
+		).toBe(true)
+		expect(isLedgerFinding(buildLedgerFinding('result', 'lookup', lookupArgs, 'No record'))).toBe(
+			true,
+		)
+		expect(
+			isLedgerFinding({
+				...buildLedgerFinding('result', 'lookup', lookupArgs, 'text'),
+				targets: ['BW-20931'],
+			}),
+		).toBe(true)
+	})
+
+	it.each([
+		['a missing id', { name: 'lookup', arguments: {}, text: 't', result: undefined }],
+		['a non-string name', { id: 'r', name: 1, arguments: {}, text: 't', result: undefined }],
+		['arguments that are not a record', { id: 'r', name: 'l', arguments: [], text: 't' }],
+		[
+			'targets that are not strings',
+			{ id: 'r', name: 'l', arguments: {}, text: 't', targets: [1] },
+		],
+		[
+			'a result that is not a record',
+			{ id: 'r', name: 'l', arguments: {}, text: 't', result: 'x' },
+		],
+		[
+			'ids that are not strings',
+			{ id: 'r', name: 'l', arguments: {}, text: 't', result: { ids: [7], owners: [] } },
+		],
+		[
+			'an owner without names',
+			{ id: 'r', name: 'l', arguments: {}, text: 't', result: { ids: [], owners: [{ id: 'a' }] } },
+		],
+		['null', null],
+	])('refuses %s', (_name, value) => {
+		expect(isLedgerFinding(value)).toBe(false)
+	})
+
+	it('refuses a hole in an owner list and in an owner name list', () => {
+		const owners: unknown[] = []
+		owners[1] = owner
+		const names: string[] = []
+		names[1] = 'Brightwater Studio'
+		expect(
+			isLedgerFinding({
+				id: 'r',
+				name: 'l',
+				arguments: {},
+				text: 't',
+				result: { ids: [], owners },
+			}),
+		).toBe(false)
+		expect(
+			isLedgerFinding({
+				id: 'r',
+				name: 'l',
+				arguments: {},
+				text: 't',
+				result: { ids: [], owners: [{ id: 'a', names }] },
+			}),
+		).toBe(false)
+	})
+})
 
 describe('isFraction', () => {
 	it('accepts its finite positive interval and refuses off-shape values', () => {

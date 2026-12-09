@@ -317,7 +317,7 @@ export function createAgentRunner(
 ): RunnerInterface<AgentJobInput, AgentResult> {
 	refuseOptionKeys(options, RUNNER_OPTION_KEYS, 'createAgentRunner', 'AgentRunnerOptions')
 	const { registry, partial = false } = options
-	const fanout = new AgentFanout(registry, partial)
+	const fanout = new AgentFanout(registry, { partial })
 	return createRunner<AgentJobInput, AgentResult>({
 		...extractQueueOptions(options),
 		handler: fanout.execute.bind(fanout),

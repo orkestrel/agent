@@ -1,4 +1,10 @@
-import type { ProviderDelta, ProviderResult, RelayFrame, RelayStreamOptions } from './types.js'
+import type {
+	ProviderDelta,
+	ProviderResult,
+	RelayFrame,
+	RelayStreamInterface,
+	RelayStreamOptions,
+} from './types.js'
 import type { ThinkingReplay } from '../types.js'
 import { refuseOptionKeys } from '@orkestrel/contract'
 import { RELAY_CONTENT_TYPE, RELAY_PROVIDER_MESSAGE, RELAY_STREAM_KEYS } from './constants.js'
@@ -26,7 +32,7 @@ import { stripThinking } from '../helpers.js'
  * }
  * ```
  */
-export class RelayStream {
+export class RelayStream implements RelayStreamInterface {
 	readonly #replay: ThinkingReplay
 	readonly #upstream = new AbortController()
 	readonly #encoder = new TextEncoder()

@@ -1,7 +1,16 @@
 import type { Message } from '../types.js'
-import type { LedgerIndex, LedgerLookupFinding, LedgerRegistry } from './types.js'
+import type {
+	LedgerIndex,
+	LedgerLookupFinding,
+	LedgerRegistry,
+	LedgerScanInput,
+	LedgerScanInterface,
+} from './types.js'
+import { arrayOf, isString, requiredOption, resolveOptionFields, setOf } from '@orkestrel/contract'
+import { isMessage } from '../conversations/validators.js'
 import { collectToolGroups } from '../helpers.js'
 import { buildLedgerIndex, collectRegistry } from './helpers.js'
+import { isLedgerFinding } from './validators.js'
 
 /**
  * Holds what one read of a ledger's conversation yields: the messages, the lookup findings, the
@@ -10,10 +19,23 @@ import { buildLedgerIndex, collectRegistry } from './helpers.js'
  * @remarks
  * A `Ledger` builds one scan for a selection or a `recall` call from the conversation's messages and
  * the lookup findings it read for them, and reads these values from the scan in place of reading the
- * conversation and the lookups again, so no public signature names this class. The scan computes
+ * conversation and the lookups again. The scan computes
  * every value when it is built, never changes one, and reads no lookup itself.
+ *
+ * @example
+ * ```ts
+ * import { LedgerScan } from '@orkestrel/agent'
+ *
+ * const scan = new LedgerScan({
+ * 	messages: [{ id: 'm1', role: 'user', content: 'Check order LH-81660.' }],
+ * 	findings: [],
+ * 	requests: new Set(['m1']),
+ * })
+ * scan.first // 0
+ * scan.position('m1') // 0
+ * ```
  */
-export class LedgerScan {
+export class LedgerScan implements LedgerScanInterface {
 	readonly #messages: readonly Message[]
 	readonly #findings: readonly LedgerLookupFinding[]
 	readonly #lookups: ReadonlyMap<string, LedgerLookupFinding>
@@ -26,16 +48,25 @@ export class LedgerScan {
 	/**
 	 * Computes the scan's values from one read of the conversation.
 	 *
-	 * @param messages - The conversation's messages as the read returned them
-	 * @param findings - The lookup findings of those messages, in conversation order
-	 * @param requests - The ids of the ledger's request messages
-	 * @throws {TypeError} Thrown when a finding's owner list or an owner's name list holds a hole
+	 * @remarks
+	 * The input resolves through `resolveOptionFields`, so each member keeps the identity the caller
+	 * passed, and a member that fails its guard refuses before the scan builds anything.
+	 *
+	 * @param input - The {@link LedgerScanInput}: the conversation's messages as the read returned them, the lookup findings of those messages in conversation order, and the ids of the ledger's request messages
+	 * @throws {ContractError} Thrown when `input` is not a record, lacks `messages`, `findings`, or `requests`, holds an undeclared key, holds messages that are not a dense list of messages, holds findings that are not a dense list of well-formed findings (an owner list or an owner's name list with a hole included), or holds requests that are not a set of strings
 	 */
-	constructor(
-		messages: readonly Message[],
-		findings: readonly LedgerLookupFinding[],
-		requests: ReadonlySet<string>,
-	) {
+	constructor(input: LedgerScanInput) {
+		const { messages, findings, requests } = resolveOptionFields(
+			input,
+			{
+				messages: requiredOption(arrayOf(isMessage), { limit: 'a dense list of messages' }),
+				findings: requiredOption(arrayOf(isLedgerFinding), {
+					limit: 'a dense list of well-formed lookup findings',
+				}),
+				requests: requiredOption(setOf(isString), { limit: 'a set of request ids' }),
+			},
+			{ door: 'LedgerScan' },
+		)
 		this.#messages = messages
 		this.#findings = findings
 		this.#lookups = new Map(findings.map((finding) => [finding.id, finding]))

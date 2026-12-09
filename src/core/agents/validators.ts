@@ -2,10 +2,12 @@ import type {
 	AgentBuiltin,
 	AgentCaller,
 	AgentDelegate,
+	AgentDelegateHandler,
 	AuthorityDecision,
 	AuthorityOutcome,
 	AuthorityVerdict,
 } from './types.js'
+import type { AgentContextInterface } from '../contexts/types.js'
 import {
 	arrayOf,
 	holds,
@@ -20,6 +22,7 @@ import {
 } from '@orkestrel/contract'
 import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import { SCOPE_FILTER_KEYS } from '../contexts/constants.js'
+import { isScope } from '../contexts/validators.js'
 import { isPositiveSafeInteger } from '../validators.js'
 import { AGENT_DELEGATE_KEYS, ARGUMENT_BLANK_PATTERN } from './constants.js'
 
@@ -194,6 +197,65 @@ export function isAgentDelegate(value: unknown): value is AgentDelegate {
 		if (think !== undefined && !isBoolean(think) && !isFunction(think)) return false
 		return true
 	})
+}
+
+/**
+ * Checks whether a value carries the {@link AgentContextInterface} members a run reads: a `tools`,
+ * `skills`, `memos`, and `workspaces` manager with the methods the run calls, and a `scope` that is
+ * `undefined` or a scope; total.
+ *
+ * @remarks
+ * It checks each member as its declared type and admits unknown members and class instances, so any
+ * implementation the interface admits passes; it never calls a method. An unreadable member or revoked
+ * `Proxy` returns false rather than throw.
+ *
+ * @param value - The unknown context candidate
+ * @returns True if the value carries the context members a run reads; false otherwise
+ *
+ * @example
+ * ```ts
+ * isAgentContext(createAgent(provider).context) // true
+ * isAgentContext({ tools: {} }) // false
+ * ```
+ */
+export function isAgentContext(value: unknown): value is AgentContextInterface {
+	return holds(() => {
+		if (!isObject(value)) return false
+		const managers: ReadonlyArray<readonly [string, readonly string[]]> = [
+			['tools', ['tool', 'definitions', 'execute']],
+			['skills', ['skill', 'skills']],
+			['memos', ['memo', 'memos', 'add']],
+			['workspaces', ['workspaces']],
+		]
+		const scope = Reflect.get(value, 'scope')
+		return (
+			managers.every(([key, names]) => {
+				const manager = Reflect.get(value, key)
+				return isObject(manager) && names.every((name) => isFunction(Reflect.get(manager, name)))
+			}) &&
+			(scope === undefined || isScope(scope))
+		)
+	})
+}
+
+/**
+ * Checks whether a value is an {@link AgentDelegateHandler}: a function; total.
+ *
+ * @remarks
+ * A function carries no declared parameter list a guard can read, so the check holds for any function
+ * and never calls it.
+ *
+ * @param value - The unknown handler candidate
+ * @returns True if the value is a function; false otherwise
+ *
+ * @example
+ * ```ts
+ * isAgentDelegateHandler(async () => 'done') // true
+ * isAgentDelegateHandler('done') // false
+ * ```
+ */
+export function isAgentDelegateHandler(value: unknown): value is AgentDelegateHandler {
+	return isFunction(value)
 }
 
 /**

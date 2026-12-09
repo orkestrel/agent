@@ -1,4 +1,4 @@
-import type { LedgerQuestion, LedgerSnapshot } from './types.js'
+import type { LedgerLookupFinding, LedgerQuestion, LedgerSnapshot } from './types.js'
 import { arrayOf, holds, isFiniteNumber, isRecord, isString } from '@orkestrel/contract'
 import { LEDGER_CATEGORIES } from './constants.js'
 import { isConversationSnapshot } from '../conversations/validators.js'
@@ -103,5 +103,40 @@ export function isLedgerSnapshot(value: unknown): value is LedgerSnapshot {
 			notes.every((id) => roles.get(id) === 'user') &&
 			failures.every((id) => roles.get(id) === 'tool')
 		)
+	})
+}
+
+/**
+ * Checks whether a value is a {@link LedgerLookupFinding}: a record with a string `id`, `name`, and
+ * `text`, a record of `arguments`, and a `result` that is `undefined` or holds a dense list of string
+ * `ids` and a dense list of owners, each with a string `id` and a dense list of string `names`;
+ * total.
+ *
+ * @remarks
+ * A hole in an owner list or in an owner's names, which would otherwise surface as a `TypeError` where
+ * the registry is built, returns false. `targets`, when present, must be a dense list of strings.
+ * Unreadable members and revoked proxies return false.
+ *
+ * @param value - The value to inspect
+ * @returns True if the value is a well-formed lookup finding; false otherwise
+ * @example
+ * ```ts
+ * isLedgerFinding({ id: 'm1', name: 'lookup', arguments: {}, text: 'No record', result: undefined }) // true
+ * isLedgerFinding({ id: 'm1', name: 'lookup', arguments: {}, text: 'x', result: { ids: [7], owners: [] } }) // false
+ * ```
+ */
+export function isLedgerFinding(value: unknown): value is LedgerLookupFinding {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const { id, name, text, result, targets } = value
+		if (!isString(id) || !isString(name) || !isString(text) || !isRecord(value.arguments))
+			return false
+		if (targets !== undefined && !arrayOf(isString)(targets)) return false
+		if (result === undefined) return true
+		if (!isRecord(result)) return false
+		const isOwner = arrayOf((owner: unknown) => {
+			return isRecord(owner) && isString(owner.id) && arrayOf(isString)(owner.names)
+		})
+		return arrayOf(isString)(result.ids) && isOwner(result.owners)
 	})
 }

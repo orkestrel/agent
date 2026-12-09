@@ -1,5 +1,12 @@
-import type { AgentJobInput, AgentRegistryInterface, AgentResult } from './types.js'
+import type {
+	AgentFanoutInterface,
+	AgentFanoutOptions,
+	AgentJobInput,
+	AgentRegistryInterface,
+	AgentResult,
+} from './types.js'
 import type { ControllerInterface } from '@orkestrel/workflow'
+import { defaultOption, isBoolean, resolveOptionFields } from '@orkestrel/contract'
 import { JOB_REFUSAL_PREFIX } from './constants.js'
 import { AgentError } from './errors.js'
 import { scanJobTree, settleAgentJob } from './helpers.js'
@@ -34,14 +41,14 @@ import { scanJobTree, settleAgentJob } from './helpers.js'
  * import { createRunner } from '@orkestrel/workflow'
  *
  * declare const provider: ProviderInterface // any concrete implementation supplied by the host app
- * const fanout = new AgentFanout(createAgentRegistry({ providers: { main: provider } }), false)
+ * const fanout = new AgentFanout(createAgentRegistry({ providers: { main: provider } }), { partial: false })
  * const runner = createRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
  * const child: AgentJobInput = { provider: 'main', messages: [{ role: 'user', content: 'child' }] }
  * const parent: AgentJobInput = { ...child, messages: [{ role: 'user', content: 'parent' }], children: [child] }
  * const results = await runner.execute([parent]) // the parent's result, then the child's
  * ```
  */
-export class AgentFanout {
+export class AgentFanout implements AgentFanoutInterface {
 	readonly #registry: AgentRegistryInterface
 	readonly #partial: boolean
 	// The ids of the units whose children this runner already spawned. Copy-on-write, and never
@@ -49,14 +56,20 @@ export class AgentFanout {
 	#spawned: ReadonlySet<string> = new Set<string>()
 
 	/**
-	 * Creates the fan-out for one runner over a registry and a partial policy.
+	 * Creates the fan-out for one runner over a registry and its options.
 	 *
 	 * @param registry - The registry that rehydrates each serializable job
-	 * @param partial - The partial policy. If `true`, a partial result resolves; if `false`, it throws an `AgentJobError`
+	 * @param options - The {@link AgentFanoutOptions}; `partial` sets the partial policy. Default: `partial` is `false`, so a partial result throws an `AgentJobError`
+	 * @throws {ContractError} Thrown when `options` is not a record, holds an undeclared key, or holds a `partial` that is not a boolean
 	 */
-	constructor(registry: AgentRegistryInterface, partial: boolean) {
+	constructor(registry: AgentRegistryInterface, options?: AgentFanoutOptions) {
+		const resolved = resolveOptionFields(
+			options,
+			{ partial: defaultOption(isBoolean, false) },
+			{ door: 'AgentFanout' },
+		)
 		this.#registry = registry
-		this.#partial = partial
+		this.#partial = resolved.partial
 	}
 
 	/**

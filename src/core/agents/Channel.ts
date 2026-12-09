@@ -1,4 +1,4 @@
-import type { ChannelInterface } from './types.js'
+import type { ChannelCellInterface, ChannelInterface } from './types.js'
 import { ChannelCell } from './ChannelCell.js'
 
 /**
@@ -35,8 +35,8 @@ import { ChannelCell } from './ChannelCell.js'
  * ```
  */
 export class Channel<T> implements ChannelInterface<T> {
-	#head: ChannelCell<T> | undefined
-	#tail: ChannelCell<T> | undefined
+	#head: ChannelCellInterface<T> | undefined
+	#tail: ChannelCellInterface<T> | undefined
 	#waiting: ReadonlyArray<() => void> = []
 	#closed = false
 	#failure: { error: unknown } | undefined

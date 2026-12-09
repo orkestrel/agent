@@ -1,16 +1,18 @@
 import type { ToolResult } from '@orkestrel/tool'
 import { describe, expect, it } from 'vitest'
-import { createRecorder } from '@orkestrel/test'
+import { isContractError } from '@orkestrel/contract'
+import { captureError, createRecorder } from '@orkestrel/test'
 import { createToolManager } from '@orkestrel/tool'
 import {
+	AgentRun,
 	BUILTIN_LIMITS,
 	BUILTIN_NOTES,
 	collectBuiltinDefinitions,
 	createAgentContext,
 	createConversation,
 	createScope,
+	isAgentError,
 } from '@src/core'
-import { AgentRun } from '../../../../src/core/agents/AgentRun.js'
 import {
 	BUILTIN_NAMES,
 	createRecordedTool,
@@ -26,7 +28,7 @@ describe('AgentRun — the run reads its own tool for a built-in name', () => {
 		const context = createAgentContext({ tools: createToolManager() })
 		const echo = createRecordedTool('echo', executed)
 		context.tools.add(echo)
-		const run = new AgentRun(context, createConversation(), undefined, undefined, ['load'])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: ['load'] })
 		const own = run.tool('load')
 		context.tools.add(createRecordedTool('load', executed))
 
@@ -55,7 +57,11 @@ describe('AgentRun — observe', () => {
 		const executed = createRecorder<[Readonly<Record<string, unknown>>]>()
 		const context = createAgentContext()
 		context.tools.add([createRecordedTool('echo', executed)])
-		const run = new AgentRun(context, createConversation(), undefined, undefined, BUILTIN_NAMES)
+		const run = new AgentRun({
+			context,
+			conversation: createConversation(),
+			builtins: BUILTIN_NAMES,
+		})
 		context.tools.add(createRecordedTool('memo', executed))
 
 		run.observe()
@@ -91,13 +97,11 @@ describe('AgentRun — observe', () => {
 		const context = createAgentContext()
 		context.skills.add({ name: 'billing', description: 'Billing', content: 'B', tools: ['refund'] })
 		// The conversation records a load of billing, so the head shows it.
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createStoredConversation(DISCLOSURE_LOAD_BILLING),
-			undefined,
-			undefined,
-			['load', 'unload'],
-		)
+			conversation: createStoredConversation(DISCLOSURE_LOAD_BILLING),
+			builtins: ['load', 'unload'],
+		})
 		const selection = { messages: [], judgments: [] }
 
 		expect(run.observe()).toBe(true)
@@ -135,7 +139,7 @@ describe('AgentRun — observe', () => {
 		north.write('secret.md', 'The vault code is 7731.')
 		const south = context.workspaces.add({ id: 'south' })
 		context.apply(createScope({ name: 'desk', files: ['notes.md', 'draft.md'] }))
-		const run = new AgentRun(context, createConversation(), undefined, undefined, [])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: [] })
 		const selection = { messages: [], judgments: [] }
 
 		expect(run.observe()).toBe(true)
@@ -173,7 +177,7 @@ describe('AgentRun — the built-in handlers', () => {
 			{ name: 'billing', description: 'Billing', content: 'B' },
 			{ name: 'claims', description: 'Claims', content: 'C' },
 		])
-		const run = new AgentRun(context, createConversation(), undefined, undefined, ['load'])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: ['load'] })
 		const results = await Promise.all(
 			['ghost', 'billing', ' ', 'claims'].map((skill) =>
 				run.execute(createToolCall({ id: skill, name: 'load', arguments: { skill } }), { signal }),
@@ -196,7 +200,7 @@ describe('AgentRun — the built-in handlers', () => {
 			(_, index) => `skill${index}`,
 		)
 		context.skills.add(names.map((name) => ({ name, description: name, content: name })))
-		const run = new AgentRun(context, createConversation(), undefined, undefined, ['load'])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: ['load'] })
 		const result = await run.execute(
 			createToolCall({ name: 'load', arguments: { skill: 'ghost' } }),
 			{ signal },
@@ -216,13 +220,11 @@ describe('AgentRun — the built-in handlers', () => {
 			{ name: 'claims', description: 'Claims', content: 'C' },
 			{ name: 'audit', description: 'Audit', content: 'A' },
 		])
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createStoredConversation(DISCLOSURE_RELOADED.messages),
-			undefined,
-			undefined,
-			['load', 'unload'],
-		)
+			conversation: createStoredConversation(DISCLOSURE_RELOADED.messages),
+			builtins: ['load', 'unload'],
+		})
 		const [audit, claims] = await Promise.all(
 			['audit', 'claims'].map((skill) =>
 				run.execute(createToolCall({ name: 'unload', arguments: { skill } }), { signal }),
@@ -241,7 +243,7 @@ describe('AgentRun — the built-in handlers', () => {
 			{ name: 'pref', description: 'Contact preference', content: 'Email.' },
 			{ name: 'secret', description: 'Hidden', content: 'Hidden.' },
 		])
-		const run = new AgentRun(context, createConversation(), undefined, undefined, ['memo'])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: ['memo'] })
 		const results = await Promise.all(
 			['pref', 'secret', 'ghost', ' '].map((name) =>
 				run.execute(createToolCall({ name: 'memo', arguments: { name } }), { signal }),
@@ -265,7 +267,7 @@ describe('AgentRun — the built-in handlers', () => {
 			origin: { conversation: 'another' },
 		})
 		const conversation = createConversation({ id: 'thread' })
-		const run = new AgentRun(context, conversation, undefined, undefined, ['remember'])
+		const run = new AgentRun({ context, conversation, builtins: ['remember'] })
 		// Each write's result, in the order the writes ran.
 		const results: ToolResult[] = []
 		for (const [name, description] of [
@@ -311,10 +313,11 @@ describe('AgentRun — the built-in handlers', () => {
 	it('refuses remember and switch while the ceiling defines no list for them', async () => {
 		const context = createAgentContext()
 		context.workspaces.add({ id: 'north' })
-		const run = new AgentRun(context, createConversation(), undefined, undefined, [
-			'remember',
-			'switch',
-		])
+		const run = new AgentRun({
+			context,
+			conversation: createConversation(),
+			builtins: ['remember', 'switch'],
+		})
 		const [remembered, switched] = await Promise.all([
 			run.execute(
 				createToolCall({
@@ -338,7 +341,7 @@ describe('AgentRun — the built-in handlers', () => {
 		context.workspaces.add({ id: 'north' })
 		context.workspaces.add({ id: 'south' })
 		context.workspaces.add({ id: 'west' })
-		const run = new AgentRun(context, createConversation(), undefined, undefined, ['switch'])
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: ['switch'] })
 		const results = await Promise.all(
 			['south', 'west', 'east', ' '].map((workspace) =>
 				run.execute(createToolCall({ name: 'switch', arguments: { workspace } }), { signal }),
@@ -357,13 +360,12 @@ describe('AgentRun — the built-in handlers', () => {
 		const context = createAgentContext()
 		context.skills.add({ name: 'billing', description: 'Billing', content: 'B' })
 		context.memos.add({ name: 'pref', description: 'Pref', content: 'Email.' })
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createConversation(),
-			createScope({ name: 'run', memos: ['pref'], workspaces: [] }),
-			undefined,
-			BUILTIN_NAMES,
-		)
+			conversation: createConversation(),
+			scope: createScope({ name: 'run', memos: ['pref'], workspaces: [] }),
+			builtins: BUILTIN_NAMES,
+		})
 		run.observe()
 		context.apply(createScope({ name: 'narrow', skills: [], memos: [] }))
 		const [load, memo] = await Promise.all([
@@ -389,13 +391,12 @@ describe('AgentRun — unload of a loaded skill (claim C.5)', () => {
 			{ name: 'claims', description: 'Claims', content: 'C' },
 		])
 		context.workspaces.add({ id: 'north' })
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createStoredConversation(DISCLOSURE_RELOADED.messages),
-			undefined,
-			'north',
-			['load', 'unload'],
-		)
+			conversation: createStoredConversation(DISCLOSURE_RELOADED.messages),
+			workspace: 'north',
+			builtins: ['load', 'unload'],
+		})
 		const signal = new AbortController().signal
 		const results = await Promise.all(
 			['billing', 'claims'].map((skill) =>
@@ -414,18 +415,16 @@ describe('AgentRun — delegate tools, calls cap, and abort containment (K1b, Q7
 	it('advertises each delegate with untrusted annotation and enforces the calls cap after argument validation', async () => {
 		const context = createAgentContext()
 		const runner = createRecorder<[string, string]>()
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createConversation(),
-			undefined,
-			undefined,
-			[],
-			[{ name: 'researcher', description: 'Check facts.', scope: {}, calls: 1 }],
-			async (spec, _call, task) => {
+			conversation: createConversation(),
+			builtins: [],
+			delegates: [{ name: 'researcher', description: 'Check facts.', scope: {}, calls: 1 }],
+			handler: async (spec, _call, task) => {
 				runner.handler(spec.name, task)
 				return `answer:${task}`
 			},
-		)
+		})
 		run.observe()
 		const advertised = run.advertised.find((definition) => definition.name === 'researcher')
 		expect(advertised?.description).toBe('Check facts.')
@@ -469,18 +468,16 @@ describe('AgentRun — delegate tools, calls cap, and abort containment (K1b, Q7
 	it('turns a delegate throw into a failed result and enters no handler on an aborted signal (K1b)', async () => {
 		const context = createAgentContext()
 		const entered = createRecorder<[string]>()
-		const run = new AgentRun(
+		const run = new AgentRun({
 			context,
-			createConversation(),
-			undefined,
-			undefined,
-			[],
-			[{ name: 'worker', description: 'Run a task.', scope: {}, calls: 2 }],
-			async (_spec, _call, task) => {
+			conversation: createConversation(),
+			builtins: [],
+			delegates: [{ name: 'worker', description: 'Run a task.', scope: {}, calls: 2 }],
+			handler: async (_spec, _call, task) => {
 				entered.handler(task)
 				throw new Error(BUILTIN_NOTES.stopped)
 			},
-		)
+		})
 		const live = new AbortController()
 		const failed = await run.execute(
 			createToolCall({ id: 'w1', name: 'worker', arguments: { task: 'Fail once.' } }),
@@ -506,5 +503,104 @@ describe('AgentRun — delegate tools, calls cap, and abort containment (K1b, Q7
 			error: 'cancelled',
 		})
 		expect(entered.calls).toEqual([['Fail once.']])
+	})
+})
+
+describe('AgentRun — a public input it checks itself', () => {
+	const researcher = { name: 'researcher', description: 'Check facts.', scope: {} }
+	const base = { context: createAgentContext(), conversation: createConversation() }
+
+	it.each([
+		['an input that is not a record', 7, 'structure'],
+		['an input with no builtins', { ...base }, 'structure'],
+		['an undeclared key', { ...base, builtins: [], runner: 'x' }, 'structure'],
+		['a context that is not an agent context', { ...base, context: {}, builtins: [] }, 'bound'],
+		[
+			'a conversation that is not a conversation',
+			{ ...base, conversation: {}, builtins: [] },
+			'bound',
+		],
+		['a scope that is not a scope', { ...base, scope: {}, builtins: [] }, 'bound'],
+		[
+			'delegates that are not an array',
+			{ ...base, delegates: 'researcher', builtins: [] },
+			'bound',
+		],
+		[
+			'a delegate with an undeclared key',
+			{ ...base, delegates: [{ ...researcher, extra: true }], builtins: [] },
+			'bound',
+		],
+		['a handler that is not a function', { ...base, handler: 'run', builtins: [] }, 'bound'],
+		['a workspace that is not a string', { ...base, workspace: 7, builtins: [] }, 'placement'],
+	])('refuses %s with a contract error before the run builds a tool', (_name, input, code) => {
+		const error = captureError(() => Reflect.construct(AgentRun, [input]))
+		expect(isContractError(error) && error.code).toBe(code)
+	})
+
+	it.each([
+		['builtins that are not an array', { builtins: 'load' }],
+		['a built-in name that is unknown', { builtins: ['open'] }],
+		['a built-in name listed twice', { builtins: ['load', 'load'] }],
+		['unload without load', { builtins: ['unload'] }],
+		['a delegate name listed twice', { builtins: [], delegates: [researcher, researcher] }],
+	])('refuses %s with the agent error construction gives', (_name, patch) => {
+		const error = captureError(() => Reflect.construct(AgentRun, [{ ...base, ...patch }]))
+		expect(isAgentError(error) && error.code).toBe('BUILTIN')
+	})
+
+	it('shadows a built-in or delegate name the host tool manager already holds', async () => {
+		const executed = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const delegated = createRecorder<[string, string]>()
+		const context = createAgentContext()
+		const hostMemo = createRecordedTool('memo', executed)
+		const hostResearcher = createRecordedTool('researcher', executed)
+		context.tools.add([hostMemo, hostResearcher])
+		const run = new AgentRun({
+			context,
+			conversation: createConversation(),
+			builtins: ['memo'],
+			delegates: [researcher],
+			handler: async (spec, _call, task) => {
+				delegated.handler(spec.name, task)
+				return `answer:${task}`
+			},
+		})
+		const signal = new AbortController().signal
+
+		expect(run.tool('memo')).not.toBe(hostMemo)
+		expect(run.tool('memo')?.name).toBe('memo')
+		expect(run.tool('researcher')).not.toBe(hostResearcher)
+		expect(run.tool('researcher')?.name).toBe('researcher')
+		const memo = await run.execute(
+			createToolCall({ id: 'm1', name: 'memo', arguments: { name: 'ghost' } }),
+			{
+				signal,
+			},
+		)
+		const delegate = await run.execute(
+			createToolCall({ id: 'r1', name: 'researcher', arguments: { task: 'Invoice 42' } }),
+			{ signal },
+		)
+		expect(memo.success).toBe(false)
+		expect(delegate).toMatchObject({ success: true, id: 'r1', name: 'researcher' })
+		expect(delegated.calls).toEqual([['researcher', 'Invoice 42']])
+		expect(executed.calls).toEqual([])
+	})
+
+	it('creates a run from the smallest valid input and from a full one', () => {
+		const minimal = new AgentRun({ ...base, builtins: [] })
+		expect([minimal.scope, minimal.delegates.size, minimal.length]).toEqual([undefined, 0, 0])
+		const scope = createScope({ name: 'run' })
+		const full = new AgentRun({
+			...base,
+			scope,
+			workspace: 'north',
+			builtins: ['load'],
+			delegates: [researcher],
+			handler: async () => 'done',
+		})
+		expect([full.scope, [...full.delegates]]).toEqual([scope, ['researcher']])
+		expect(full.tool('load')?.name).toBe('load')
 	})
 })

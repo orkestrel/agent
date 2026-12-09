@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ChannelCell } from '../../../../src/core/agents/ChannelCell.js'
+import { ChannelCell } from '@src/core'
 
 describe('ChannelCell', () => {
 	it('holds its value with no next cell', () => {

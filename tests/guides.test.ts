@@ -54,12 +54,7 @@ const MODULES = Object.freeze({ [PACKAGE_NAME]: 'src/core', '@src/core': 'src/co
  * intentional rather than forgotten, and the assertion that follows it fails when a name
  * here stops being stranded, so the list cannot rot.
  */
-const INTERNAL: readonly string[] = Object.freeze([
-	'class LedgerPass',
-	'class LedgerScan',
-	'class ChannelCell',
-	'class AgentRun',
-])
+const INTERNAL: readonly string[] = Object.freeze([])
 
 /** Supplies the lookup the ledger disclosure fence declares as `refund`, which its skill holds back. */
 const REFUND_LOOKUP: LedgerLookup = Object.freeze<LedgerLookup>({
@@ -4356,7 +4351,7 @@ await new GuideCommand({
 			const registry = barrel.createAgentRegistry({
 				providers: { main: createScriptedProvider([{ content: 'done' }]) },
 			})
-			const fanout = new AgentFanout(registry, false)
+			const fanout = new AgentFanout(registry, { partial: false })
 			const runnerHandler = fanout.execute.bind(fanout)
 			const results = await createRunner({ handler: runnerHandler }).execute([
 				{ provider: 'main', messages: [{ role: 'user', content: 'go' }] },
@@ -4369,7 +4364,7 @@ await new GuideCommand({
 			const provider = createScriptedProvider([{ content: 'parent' }, { content: 'child' }])
 			const fanout = new AgentFanout(
 				barrel.createAgentRegistry({ providers: { main: provider } }),
-				false,
+				{ partial: false },
 			)
 			const runner = createRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
 			const child: AgentJobInput = {

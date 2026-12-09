@@ -2,9 +2,13 @@ import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import { describe, expect, it } from 'vitest'
 import { createWorkspaceManager } from '@orkestrel/workspace'
 import {
+	createAgentContext,
+	createScope,
 	isAgentBuiltin,
 	isAgentCaller,
+	isAgentContext,
 	isAgentDelegate,
+	isAgentDelegateHandler,
 	isAuthorityDecision,
 	isAuthorityOutcome,
 } from '@src/core'
@@ -124,6 +128,52 @@ describe('isAgentCaller (claims A.6 and F.3)', () => {
 		for (const [index, value] of createHostileValues().entries()) {
 			expect(() => isAgentCaller(value), `hostile value ${index}`).not.toThrow()
 			expect(isAgentCaller(value), `hostile value ${index}`).toBe(false)
+		}
+	})
+})
+
+describe('isAgentContext', () => {
+	const context = createAgentContext()
+	const parts = {
+		tools: context.tools,
+		skills: context.skills,
+		memos: context.memos,
+		workspaces: context.workspaces,
+	}
+
+	it('accepts a real context, with and without a scope, and a structural one', () => {
+		expect(isAgentContext(context)).toBe(true)
+		expect(isAgentContext(createAgentContext({ scope: createScope({ name: 'host' }) }))).toBe(true)
+		expect(isAgentContext({ ...parts, scope: undefined })).toBe(true)
+		expect(isAgentContext(parts)).toBe(true)
+	})
+
+	it.each([
+		['an empty record', {}],
+		['a missing tools manager', { ...parts, tools: undefined }],
+		['a scope that is not a scope', { ...parts, scope: 'host' }],
+		['a tools manager without definitions', { ...parts, tools: { tool: context.tools.tool } }],
+		['a memos manager without add', { ...parts, memos: { memo: context.memos.memo, memos: [] } }],
+		['null', null],
+		['a string', 'context'],
+	])('refuses %s', (_name, value) => {
+		expect(isAgentContext(value)).toBe(false)
+	})
+
+	it('returns false, never throws, for every hostile value', () => {
+		for (const [index, value] of createHostileValues().entries()) {
+			expect(() => isAgentContext(value), `hostile value ${index}`).not.toThrow()
+			expect(isAgentContext(value), `hostile value ${index}`).toBe(false)
+		}
+	})
+})
+
+describe('isAgentDelegateHandler', () => {
+	it('accepts any function and refuses every other value', () => {
+		expect(isAgentDelegateHandler(async () => 'done')).toBe(true)
+		expect(isAgentDelegateHandler(() => undefined)).toBe(true)
+		for (const value of ['done', 7, null, undefined, {}, []]) {
+			expect(isAgentDelegateHandler(value)).toBe(false)
 		}
 	})
 })

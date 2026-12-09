@@ -403,6 +403,12 @@ export interface RelayStreamOptions {
 	readonly signal: AbortSignal
 }
 
+/** Defines a relay response stream: the pull-driven response for one provider call. */
+export interface RelayStreamInterface {
+	/** Holds the pull-driven NDJSON response for the provider call. */
+	readonly response: Response
+}
+
 /** Configures a relay destination and an optional fresh parser factory. */
 export interface RelayProviderOptions extends ProviderOptions {
 	readonly url: string

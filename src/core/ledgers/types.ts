@@ -1467,3 +1467,123 @@ export type LedgerErrorCode =
 	| 'OVERFLOW'
 	/** Reports a call to a ledger after its `destroy` method ran, or after its host destroyed the emitter of its agent or of its conversation. */
 	| 'DESTROYED'
+
+/**
+ * Defines what one pass of a ledger request keeps: the selection its run adopted last, the
+ * conversation boundary its calls count additions from, its summed usage, its gauge calls, and the
+ * abort that ends its run.
+ *
+ * @remarks
+ * A usage or thinking record joins the last call observed before it, and one recorded before the
+ * first call joins none.
+ */
+export interface LedgerPassInterface {
+	/** Holds the selection the pass's run adopted last, or undefined before one. */
+	readonly selection: Selection | undefined
+	/** Holds the conversation length at the pass's start or at its last adopted selection. */
+	readonly boundary: number
+	/** Holds the summed usage of the pass's selections and calls, or undefined while none reported usage. */
+	readonly usage: TokenUsage | undefined
+	/** Holds the signal `abort` aborts. */
+	readonly signal: AbortSignal
+	/** Reports whether `abort` ended the pass. */
+	readonly aborted: boolean
+	/** Holds the latest call the pass observed, or undefined before one. */
+	readonly call: GaugeCall | undefined
+	/** Holds the conversation length when the call in flight started, or undefined before a call. */
+	readonly position: number | undefined
+	/** Holds each observed call with the last usage and thinking recorded after it, before the next call. */
+	readonly calls: readonly GaugeCall[]
+	/**
+	 * Records the selection the pass's run adopted and adds the usage it spent.
+	 *
+	 * @param selection - The selection the run built its prompt from
+	 * @param boundary - The conversation length when the run adopted it
+	 */
+	adopt(selection: Selection, boundary: number): void
+	/**
+	 * Starts a call, appending its record to the log.
+	 *
+	 * @param call - The call's estimate and advertised tool count
+	 * @param position - The conversation length when the call starts
+	 */
+	observe(call: GaugeCall, position: number): void
+	/**
+	 * Adds one call's reported usage to the pass's summed usage.
+	 *
+	 * @param usage - The usage the provider reported
+	 */
+	spend(usage: TokenUsage): void
+	/**
+	 * Appends a reported usage to the log, which joins the call observed last as its prompt and completion.
+	 *
+	 * @param usage - The usage the provider reported for the call
+	 */
+	bill(usage: TokenUsage): void
+	/**
+	 * Appends the thinking share to the log, which joins the call observed last.
+	 *
+	 * @param thinking - The completion tokens attributed to the call's thinking
+	 */
+	think(thinking: number): void
+	/** Aborts the pass's run through `signal`, with the reason `'stray'`; a later call changes nothing. */
+	abort(): void
+}
+
+/**
+ * Carries what one read of a ledger's conversation yields to a scan: the messages, the lookup
+ * findings of those messages, and the ids of the ledger's request messages.
+ *
+ * @remarks
+ * The ledger reads the conversation and the lookups once and hands the values here. The scan
+ * reads no lookup itself.
+ */
+export interface LedgerScanInput {
+	/** Holds the conversation's messages as the read returned them. */
+	readonly messages: readonly Message[]
+	/** Holds the lookup findings of those messages, in conversation order. */
+	readonly findings: readonly LedgerLookupFinding[]
+	/** Holds the ids of the ledger's request messages. */
+	readonly requests: ReadonlySet<string>
+}
+
+/**
+ * Defines what one read of a ledger's conversation yields: the messages, the lookup findings, the
+ * tool groups, the registry with its index, and each message's position.
+ *
+ * @remarks
+ * The scan computes every value when it is built and never changes one.
+ */
+export interface LedgerScanInterface {
+	/** Holds the conversation's messages in order. */
+	readonly messages: readonly Message[]
+	/** Holds one finding per successful lookup result, in conversation order. */
+	readonly findings: readonly LedgerLookupFinding[]
+	/** Holds the ids and owner names the findings named. */
+	readonly registry: LedgerRegistry
+	/** Holds the matching index built from the scan's registry. */
+	readonly index: LedgerIndex
+	/** Holds the position of the first request message, or undefined when no scanned message is a request. */
+	readonly first: number | undefined
+	/**
+	 * Reads the lookup finding of a tool message.
+	 *
+	 * @param id - The tool message's id
+	 * @returns The finding, or undefined when the message has no successful lookup finding
+	 */
+	finding(id: string): LedgerLookupFinding | undefined
+	/**
+	 * Reads the tool group that holds a message.
+	 *
+	 * @param id - The message's id
+	 * @returns The group, or undefined when no tool group holds the message
+	 */
+	group(id: string): readonly Message[] | undefined
+	/**
+	 * Reads a message's position among the scanned messages.
+	 *
+	 * @param id - The message's id
+	 * @returns The position, or undefined when the scan holds no message with that id
+	 */
+	position(id: string): number | undefined
+}

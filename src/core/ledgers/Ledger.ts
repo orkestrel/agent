@@ -1466,7 +1466,11 @@ export class Ledger implements LedgerInterface {
 
 	// Reads each lookup result of the messages once and holds the values a selection or a recall reads.
 	#scan(messages: readonly Message[]): LedgerScan {
-		return new LedgerScan(messages, this.#readLookups(messages), this.#requests)
+		return new LedgerScan({
+			messages,
+			findings: this.#readLookups(messages),
+			requests: this.#requests,
+		})
 	}
 
 	// Adds a scan to the registry, which a refusal on every add caps at one entry.

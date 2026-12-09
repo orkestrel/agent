@@ -1,4 +1,11 @@
-import type { AgentBuiltin, AgentCaller, AgentDelegate } from './types.js'
+import type {
+	AgentBuiltin,
+	AgentCaller,
+	AgentDelegate,
+	AgentDelegateHandler,
+	AgentRunInput,
+	AgentRunInterface,
+} from './types.js'
 import type {
 	AgentContextInterface,
 	AgentDisclosure,
@@ -17,14 +24,23 @@ import type {
 	ToolResult,
 } from '@orkestrel/tool'
 import type { FileInterface, WorkspaceInterface } from '@orkestrel/workspace'
-import { isString } from '@orkestrel/contract'
+import {
+	arrayOf,
+	isDefined,
+	isString,
+	optionalOption,
+	requiredOption,
+	resolveOptions,
+} from '@orkestrel/contract'
 import { createTool, createToolManager, ToolError } from '@orkestrel/tool'
 import {
 	createScope,
 	intersectFilters,
 	intersectKeys,
+	isScope,
 	resolveWorkspace,
 } from '../contexts/index.js'
+import { isConversation } from '../conversations/index.js'
 import { ARGUMENT_BLANK_PATTERN, BUILTIN_NOTES } from './constants.js'
 import { createBuiltinTool } from './factories.js'
 import {
@@ -34,9 +50,13 @@ import {
 	filterBuiltinCandidates,
 	matchesHeadLists,
 	matchesPlainLine,
+	requireBuiltins,
+	requireDelegates,
+	requireWorkspace,
 	resolveDisclosure,
 } from './helpers.js'
 import { delegateToolShape } from './shapers.js'
+import { isAgentContext, isAgentDelegate, isAgentDelegateHandler } from './validators.js'
 import { filterAllowList } from '../helpers.js'
 
 /**
@@ -44,14 +64,28 @@ import { filterAllowList } from '../helpers.js'
  * read, what it shows, what it advertises, and what the working head was built with.
  *
  * @remarks
- * `Agent` creates one per run, so no public signature names this class. The run's built-in tools
+ * `Agent` creates one per run. The run's built-in tools
  * live in a tool manager the run owns and never changes after construction, so a tool a host
  * registers under a built-in's name is never read: `tool` and `execute` answer a built-in's name
  * from the run's manager and every other name from the host's. Each handler reads the ceiling when
  * it runs, the context scope intersected with the run scope at that moment, never a turn's copy.
- * The `caller` each call receives reads the ceiling the same way, as the call starts.
+ * The `caller` each call receives reads the ceiling the same way, as the call starts. The
+ * constructor checks its {@link AgentRunInput} itself, giving the same structure, known-name,
+ * `unload`-requires-`load`, and uniqueness refusals an agent's construction gives, while
+ * shadowing any host tool held under a built-in or delegate name instead of refusing it.
+ *
+ * @example
+ * ```ts
+ * import { AgentRun, createAgent, createConversation } from '@orkestrel/agent'
+ * import type { ProviderInterface } from '@orkestrel/agent'
+ *
+ * declare const provider: ProviderInterface // any concrete implementation supplied by the host app
+ * const agent = createAgent(provider)
+ * const run = new AgentRun({ context: agent.context, conversation: createConversation(), builtins: [] })
+ * run.observe() // true: the working head is not built yet
+ * ```
  */
-export class AgentRun {
+export class AgentRun implements AgentRunInterface {
 	readonly #id: string
 	readonly #context: AgentContextInterface
 	readonly #conversation: ConversationInterface
@@ -62,9 +96,7 @@ export class AgentRun {
 	readonly #delegates: ReadonlySet<string>
 	readonly #counts = new Map<string, number>()
 	readonly #calls = new Map<ToolContext, ToolCall>()
-	readonly #runner:
-		| ((spec: AgentDelegate, call: ToolCall, task: string, signal: AbortSignal) => Promise<string>)
-		| undefined
+	readonly #handler: AgentDelegateHandler | undefined
 	readonly #tools: ToolManagerInterface
 	// The view the last `observe` resolved, read by the turn and by every build until the next one.
 	#ceiling: ScopeFilter = {}
@@ -94,43 +126,58 @@ export class AgentRun {
 	/**
 	 * Creates the run's own tools for the enabled built-ins and declared delegates.
 	 *
-	 * @param context - The agent's context
-	 * @param conversation - The conversation the run is bound to
-	 * @param scope - The run scope, or `undefined`
-	 * @param workspace - The workspace the run renders in place of the active one, already checked, or `undefined`
-	 * @param builtins - The enabled built-ins, already checked
-	 * @param delegates - The declared delegates, already checked and owned
-	 * @param runner - Runs one delegate call on the owning agent
+	 * @remarks
+	 * The input resolves through `resolveOptions`, so a missing member, an undeclared key, and a member
+	 * of the wrong type, a malformed delegate declaration included, refuse with a `ContractError`.
+	 * `builtins` then passes `requireBuiltins` and `delegates` passes `requireDelegates`, and
+	 * `workspace` passes `requireWorkspace`, so an unknown name, a repeated name, `unload` without
+	 * `load`, or an unsupported list refuses before the run builds a tool. The run checks structure,
+	 * known names, `unload` requiring `load`, and uniqueness only: a tool the context's tool manager
+	 * already holds under a built-in or delegate name, or registers after construction, never
+	 * refuses the run, and the run's own tool shadows it.
+	 *
+	 * @param input - The {@link AgentRunInput} the run is created over
+	 * @throws {ContractError} Thrown when the input is not a record, lacks `context`, `conversation`, or `builtins`, holds an undeclared key, holds a member of the wrong type, or names a `workspace` that is not a string
+	 * @throws {AgentError} Thrown with code `'BUILTIN'` when `builtins` is not an array of distinct built-in names, lists `unload` without `load`, or when `delegates` repeats a name
 	 */
-	constructor(
-		context: AgentContextInterface,
-		conversation: ConversationInterface,
-		scope: ScopeInterface | undefined,
-		workspace: string | undefined,
-		builtins: readonly AgentBuiltin[],
-		delegates: readonly AgentDelegate[] = [],
-		runner?: (
-			spec: AgentDelegate,
-			call: ToolCall,
-			task: string,
-			signal: AbortSignal,
-		) => Promise<string>,
-	) {
+	constructor(input: AgentRunInput) {
+		const resolved = resolveOptions(
+			input,
+			{
+				context: requiredOption(isAgentContext, { limit: 'an AgentContextInterface' }),
+				conversation: requiredOption(isConversation, { limit: 'a ConversationInterface' }),
+				scope: optionalOption(isScope, { limit: 'a ScopeInterface' }),
+				workspace: optionalOption(isDefined, { limit: 'a string' }),
+				builtins: requiredOption(isDefined, { limit: 'an array of built-in names' }),
+				delegates: optionalOption(arrayOf(isAgentDelegate), {
+					limit: 'a dense array of AgentDelegate declarations',
+				}),
+				handler: optionalOption(isAgentDelegateHandler, { limit: 'a function' }),
+			},
+			{
+				door: 'AgentRun',
+				compute: (options) => ({
+					enabled: requireBuiltins(options.builtins, { tool: () => undefined }),
+					declared: requireDelegates(options.delegates, { tool: () => undefined }),
+					placed: requireWorkspace(options.workspace),
+				}),
+			},
+		)
 		this.#id = crypto.randomUUID()
-		this.#context = context
-		this.#conversation = conversation
-		this.#scope = scope
-		this.#workspace = workspace
-		this.#enabled = builtins
-		this.#builtins = new Set(builtins)
-		this.#delegates = new Set(delegates.map((spec) => spec.name))
-		this.#runner = runner
+		this.#context = resolved.context
+		this.#conversation = resolved.conversation
+		this.#scope = resolved.scope
+		this.#workspace = resolved.placed
+		this.#enabled = resolved.enabled
+		this.#builtins = new Set(resolved.enabled)
+		this.#delegates = new Set(resolved.declared.map((spec) => spec.name))
+		this.#handler = resolved.handler
 		this.#tools = createToolManager()
 		this.#tools.add(
-			builtins.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
+			resolved.enabled.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
 		)
 		this.#tools.add(
-			delegates.map((spec) =>
+			resolved.declared.map((spec) =>
 				createTool({
 					name: spec.name,
 					description: spec.description,
@@ -423,8 +470,8 @@ export class AgentRun {
 		if (used >= (spec.calls ?? 1)) throw new Error(BUILTIN_NOTES.spent)
 		this.#counts.set(spec.name, used + 1)
 		const call = this.#calls.get(context)
-		if (call === undefined || this.#runner === undefined) throw new Error(BUILTIN_NOTES.stopped)
-		return this.#runner(spec, call, args.task, context.signal)
+		if (call === undefined || this.#handler === undefined) throw new Error(BUILTIN_NOTES.stopped)
+		return this.#handler(spec, call, args.task, context.signal)
 	}
 
 	// The ceiling at this moment: a narrowing made after the turn's decision refuses the call.
