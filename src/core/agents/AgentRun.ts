@@ -158,8 +158,8 @@ export class AgentRun implements AgentRunInterface {
 				door: 'AgentRun',
 				compute: (options) => ({
 					enabled: requireBuiltins(options.builtins, { tool: () => undefined }),
-					declared: requireDelegates(options.delegates, { tool: () => undefined }),
-					placed: requireWorkspace(options.workspace),
+					declared: requireDelegates(options.delegates, { tool: () => undefined }, 'AgentRun'),
+					placed: requireWorkspace(options.workspace, 'AgentRun'),
 				}),
 			},
 		)

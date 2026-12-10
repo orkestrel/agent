@@ -130,7 +130,7 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
 // `catch` branches on `error.code`, mirroring `ConversationError` in `conversations/errors.ts`.
 
 /**
- * Reports an `ask` on an authority that has no approver or that its approver refuses, an authority missing its fallback or a rule's verdict, tools set with no authority, a run sharing accounting or a conversation with a live run, a `limit` that is not a positive safe integer, a name absent from a registry pool, or a strict run's answer that fails its schema. Agent construction, the `stream` and `generate` methods, and registry accessors throw synchronously, before returning a handle or promise; a `'SCHEMA'` refusal rejects the run's `result` instead, and an `'APPROVER'` refusal rejects the promise the `ask` method of an `Authority` or the `ask` handler of an `Approver` returns. Await the call inside `try`/`catch` to catch it.
+ * Reports an `ask` on an authority that has no approver or that its approver refuses, an authority missing its fallback or a rule's verdict, tools set with no authority, a `builtins` or `delegates` list an agent or run cannot serve, a run sharing accounting or a conversation with a live run, a `limit` that is not a positive safe integer, a name absent from a registry pool, or a strict run's answer that fails its schema. Agent construction, the `stream` and `generate` methods, and registry accessors throw synchronously, before returning a handle or promise; a `'SCHEMA'` refusal rejects the run's `result` instead, and an `'APPROVER'` refusal rejects the promise the `ask` method of an `Authority` or the `ask` handler of an `Approver` returns. Await the call inside `try`/`catch` to catch it.
  *
  * @remarks
  * `'APPROVER'` reports an `ask` on an `Authority` built with no `ask` handler, or an ask an
@@ -140,9 +140,15 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
  * `'AUTHORITY'` reports an `Authority` built with no valid `fallback`, a rule with no valid `verdict`
  * (its `context` names the `rule` index), and an agent built with `tools` and no `authority`. Each
  * throws at construction, with the options a host passes to correct it in the message.
- * `'BUILTIN'` reports a `builtins` entry that is not a built-in or repeats one, `unload` enabled
- * without `load`, and a tool manager holding a tool under an enabled built-in's name, each thrown
- * at construction.
+ * `'BUILTIN'` reports a `builtins` or `delegates` list an `Agent`, a `Ledger`, or an `AgentRun`
+ * cannot serve, each thrown at construction: a `builtins` entry that is not a built-in or repeats
+ * one, `unload` enabled without `load`, a repeated delegate name, and, on an `Agent` or a `Ledger`,
+ * a tool manager holding a tool under an enabled built-in's or a delegate's name. On an `Agent` or
+ * a `Ledger`, a malformed `delegates` declaration refuses with `'BUILTIN'`, with these exceptions: an
+ * undeclared delegate or scope key uses `'structure'`, an invalid `provider` or `think` uses
+ * `'placement'`, and an invalid `limit` uses `'LIMIT'`. On an `AgentRun`, a malformed `delegates`
+ * list or entry refuses with a `'bound'` `ContractError`, so only a repeated delegate name reaches
+ * `'BUILTIN'`. A run built directly through `AgentRun` shadows a held tool rather than refusing it.
  * `'CONCURRENCY'` reports a run started while another run on the same agent is live, when the
  * run's effective `budget` or `allowance` is an instance a live run holds — the second run's
  * `start()` would replace that instance's signal and race its charges against the first run's — or
@@ -159,7 +165,7 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
  * Narrow a caught value with {@link isAgentError} and branch on `error.code`.
  */
 export class AgentError extends Error {
-	/** Names the machine-readable condition — `'APPROVER'`: an `ask` on an authority that has no approver, or one its approver refuses; `'AUTHORITY'`: an authority missing its fallback or a rule's verdict, or tools set with no authority; `'BUILTIN'`: a built-in list the agent cannot serve; `'CONCURRENCY'`: a run sharing accounting or a conversation with a live run; `'LIMIT'`: a `limit` that is not a positive safe integer; `'REGISTRY'`: a rehydration name absent from its registry pool; `'SCHEMA'`: a strict run's final answer that fails the run's schema. */
+	/** Names the machine-readable condition — `'APPROVER'`: an `ask` on an authority that has no approver, or one its approver refuses; `'AUTHORITY'`: an authority missing its fallback or a rule's verdict, or tools set with no authority; `'BUILTIN'`: a `builtins` or `delegates` list the agent or run cannot serve; `'CONCURRENCY'`: a run sharing accounting or a conversation with a live run; `'LIMIT'`: a `limit` that is not a positive safe integer; `'REGISTRY'`: a rehydration name absent from its registry pool; `'SCHEMA'`: a strict run's final answer that fails the run's schema. */
 	readonly code: AgentErrorCode
 	/** Holds the values that locate the failure, such as the `agent` id of a refused run, or `undefined` when none were supplied. */
 	readonly context: Readonly<Record<string, unknown>> | undefined

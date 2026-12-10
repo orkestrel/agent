@@ -2213,6 +2213,15 @@ describe('requireWorkspace', () => {
 	it('passes undefined through', () => {
 		expect(requireWorkspace(undefined)).toBeUndefined()
 	})
+
+	it.each([
+		['Agent', undefined, 'Agent: workspace must be a string'],
+		['Agent', 'Agent', 'Agent: workspace must be a string'],
+		['AgentRun', 'AgentRun', 'AgentRun: workspace must be a string'],
+	] as const)('names %s in the refusal when the door is %s', (_owner, door, message) => {
+		const error = captureError(() => requireWorkspace(7, door))
+		expect(isContractError(error) ? error.message : undefined).toBe(message)
+	})
 })
 
 describe('filterAdvertisedTools', () => {
@@ -2613,6 +2622,44 @@ describe('requireDelegates', () => {
 		])
 		expect(isContractError(badProvider) && badProvider.code === 'placement').toBe(true)
 	})
+
+	it.each([
+		['Agent', undefined],
+		['Agent', 'Agent'],
+		['AgentRun', 'AgentRun'],
+	] as const)(
+		'names the owner %s in its undeclared-key and provider refusals for door %s',
+		(owner, door) => {
+			const valid = { name: 'researcher', description: 'Check facts.', scope: {} }
+			const tools = createToolManager()
+			const strayDelegate = captureError(() =>
+				invokeUnchecked(undefined, requireDelegates, [[{ ...valid, window: 500 }], tools, door]),
+			)
+			const strayScope = captureError(() =>
+				invokeUnchecked(undefined, requireDelegates, [
+					[{ ...valid, scope: { unknown: ['a'] } }],
+					tools,
+					door,
+				]),
+			)
+			const badProvider = captureError(() =>
+				invokeUnchecked(undefined, requireDelegates, [
+					[{ ...valid, provider: { id: 'p', name: 'p', model: '' } }],
+					tools,
+					door,
+				]),
+			)
+			expect(isContractError(strayDelegate) ? strayDelegate.message : undefined).toMatch(
+				new RegExp(`^${owner}: unknown option "window"`),
+			)
+			expect(isContractError(strayScope) ? strayScope.message : undefined).toMatch(
+				new RegExp(`^${owner}: unknown option "unknown"`),
+			)
+			expect(isContractError(badProvider) ? badProvider.message : undefined).toMatch(
+				new RegExp(`^${owner}: delegate "researcher" provider must implement ProviderInterface`),
+			)
+		},
+	)
 })
 
 describe('inferStop — post-dispatch abort on a truncated tool turn (Q7.5)', () => {

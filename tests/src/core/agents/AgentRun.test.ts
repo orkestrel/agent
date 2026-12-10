@@ -538,6 +538,16 @@ describe('AgentRun — a public input it checks itself', () => {
 		expect(isContractError(error) && error.code).toBe(code)
 	})
 
+	it('names AgentRun, never Agent, in the workspace refusal', () => {
+		const error = captureError(() =>
+			Reflect.construct(AgentRun, [{ ...base, workspace: 7, builtins: [] }]),
+		)
+		expect(isContractError(error) && error.code).toBe('placement')
+		expect(isContractError(error) ? error.message : undefined).toBe(
+			'AgentRun: workspace must be a string',
+		)
+	})
+
 	it.each([
 		['builtins that are not an array', { builtins: 'load' }],
 		['a built-in name that is unknown', { builtins: ['open'] }],

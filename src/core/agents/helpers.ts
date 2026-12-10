@@ -1639,6 +1639,7 @@ export function requireBuiltins(
  *
  * @param value - The `delegates` option
  * @param tools - The host's tool manager
+ * @param door - The constructor the refusals name. Default: `'Agent'`
  * @returns The owned, frozen delegate declarations, in the order given
  * @throws {AgentError} Thrown when a declaration fails a delegate rule (`'BUILTIN'`) or `limit` rule (`'LIMIT'`)
  * @throws {ContractError} Thrown when a declaration or its scope carries an undeclared key (`'structure'`) or `provider` / `think` fails placement (`'placement'`)
@@ -1651,6 +1652,7 @@ export function requireBuiltins(
 export function requireDelegates(
 	value: readonly AgentDelegate[] | undefined,
 	tools: Pick<ToolManagerInterface, 'tool'>,
+	door: 'Agent' | 'AgentRun' = 'Agent',
 ): readonly AgentDelegate[] {
 	if (value === undefined) return Object.freeze([])
 	if (!isArray(value)) {
@@ -1664,7 +1666,7 @@ export function requireDelegates(
 				{ context: { index } },
 			)
 		}
-		refuseOptionKeys(entry, AGENT_DELEGATE_KEYS, 'Agent', 'AgentDelegate')
+		refuseOptionKeys(entry, AGENT_DELEGATE_KEYS, door, 'AgentDelegate')
 		const { name, description, scope, calls, provider, system, limit, timeout, budget, think } =
 			entry
 		if (
@@ -1691,7 +1693,7 @@ export function requireDelegates(
 				context: { delegate: name, path: 'scope' },
 			})
 		}
-		refuseOptionKeys(scope, SCOPE_FILTER_KEYS, 'Agent', 'ScopeFilter')
+		refuseOptionKeys(scope, SCOPE_FILTER_KEYS, door, 'ScopeFilter')
 		const listGuard = arrayOf(isString)
 		const instructions = scope.instructions
 		const skills = scope.skills
@@ -1733,7 +1735,7 @@ export function requireDelegates(
 				isFunction(Reflect.get(provider, 'stream'))
 			if (!validProvider) {
 				throw new ContractError(
-					`Agent: delegate ${preview(name)} provider must implement ProviderInterface`,
+					`${door}: delegate ${preview(name)} provider must implement ProviderInterface`,
 					{
 						code: 'placement',
 						context: {
@@ -1816,6 +1818,7 @@ export function requireDelegates(
  * `'string'`, and a preview of the refused value.
  *
  * @param value - The `workspace` option of an agent, a run, or a ledger's agent, or `undefined`
+ * @param door - The constructor the refusal names. Default: `'Agent'`
  * @returns The value unchanged
  * @throws {ContractError} Thrown when `value` is defined and is not a string (code `'placement'`)
  *
@@ -1825,9 +1828,12 @@ export function requireDelegates(
  * requireWorkspace(7) // throws ContractError ('placement')
  * ```
  */
-export function requireWorkspace(value: unknown): string | undefined {
+export function requireWorkspace(
+	value: unknown,
+	door: 'Agent' | 'AgentRun' = 'Agent',
+): string | undefined {
 	if (value === undefined || isString(value)) return value
-	throw new ContractError('Agent: workspace must be a string', {
+	throw new ContractError(`${door}: workspace must be a string`, {
 		code: 'placement',
 		context: { path: ['options', 'workspace'], limit: 'string', received: preview(value) },
 	})
