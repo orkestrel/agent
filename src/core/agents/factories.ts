@@ -43,7 +43,7 @@ import { builtinToolContracts } from './contracts.js'
  * `stream` exposes and leaves its live chunks undrained, so they can never diverge. Each turn is bounded by one cancel folded from
  * `signal` + `timeout` + `budget` + `allowance` (through `AbortSignal.any`) — any trip (or `abort()`)
  * commits a partial result (the stream's `result` resolves on a cancel, rejects only
- * on a genuine provider / tool error). The `scheduler` paces between turns; tool
+ * on a genuine provider / tool error). The `pacer` paces between turns; tool
  * iteration is capped at `limit`. Default: `DEFAULT_AGENT_LIMIT`. Tools are advertised
  * structurally through `context.tools.definitions()`. Two observation surfaces: the
  * {@link AgentChunk} stream (pull — per-token content, usage, `ask`, and `tool` chunks) and a typed `emitter` (push —
@@ -51,7 +51,7 @@ import { builtinToolContracts } from './contracts.js'
  *
  * @param provider - The {@link ProviderInterface} the loop drives each turn
  * @param options - Optional `system` / `tools` / `limit` / `timeout` / `budget` /
- *   `scheduler` / `signal` (see {@link AgentOptions})
+ *   `pacer` / `signal` (see {@link AgentOptions})
  * @returns A working {@link AgentInterface}
  * @throws {ContractError} Thrown when the provider's `model` is missing, not a string, or empty (code `'placement'`)
  *
@@ -175,11 +175,11 @@ export function createApprover(options?: ApproverOptions): ApproverInterface {
 }
 
 /**
- * Creates a registry of live providers, tools, authorities, and schedulers whose `build` method returns a seeded, signal-wired {@link AgentInterface} from a serializable job.
+ * Creates a registry of live providers, tools, authorities, and pacers whose `build` method returns a seeded, signal-wired {@link AgentInterface} from a serializable job.
  *
  * @remarks
- * `providers` is required; `tools` / `authorities` / `schedulers` are optional pools.
- * The accessors (`provider` / `tool` / `authority` / `scheduler`) throw an
+ * `providers` is required; `tools` / `authorities` / `pacers` are optional pools.
+ * The accessors (`provider` / `tool` / `authority` / `pacer`) throw an
  * {@link import('./errors.js').AgentError} carrying `code: 'REGISTRY'` and the message
  * `unknown <category>: <name>` on an unregistered name — a misconfigured or crash-restored
  * job fails loudly rather than running with a missing dependency. `build(input, signal)`

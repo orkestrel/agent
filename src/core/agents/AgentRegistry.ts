@@ -25,17 +25,17 @@ import { collectJobRefusals, requireEntry } from './helpers.js'
 
 /**
  * Makes a durable, JSON-serializable {@link AgentJobInput} runnable — holds the named pools of
- * live, non-serializable pieces (providers, tools, authorities, schedulers), throws on a name
+ * live, non-serializable pieces (providers, tools, authorities, pacers), throws on a name
  * absent from its pool, and its `build` method returns a seeded, signal-wired {@link Agent} from a job's names and
  * data.
  *
  * @remarks
  * - **Why it exists.** An `AgentJobInput` is serializable so it can survive a crash in a
  *   Queue's store; the live objects it needs (a provider with sockets, tools / rules /
- *   schedulers carrying functions) cannot serialize. The registry closes that gap:
+ *   pacers carrying functions) cannot serialize. The registry closes that gap:
  *   construct it once with the live pools, then a queue / runner handler calls `build`
  *   on each (possibly restored) job to get a ready agent.
- * - **Accessors throw on a miss.** `provider` / `tool` / `authority` / `scheduler` resolve a
+ * - **Accessors throw on a miss.** `provider` / `tool` / `authority` / `pacer` resolve a
  *   name against their pool and throw an {@link AgentError} carrying `code: 'REGISTRY'` and
  *   the message `unknown <category>: <name>` when it is absent — an unknown name in a
  *   rehydrated job is a programmer / config error that must fail loudly at build time, never
@@ -46,7 +46,7 @@ import { collectJobRefusals, requireEntry } from './helpers.js'
  *   refuses, and a built-in the job's `tools` also name. Then resolve the job's `provider`;
  *   assemble a fresh {@link ToolManager} from the `tools` names; rebuild the token `budget` from
  *   its ceiling (`createTokenBudget({ max })`); resolve the optional `authority` /
- *   `scheduler` names; construct the {@link Agent} with `system` / `limit` / `timeout` /
+ *   `pacer` names; construct the {@link Agent} with `system` / `limit` / `timeout` /
  *   the threaded `signal`; seed its context with the job's `messages`; return it. The
  *   `signal` is the queue attempt's / runner unit's cancel, so a bounded abort propagates
  *   into the agent (which commits a partial — the job's `partial` policy then
@@ -70,7 +70,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 	readonly #providers: ReadonlyMap<string, ProviderInterface>
 	readonly #tools: ReadonlyMap<string, ToolInterface>
 	readonly #authorities: ReadonlyMap<string, AuthorityInterface>
-	readonly #schedulers: ReadonlyMap<string, FlowPacerInterface>
+	readonly #pacers: ReadonlyMap<string, FlowPacerInterface>
 	readonly #store: ConversationStoreInterface | undefined
 	readonly #skills: SkillManagerInterface | undefined
 	readonly #memos: MemoManagerInterface | undefined
@@ -81,7 +81,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 		this.#providers = new Map(Object.entries(options.providers))
 		this.#tools = new Map(Object.entries(options.tools ?? {}))
 		this.#authorities = new Map(Object.entries(options.authorities ?? {}))
-		this.#schedulers = new Map(Object.entries(options.schedulers ?? {}))
+		this.#pacers = new Map(Object.entries(options.pacers ?? {}))
 		this.#store = options.store
 		this.#skills = options.skills
 		this.#memos = options.memos
@@ -100,8 +100,8 @@ export class AgentRegistry implements AgentRegistryInterface {
 		return requireEntry(this.#authorities, 'authority', name)
 	}
 
-	scheduler(name: string): FlowPacerInterface {
-		return requireEntry(this.#schedulers, 'scheduler', name)
+	pacer(name: string): FlowPacerInterface {
+		return requireEntry(this.#pacers, 'pacer', name)
 	}
 
 	build(input: AgentJobInput, signal?: AbortSignal): AgentInterface {
@@ -134,7 +134,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 	}
 
 	// Assemble the AgentOptions for one job: a fresh ToolManager loaded from the named
-	// tools, the rebuilt token budget, the resolved authority / scheduler, plus the data
+	// tools, the rebuilt token budget, the resolved authority / pacer, plus the data
 	// fields and the threaded cancel. Optional fields are omitted (not set to `undefined`)
 	// so the Agent's `?? default` fallbacks behave exactly as for a hand-built agent. When
 	// the registry carries a conversation store, thread a fresh store-backed
@@ -154,7 +154,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 			...(input.timeout === undefined ? {} : { timeout: input.timeout }),
 			...(budget === undefined ? {} : { budget }),
 			...(input.authority === undefined ? {} : { authority: this.authority(input.authority) }),
-			...(input.scheduler === undefined ? {} : { scheduler: this.scheduler(input.scheduler) }),
+			...(input.pacer === undefined ? {} : { pacer: this.pacer(input.pacer) }),
 			...(this.#store === undefined
 				? {}
 				: { conversations: new ConversationManager({ store: this.#store }) }),

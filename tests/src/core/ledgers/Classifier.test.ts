@@ -49,12 +49,12 @@ import {
 	buildAttemptSummaries,
 	classifyLedgerPair,
 	CLASSIFIER_PINNED_ASKS,
-	createDeafScheduler,
-	createFailingScheduler,
-	createGatedScheduler,
+	createDeafPacer,
+	createFailingPacer,
+	createGatedPacer,
 	createLedgerJudge,
 	createPhraseJudge,
-	createRecordedScheduler,
+	createRecordedPacer,
 	LEDGER_DESK_THRESHOLDS,
 	LEDGER_REFUNDS_TOPIC,
 	RecordedTransport,
@@ -1667,12 +1667,12 @@ describe('Classifier', () => {
 			{ role: 'user', content: 'Refund AB-12 is 20.' },
 			{ role: 'user', content: 'Refund CD-34 is 30.' },
 		])
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		// The judge waits past a slice, so the second question opens with the slice spent.
 		const classifier = new Classifier(
 			buildClassifierOptions({
 				conversation,
-				scheduler,
+				pacer,
 				judge: createLedgerJudge(createRecorder(), async () => {
 					await waitForDelay(LEDGER_SLICE * 2)
 					return { model: 'partial', answers: {} }
@@ -1680,7 +1680,7 @@ describe('Classifier', () => {
 			}),
 		)
 		await classifier.classify(new Set(), new AbortController().signal)
-		expect(scheduler.yields).toBe(2)
+		expect(pacer.yields).toBe(2)
 	})
 
 	it('holds a live slice without a host turn', async () => {
@@ -1689,20 +1689,20 @@ describe('Classifier', () => {
 		conversation.judgments.add(
 			conversation.messages().map((message) => buildLedgerJudgment(message)),
 		)
-		const scheduler = createRecordedScheduler()
-		const classifier = new Classifier(buildClassifierOptions({ conversation, scheduler }))
+		const pacer = createRecordedPacer()
+		const classifier = new Classifier(buildClassifierOptions({ conversation, pacer }))
 		const result = await classifier.classify(new Set(), new AbortController().signal)
 		expect(result.attempts).toHaveLength(200)
-		expect(scheduler.yields).toBeGreaterThan(0)
-		expect(scheduler.yields).toBeLessThan(200)
+		expect(pacer.yields).toBeGreaterThan(0)
+		expect(pacer.yields).toBeLessThan(200)
 	})
 
-	it('takes a host turn on a real scheduler', async () => {
+	it('takes a host turn on a real pacer', async () => {
 		const conversation = createConversation()
 		const message = conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		conversation.judgments.add(buildLedgerJudgment(message))
 		const classifier = new Classifier(
-			buildClassifierOptions({ conversation, scheduler: createFlowPacer() }),
+			buildClassifierOptions({ conversation, pacer: createFlowPacer() }),
 		)
 		const fired = createRecorder<[]>()
 		setTimeout(fired.handler, 0)
@@ -1710,7 +1710,7 @@ describe('Classifier', () => {
 		expect(fired.count).toBe(1)
 	})
 
-	it('takes no host turn with no scheduler', async () => {
+	it('takes no host turn with no pacer', async () => {
 		const conversation = createConversation()
 		const message = conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		conversation.judgments.add(buildLedgerJudgment(message))
@@ -1729,7 +1729,7 @@ describe('Classifier', () => {
 		const phrase = createPhraseJudge([], ['Correction:'])
 		const plainAsked = createRecorder<readonly [key: string]>()
 		const pacedAsked = createRecorder<readonly [key: string]>()
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		const plain = new Classifier(
 			buildClassifierOptions({
 				conversation: createConversation({ snapshot }),
@@ -1752,12 +1752,12 @@ describe('Classifier', () => {
 				),
 				topics: [LEDGER_REFUNDS_TOPIC],
 				entities: (text) => extractLiterals(text).ids,
-				scheduler,
+				pacer,
 			}),
 		)
 		const unpaced = await plain.classify(new Set(), new AbortController().signal)
 		const stepped = await paced.classify(new Set(), new AbortController().signal)
-		expect(scheduler.yields).toBeGreaterThan(0)
+		expect(pacer.yields).toBeGreaterThan(0)
 		expect(plainAsked.count).toBeGreaterThan(0)
 		expect(pacedAsked.calls).toEqual(plainAsked.calls)
 		expect(summarizeAttempts(stepped.attempts)).toEqual(summarizeAttempts(unpaced.attempts))
@@ -1809,12 +1809,12 @@ describe('Classifier', () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()
-		const scheduler = createGatedScheduler(Promise.withResolvers<void>())
-		const classifier = new Classifier(buildClassifierOptions({ conversation, judge, scheduler }))
+		const pacer = createGatedPacer(Promise.withResolvers<void>())
+		const classifier = new Classifier(buildClassifierOptions({ conversation, judge, pacer }))
 		const caller = new AbortController()
 		const reason = new Error('stopped')
 		const pending = classifier.classify(new Set(), caller.signal)
-		await scheduler.reached
+		await pacer.reached
 		caller.abort(reason)
 		const result = await pending
 		expect(result.fault).toBe(reason)
@@ -1822,34 +1822,34 @@ describe('Classifier', () => {
 		expect(judge.requests).toEqual([])
 	})
 
-	it('ends on abort even when a scheduler ignores its signal', async () => {
+	it('ends on abort even when a pacer ignores its signal', async () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()
 		const gate = Promise.withResolvers<void>()
 		onTestFinished(() => gate.resolve())
-		const scheduler = createDeafScheduler(gate)
-		const classifier = new Classifier(buildClassifierOptions({ conversation, judge, scheduler }))
+		const pacer = createDeafPacer(gate)
+		const classifier = new Classifier(buildClassifierOptions({ conversation, judge, pacer }))
 		const caller = new AbortController()
 		const reason = new Error('stopped')
 		const pending = classifier.classify(new Set(), caller.signal)
-		await scheduler.reached
+		await pacer.reached
 		caller.abort(reason)
 		const result = await pending
 		expect(result.fault).toBe(reason)
 		expect(judge.requests).toEqual([])
-		expect(scheduler.yields).toBe(1)
+		expect(pacer.yields).toBe(1)
 	})
 
-	it('returns the fault when the scheduler faults', async () => {
+	it('returns the fault when the pacer faults', async () => {
 		const conversation = createConversation()
 		conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		const judge = new SilentJudge()
 		const classifier = new Classifier(
-			buildClassifierOptions({ conversation, judge, scheduler: createFailingScheduler() }),
+			buildClassifierOptions({ conversation, judge, pacer: createFailingPacer() }),
 		)
 		const result = await classifier.classify(new Set(), new AbortController().signal)
-		expect(result.fault?.message).toBe('scheduler fault')
+		expect(result.fault?.message).toBe('pacer fault')
 		expect(result.attempts).toEqual([])
 		expect(judge.requests).toEqual([])
 	})

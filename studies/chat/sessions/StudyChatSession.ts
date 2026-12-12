@@ -158,7 +158,7 @@ export class StudyChatSession implements StudySessionInterface {
 			record: (measurement, request) => this.#trace.record(measurement, request),
 		})
 		// The ledger requires a judge and this treatment asks none; a question reaching it fails the trial.
-		const judge = new StudyAgentJudge(new StudyChatJudge(), this.#transport)
+		const judge = new StudyAgentJudge(new StudyChatJudge(), { latch: this.#transport })
 		return options.agent.createLedger(observer, {
 			judge,
 			system: STUDY_CHAT_SYSTEM[input.topic],

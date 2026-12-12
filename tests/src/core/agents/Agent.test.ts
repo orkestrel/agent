@@ -40,8 +40,8 @@ import {
 	createIndependentGatedProvider,
 	createSharedGatedProvider,
 	createSecondTurnFailureProvider,
-	createDeafScheduler,
-	createFailingScheduler,
+	createDeafPacer,
+	createFailingPacer,
 	createForeignSignal,
 	createRecordedBudget,
 	createRecordedTool,
@@ -127,7 +127,7 @@ import {
 	CANARY_SENTINELS,
 	createCanaryMemos,
 	createCanarySkills,
-	createRecordedScheduler,
+	createRecordedPacer,
 	createRecordedSelection,
 	createScriptedProvider,
 	createSeededToolManager,
@@ -1818,9 +1818,9 @@ describe('Agent — budget bound', () => {
 	})
 })
 
-describe('Agent — scheduler pacing', () => {
+describe('Agent — pacer pacing', () => {
 	it('yields between turns, not after the last', async () => {
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		const tools = createToolManager()
 		tools.add(createAddTool())
 		const provider = createScriptedProvider(
@@ -1831,12 +1831,12 @@ describe('Agent — scheduler pacing', () => {
 			],
 			AGENT_SCRIPT_OPTIONS,
 		)
-		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, scheduler })
+		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, pacer })
 		agent.context.messages.add({ role: 'user', content: 'go' })
 		await agent.generate()
 		// 3 turns ran → yield fired before turns 2 and 3 only (not before turn 1, not after).
 		expect(provider.calls).toHaveLength(3)
-		expect(scheduler.yields).toBe(2)
+		expect(pacer.yields).toBe(2)
 	})
 })
 
@@ -2251,7 +2251,7 @@ describe('Agent — re-entrancy / reuse', () => {
 // A cancel — wherever in the turn it lands — must commit a PARTIAL (resolve, never
 // reject), leave status no longer 'running', clear the deadline, and surface exactly
 // the content accumulated before the cancel. These walk the distinct landing points:
-// during tool execution, AT a turn boundary's scheduler yield, exactly at a budget
+// during tool execution, AT a turn boundary's pacer yield, exactly at a budget
 // boundary vs mid-stream, a deadline firing during tool execution, and an abort that
 // arrives after the run already finished (a harmless no-op).
 
@@ -2581,25 +2581,25 @@ describe('Agent — cancellation timing matrix', () => {
 		expect(provider.calls).toHaveLength(1)
 	})
 
-	it('resolves partial on abort during the between-turns scheduler yield', async () => {
-		// The failure condition: the real `scheduler.yield({ signal })` REJECTS a pending yield when
+	it('resolves partial on abort during the between-turns pacer yield', async () => {
+		// The failure condition: the real `pacer.yield({ signal })` REJECTS a pending yield when
 		// the signal aborts. That rejection is thrown out of the inter-turn pacing point —
 		// it must be treated as a cancel (resolve partial), NOT propagated as a genuine error
 		// (which would reject the result). An always-tool provider keeps the loop yielding
 		// between turns; the abort lands while parked in the real yield.
 		const tools = createToolManager()
 		tools.add(createLoopTool())
-		const scheduler = createFlowPacer() // the REAL scheduler — yield rejects on abort
+		const pacer = createFlowPacer() // the REAL pacer — yield rejects on abort
 		const provider = createScriptedProvider(
 			Array.from({ length: 6 }, () => ({
 				result: { content: 'turn', tools: [createToolCall({ id: 'c', name: 'loop' })] },
 			})),
 			AGENT_SCRIPT_OPTIONS,
 		)
-		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, scheduler, limit: 6 })
+		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, pacer, limit: 6 })
 		agent.context.messages.add({ role: 'user', content: 'go' })
 		// The `turn` event for index 1 fires immediately before the inter-turn yield, so the abort it
-		// issues reaches the real scheduler as an already-aborted signal, after turn 1 completed.
+		// issues reaches the real pacer as an already-aborted signal, after turn 1 completed.
 		agent.emitter.on('turn', (turn) => {
 			if (turn === 1) agent.abort('the operator stopped the run')
 		})
@@ -3066,14 +3066,14 @@ describe('Agent — provider failure modes', () => {
 	})
 })
 
-// ── scheduler edge cases ─────────────────────────────────────────────────────
+// ── pacer edge cases ─────────────────────────────────────────────────────
 
-describe('Agent — scheduler edge cases', () => {
-	it('rejects the run when a scheduler yield rejects for a non-abort reason', async () => {
-		// A buggy scheduler that throws on yield while the signal is NOT aborted — a genuine
+describe('Agent — pacer edge cases', () => {
+	it('rejects the run when a pacer yield rejects for a non-abort reason', async () => {
+		// A buggy pacer that throws on yield while the signal is NOT aborted — a genuine
 		// infrastructure fault, distinct from an abort-driven rejection. It must propagate
 		// (reject the result, status error), NOT be swallowed as a cancel.
-		const faulty = createFailingScheduler()
+		const faulty = createFailingPacer()
 		const tools = createToolManager()
 		tools.add(createLoopTool())
 		const provider = createScriptedProvider(
@@ -3086,46 +3086,46 @@ describe('Agent — scheduler edge cases', () => {
 		const agent = createAgent(provider, {
 			tools,
 			authority: AGENT_AUTHORITY,
-			scheduler: faulty,
+			pacer: faulty,
 			limit: 5,
 		})
 		agent.context.messages.add({ role: 'user', content: 'go' })
 		// Turn 1 runs, then the inter-turn yield throws (signal not aborted) → reject.
-		await expect(agent.generate()).rejects.toThrow('scheduler fault')
+		await expect(agent.generate()).rejects.toThrow('pacer fault')
 		expect(agent.status).toBe('error')
 	})
 
-	it('ends on abort at a turn boundary even when a scheduler ignores its signal', async () => {
+	it('ends on abort at a turn boundary even when a pacer ignores its signal', async () => {
 		const tools = createToolManager()
 		tools.add(createLoopTool())
 		const gate = Promise.withResolvers<void>()
 		onTestFinished(() => gate.resolve())
-		const scheduler = createDeafScheduler(gate)
+		const pacer = createDeafPacer(gate)
 		const provider = createScriptedProvider(
 			Array.from({ length: 6 }, () => ({
 				result: { content: 'turn', tools: [createToolCall({ id: 'c', name: 'loop' })] },
 			})),
 			AGENT_SCRIPT_OPTIONS,
 		)
-		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, scheduler, limit: 6 })
+		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY, pacer, limit: 6 })
 		agent.context.messages.add({ role: 'user', content: 'go' })
 		const pending = agent.generate()
-		await scheduler.reached
+		await pacer.reached
 		agent.abort('the operator stopped the run')
 		expect(await pending).toEqual({ content: 'turn', partial: true })
 		expect(agent.status).toBe('done')
-		expect(scheduler.yields).toBe(1)
+		expect(pacer.yields).toBe(1)
 		expect(provider.calls).toHaveLength(1)
 	})
 
-	it('skips the inter-turn yield cleanly when no scheduler is supplied', async () => {
+	it('skips the inter-turn yield cleanly when no pacer is supplied', async () => {
 		const tools = createToolManager()
 		tools.add(createAddTool())
 		const provider = createScriptedProvider(
 			[{ result: { content: '', tools: [createToolCall()] } }, { result: { content: 'done' } }],
 			AGENT_SCRIPT_OPTIONS,
 		)
-		// No scheduler option → the inter-turn yield is skipped; multi-turn still works.
+		// No pacer option → the inter-turn yield is skipped; multi-turn still works.
 		const agent = createAgent(provider, { tools, authority: AGENT_AUTHORITY })
 		agent.context.messages.add({ role: 'user', content: 'go' })
 		const result = await agent.generate()
@@ -9442,7 +9442,7 @@ describe('Agent — the request event', () => {
 		expect(seeded.executed.calls).toEqual([])
 	})
 
-	it('reports no tools on each turn after the scheduler yield hides them', async () => {
+	it('reports no tools on each turn after the pacer yield hides them', async () => {
 		// The loop yields before every turn after the first, so the yield hides the tools from turn 1 on.
 		const seeded = seedLookupAgent(
 			[
@@ -9452,7 +9452,7 @@ describe('Agent — the request event', () => {
 			],
 			{
 				scope: createScope({ name: 'open', tools: ['lookup'] }),
-				scheduler: {
+				pacer: {
 					yield: async () => seeded.agent.context.apply(createScope({ name: 'shut', tools: [] })),
 					delay: async () => {},
 				},
@@ -10645,7 +10645,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, scheduler, signal, authority, conversations, strict, select, recollect, builtins, delegates, workspace, think',
+			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, pacer, signal, authority, conversations, strict, select, recollect, builtins, delegates, workspace, think',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['sytem'],

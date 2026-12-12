@@ -709,9 +709,9 @@ export interface ApproverInterface {
  * - `allowance` — an optional token {@link BudgetInterface} the meter layer charges each content
  *   delta's mid-stream estimate against; its signal folds into the turn's bound beside the
  *   `budget`'s. Pass the `budget` itself to share one ceiling. Omitted ⇒ no meter layer.
- * - `scheduler` — an optional {@link FlowPacerInterface} that paces the loop —
+ * - `pacer` — an optional {@link FlowPacerInterface} that paces the loop —
  *   the loop calls its `yield` method between turns, so the host regains control between expensive provider calls.
- *   The loop races that yield against the run signal, so a scheduler that ignores its signal still ends on a cancel.
+ *   The loop races that yield against the run signal, so a pacer that ignores its signal still ends on a cancel.
  * - `signal` — an optional external `AbortSignal` whose abort cancels the turn (a
  *   partial result).
  * - `authority` — an {@link AuthorityInterface} that decides each scope-admitted call; required
@@ -822,10 +822,10 @@ export interface AgentOptions {
 	 * Paces the loop — the loop yields to it between turns so the host regains control.
 	 *
 	 * @remarks
-	 * The loop races that yield against the run signal, so a scheduler that ignores its signal still
+	 * The loop races that yield against the run signal, so a pacer that ignores its signal still
 	 * ends on a cancel.
 	 */
-	readonly scheduler?: FlowPacerInterface
+	readonly pacer?: FlowPacerInterface
 	/** Carries an external cancel; its abort commits a partial result. */
 	readonly signal?: AbortSignal
 	/**
@@ -1037,13 +1037,13 @@ export interface AgentRunOptions<T = unknown> {
  *   streamed content remains in the partial result. Cancellation after entry is cooperative:
  *   the loop awaits a running handler even when it ignores the signal and records one tool message
  *   for every call of the turn, so the conversation never holds half a call group. The loop races a
- *   scheduler's yield and the approver's answer against the run signal, so one that ignores its
+ *   pacer's yield and the approver's answer against the run signal, so one that ignores its
  *   signal still ends on a cancel; a provider stream, a
  *   judge, a tool handler, and a selection handler are awaited until they settle, because each can
  *   carry usage or finished work, so one that ignores its signal holds the run past a cancel or a
  *   timeout, and on a ledger its held scan, until it returns.
  *   Each call's `ToolContext.caller` is an {@link AgentCaller}.
- * - **Paced + capped.** The `scheduler` (when given) yields between turns; tool
+ * - **Paced + capped.** The `pacer` (when given) yields between turns; tool
  *   iteration is capped at `limit` so the loop always terminates.
  * - **Two observation surfaces.** Pull: the {@link AgentChunk} stream (`stream().events`)
  *   carries per-token answer deltas, per-think reasoning deltas, and usage/ask/tool chunks for a live consumer. Push: the
@@ -1272,7 +1272,7 @@ export interface BuiltinNote {
 
 /**
  * Represents a JSON-serializable agent job — the descriptor a durable queue or runner runs. Its
- * non-serializable pieces (the provider, tools, authority, scheduler) are referenced by name and
+ * non-serializable pieces (the provider, tools, authority, pacer) are referenced by name and
  * resolved to live objects through an {@link AgentRegistryInterface} at handler time, while its
  * data fields (the seed `messages`, `system`, `limit`, `timeout`, and a token `budget` ceiling)
  * carry directly.
@@ -1283,7 +1283,7 @@ export interface BuiltinNote {
  * `StoredEntry.input` requirement) — the registry rehydrates a live, seeded agent from
  * the names + data on the way back in. `provider` is the only required field (the model
  * to run); `messages` defaults to an empty seed. `tools` lists registry keys whose
- * resolved tools are loaded into the agent's manager; `authority` / `scheduler` are
+ * resolved tools are loaded into the agent's manager; `authority` / `pacer` are
  * single registry keys (their live objects carry functions, so they can't serialize).
  * `budget` is a token ceiling rebuilt into a `createTokenBudget({ max })`. A job holds what it
  * names: `scope` lists the skills, memos, and workspaces it holds of the registry's managers, so a
@@ -1303,7 +1303,7 @@ export interface AgentJobInput {
 	/** Names the registry key of the {@link AuthorityInterface} policy gate; required when `tools` or `builtins` names any. */
 	readonly authority?: string
 	/** Names the registry key of an optional {@link FlowPacerInterface} pacing the loop. */
-	readonly scheduler?: string
+	readonly pacer?: string
 	/** Caps the tool-iteration turns before the loop stops (see {@link AgentOptions.limit}). */
 	readonly limit?: number
 	/** Sets a wall-clock deadline (ms) for the whole turn (see {@link AgentOptions.timeout}). */
@@ -1333,14 +1333,14 @@ export interface AgentJobInput {
  * Resolves the names in an {@link AgentJobInput} to live dependencies and rehydrates a seeded, signal-wired {@link AgentInterface}.
  *
  * @remarks
- * - **Accessors throw on a miss.** `provider` / `tool` / `authority` / `scheduler` look one
+ * - **Accessors throw on a miss.** `provider` / `tool` / `authority` / `pacer` look one
  *   up by name and throw an {@link AgentError} carrying `code: 'REGISTRY'` and the message
  *   `unknown <category>: <name>` when the name is unregistered — an unknown name in a
  *   rehydrated job must fail loudly, never silently resolve to `undefined`, so a
  *   misconfigured job surfaces at once rather than running with a missing dependency.
  * - **`build` rehydrates.** It resolves the job's `provider`, assembles a
  *   {@link ToolManagerInterface} from the `tools` names, rebuilds the token `budget`
- *   from its ceiling, resolves the `authority` / `scheduler` names, seeds the agent's
+ *   from its ceiling, resolves the `authority` / `pacer` names, seeds the agent's
  *   context with the `messages` (and `system`), threads the supplied `signal` into the
  *   agent so a queue / runner cancel propagates, and returns the ready agent.
  * - **Event-free.** A pure resolver — no Emitter, no events.
@@ -1374,14 +1374,14 @@ export interface AgentRegistryInterface {
 	 */
 	authority(name: string): AuthorityInterface
 	/**
-	 * Resolves a registered {@link FlowPacerInterface} by name — throws `unknown scheduler: <name>` when
+	 * Resolves a registered {@link FlowPacerInterface} by name — throws `unknown pacer: <name>` when
 	 * absent.
 	 *
-	 * @param name - The scheduler's registry key
-	 * @returns The live scheduler
-	 * @throws {AgentError} Thrown when no scheduler is registered under `name` (`code: 'REGISTRY'`)
+	 * @param name - The pacer's registry key
+	 * @returns The live pacer
+	 * @throws {AgentError} Thrown when no pacer is registered under `name` (`code: 'REGISTRY'`)
 	 */
-	scheduler(name: string): FlowPacerInterface
+	pacer(name: string): FlowPacerInterface
 	/**
 	 * Rehydrates a live, seeded {@link AgentInterface} from a serializable {@link AgentJobInput}
 	 * — resolving its names, rebuilding its token budget, seeding its conversation, and wiring
@@ -1390,7 +1390,7 @@ export interface AgentRegistryInterface {
 	 * @param input - The serializable {@link AgentJobInput} to rehydrate
 	 * @param signal - An optional cancel threaded into the agent (a queue / runner abort)
 	 * @returns The ready agent, its context seeded with the job's messages
-	 * @throws {AgentError} Thrown when the job holds a member `AgentJobInput` does not declare or a member of the wrong shape, a bound out of range or a seed role that is not a `ConversationRole` included, when the job names `tools` or `builtins` and no `authority`, when its `builtins` repeats a name, lists `unload` without `load`, or names a tool its `tools` hold, or when a referenced provider, tool, authority, or scheduler name is unregistered (`code: 'REGISTRY'`)
+	 * @throws {AgentError} Thrown when the job holds a member `AgentJobInput` does not declare or a member of the wrong shape, a bound out of range or a seed role that is not a `ConversationRole` included, when the job names `tools` or `builtins` and no `authority`, when its `builtins` repeats a name, lists `unload` without `load`, or names a tool its `tools` hold, or when a referenced provider, tool, authority, or pacer name is unregistered (`code: 'REGISTRY'`)
 	 */
 	build(input: AgentJobInput, signal?: AbortSignal): AgentInterface
 }
@@ -1400,7 +1400,7 @@ export interface AgentRegistryInterface {
  *
  * @remarks
  * `providers` is required (a job always names a provider); `tools` / `authorities` /
- * `schedulers` are optional pools, each an entity-keyed record mapping a registry
+ * `pacers` are optional pools, each an entity-keyed record mapping a registry
  * name to its live object. A name absent from its pool throws when resolved (see
  * {@link AgentRegistryInterface}). `store` is the durable {@link ConversationStoreInterface}
  * every agent this registry builds carries: each built agent gets its own store-backed
@@ -1417,7 +1417,7 @@ export interface AgentRegistryOptions {
 	readonly providers: Readonly<Record<string, ProviderInterface>>
 	readonly tools?: Readonly<Record<string, ToolInterface>>
 	readonly authorities?: Readonly<Record<string, AuthorityInterface>>
-	readonly schedulers?: Readonly<Record<string, FlowPacerInterface>>
+	readonly pacers?: Readonly<Record<string, FlowPacerInterface>>
 	readonly store?: ConversationStoreInterface
 	/** Holds the skill registry every job with a `scope` shares, read through its `skills` list. */
 	readonly skills?: SkillManagerInterface

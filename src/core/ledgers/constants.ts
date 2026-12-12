@@ -307,7 +307,7 @@ export const LEDGER_AGENT_KEYS = Object.freeze([
 	'limit',
 	'timeout',
 	'on',
-	'scheduler',
+	'pacer',
 	'instructions',
 	'skills',
 	'memos',
@@ -328,7 +328,7 @@ export const CLASSIFIER_OPTION_KEYS = Object.freeze([
 	'thresholds',
 	'assign',
 	'entities',
-	'scheduler',
+	'pacer',
 ] as const) satisfies ReadonlyArray<keyof ClassifierOptions>
 
 /** Lists the members `GaugeOptions` declares, frozen — the keys the `Gauge` constructor admits. */

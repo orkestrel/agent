@@ -27,7 +27,7 @@ describe('createLedger', () => {
 		expectTypeOf<LedgerAgentOptions>().toHaveProperty('skills')
 		expectTypeOf<LedgerAgentOptions>().toHaveProperty('memos')
 		expectTypeOf<LedgerAgentOptions>().toHaveProperty('workspaces')
-		expectTypeOf<LedgerAgentOptions>().toHaveProperty('scheduler')
+		expectTypeOf<LedgerAgentOptions>().toHaveProperty('pacer')
 		expectTypeOf<LedgerOptions>().not.toHaveProperty('notes')
 		expectTypeOf<Gauge>().not.toHaveProperty('measure')
 		const ledger = createLedger(createScriptedProvider([]), options)

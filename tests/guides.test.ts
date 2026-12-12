@@ -3309,7 +3309,7 @@ await new GuideCommand({
 			expect(result.passes).toHaveLength(2)
 			expect(result.content).toBe('Answered without a lookup.')
 			expect(guideText).toContain(
-				"The ledger reads each request a turn dispatches through the agent's `request` event, and every run on its agent is a pass on the ledger's `conversation`, so its count of advertised tools is the provider's even when a `turn` listener or a scheduler yield changes the scope after an earlier listener ran.",
+				"The ledger reads each request a turn dispatches through the agent's `request` event, and every run on its agent is a pass on the ledger's `conversation`, so its count of advertised tools is the provider's even when a `turn` listener or a pacer yield changes the scope after an earlier listener ran.",
 			)
 			expect(guideText).toContain(
 				"So a pass whose dispatched request advertises no tools makes at most one model generation, whatever the agent's `limit`.",
@@ -3317,11 +3317,10 @@ await new GuideCommand({
 		})
 
 		it('faults a selection whose conversation changes during it, as the ledger section claims', async () => {
-			const { createGatedScheduler, createPacedLedger, seedLedgerPrefix } =
-				await import('./setup.js')
+			const { createGatedPacer, createPacedLedger, seedLedgerPrefix } = await import('./setup.js')
 			const seed = await seedLedgerPrefix(18, 'correction')
 			const rejects = Promise.withResolvers<void>()
-			const gated = createGatedScheduler(rejects)
+			const gated = createGatedPacer(rejects)
 			const strict = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], gated)
 			const rejected = strict.ledger.respond('What is the status of OR-1000?')
 			await gated.reached
@@ -7776,14 +7775,13 @@ await new GuideCommand({
 		})
 
 		it('refuses a second select during a filing', async () => {
-			const { createGatedScheduler, createPacedLedger, seedLedgerPrefix } =
-				await import('./setup.js')
+			const { createGatedPacer, createPacedLedger, seedLedgerPrefix } = await import('./setup.js')
 			const seed = await seedLedgerPrefix(18, 'correction')
 			const gate = Promise.withResolvers<void>()
-			const scheduler = createGatedScheduler(gate)
-			const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], scheduler)
+			const pacer = createGatedPacer(gate)
+			const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], pacer)
 			const pending = ledger.respond('What is the status of OR-1000?')
-			await scheduler.reached
+			await pacer.reached
 			const messages = ledger.conversation.messages()
 			const request = requireValue(messages.at(-1), 'Missing request')
 			const earlier = requireValue(messages[0], 'Missing earlier message')
@@ -7950,10 +7948,10 @@ await new GuideCommand({
 			)
 		})
 
-		it('ends on a cancel past a deaf scheduler', async () => {
-			const { createDeafScheduler } = await import('./setup.js')
+		it('ends on a cancel past a deaf pacer', async () => {
+			const { createDeafPacer } = await import('./setup.js')
 			const gate = Promise.withResolvers<void>()
-			const scheduler = createDeafScheduler(gate)
+			const pacer = createDeafPacer(gate)
 			const tools = createToolManager()
 			tools.add(createTool({ name: 'lookup', execute: () => 'ticket 7' }))
 			const agent = createAgent(
@@ -7961,11 +7959,11 @@ await new GuideCommand({
 					{ content: '', tools: [{ id: 'lookup-1', name: 'lookup', arguments: {} }] },
 					{ content: 'Never read.' },
 				]),
-				{ tools, authority: AGENT_AUTHORITY, scheduler },
+				{ tools, authority: AGENT_AUTHORITY, pacer },
 			)
 			agent.context.messages.add({ role: 'user', content: 'Look up ticket 7.' })
 			const run = agent.stream()
-			await scheduler.reached
+			await pacer.reached
 			agent.abort('request ended')
 			const raced = await run.result
 			gate.resolve()
@@ -8006,7 +8004,7 @@ await new GuideCommand({
 			expect(early).toBe(0)
 			expect(awaited.partial).toBe(true)
 			expect(guideText).toContain(
-				"The loop races a scheduler's yield and the approver's answer against the run signal",
+				"The loop races a pacer's yield and the approver's answer against the run signal",
 			)
 		})
 

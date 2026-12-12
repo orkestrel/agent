@@ -332,7 +332,7 @@ export class Ledger implements LedgerInterface {
 					partial,
 				)
 			},
-			...(options.agent?.scheduler === undefined ? {} : { scheduler: options.agent.scheduler }),
+			...(options.agent?.pacer === undefined ? {} : { pacer: options.agent.pacer }),
 		})
 		const tools = createToolManager()
 		for (const { tool } of [...(options.lookups ?? []), ...(options.writes ?? [])]) {

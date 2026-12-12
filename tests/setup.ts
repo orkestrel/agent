@@ -948,16 +948,16 @@ export function readCallRequest(call: ScriptedCall): ProviderRequest {
 
 /**
  * Seeds an agent over one recorded `lookup` tool whose first `turn` listener records the context
- * scope's `tools` list, the read a later listener or the scheduler yield can outdate, beside
+ * scope's `tools` list, the read a later listener or the pacer yield can outdate, beside
  * recorders for each `request` and `deny`.
  *
  * @param turns - The scripted provider turns
- * @param options - The agent's scope, limit, and scheduler
+ * @param options - The agent's scope, limit, and pacer
  * @returns The agent, its provider, and its recorders
  */
 export function seedLookupAgent(
 	turns: readonly ScriptedTurn[],
-	options?: Pick<AgentOptions, 'scope' | 'limit' | 'scheduler'>,
+	options?: Pick<AgentOptions, 'scope' | 'limit' | 'pacer'>,
 ): {
 	readonly agent: AgentInterface
 	readonly provider: ScriptedProviderInterface
@@ -1173,11 +1173,11 @@ export function createConversationEchoProvider(): ProviderInterface {
 	}
 }
 
-/** Rejects scheduler yielding to exercise agent failure propagation. */
-export function createFailingScheduler(): FlowPacerInterface {
+/** Rejects pacer yielding to exercise agent failure propagation. */
+export function createFailingPacer(): FlowPacerInterface {
 	return {
 		async yield() {
-			throw new Error('scheduler fault')
+			throw new Error('pacer fault')
 		},
 		async delay() {},
 	}
@@ -1431,7 +1431,7 @@ export const AGENT_JOB_CASES = [
 			provider: 'local',
 			tools: ['search'],
 			authority: 'allow',
-			scheduler: 'serial',
+			pacer: 'serial',
 			limit: 2,
 			timeout: 5,
 			budget: 10,
@@ -1668,16 +1668,16 @@ export const FANOUT_EXCESS_CASES = Object.freeze<readonly FanoutExcessCase[]>([
 		child: { ...FANOUT_JOB, provider: 'other' },
 	},
 	{
-		name: 'a scheduler under a parent with none',
-		member: 'scheduler',
+		name: 'a pacer under a parent with none',
+		member: 'pacer',
 		parent: FANOUT_JOB,
-		child: { ...FANOUT_JOB, scheduler: 'pace' },
+		child: { ...FANOUT_JOB, pacer: 'pace' },
 	},
 	{
-		name: 'another scheduler',
-		member: 'scheduler',
-		parent: { ...FANOUT_JOB, scheduler: 'pace' },
-		child: { ...FANOUT_JOB, scheduler: 'other' },
+		name: 'another pacer',
+		member: 'pacer',
+		parent: { ...FANOUT_JOB, pacer: 'pace' },
+		child: { ...FANOUT_JOB, pacer: 'other' },
 	},
 	{
 		name: 'a larger limit',
@@ -1721,12 +1721,12 @@ export const FANOUT_EXCESS_CASES = Object.freeze<readonly FanoutExcessCase[]>([
 export const FANOUT_WITHIN_CASES = Object.freeze<readonly FanoutCase[]>([
 	{
 		name: 'equal to its parent on every member',
-		parent: { ...FANOUT_JOB, scheduler: 'pace', limit: 2, timeout: 1000, budget: 1000 },
-		child: { ...FANOUT_JOB, scheduler: 'pace', limit: 2, timeout: 1000, budget: 1000 },
+		parent: { ...FANOUT_JOB, pacer: 'pace', limit: 2, timeout: 1000, budget: 1000 },
+		child: { ...FANOUT_JOB, pacer: 'pace', limit: 2, timeout: 1000, budget: 1000 },
 	},
 	{
 		name: 'absent where a member admits absence',
-		parent: { ...FANOUT_JOB, scheduler: 'pace' },
+		parent: { ...FANOUT_JOB, pacer: 'pace' },
 		child: { provider: 'main', messages: FANOUT_SEED },
 	},
 	{
@@ -1755,7 +1755,7 @@ export interface FanoutFixture {
 
 /**
  * Creates the fan-out fixture: a registry over the recorded providers `main` and `other`, the
- * `loop` and `add` tools, the authorities `allow` and `other`, and the scheduler `pace`.
+ * `loop` and `add` tools, the authorities `allow` and `other`, and the pacer `pace`.
  *
  * @param turns - The turns each provider answers. Default: one `done` reply
  * @returns The registry and its two providers
@@ -1777,7 +1777,7 @@ export function createFanoutFixture(
 				memo: createTool({ name: 'memo', execute: () => 'noted' }),
 			},
 			authorities: { allow: AGENT_AUTHORITY, other: AGENT_AUTHORITY },
-			schedulers: { pace: createRecordedScheduler() },
+			pacers: { pace: createRecordedPacer() },
 		}),
 	}
 }
@@ -3506,8 +3506,8 @@ export const SELECTION_FAULT_CASES: readonly SelectionFaultCase[] = Object.freez
 ])
 
 /** Records how many turn boundaries the `yield` method of a {@link FlowPacerInterface} paced. */
-export interface RecordedSchedulerInterface extends FlowPacerInterface {
-	/** How many times `yield` ran — the turn boundaries the loop paced through this scheduler. */
+export interface RecordedPacerInterface extends FlowPacerInterface {
+	/** How many times `yield` ran — the turn boundaries the loop paced through this pacer. */
 	readonly yields: number
 }
 
@@ -3515,7 +3515,7 @@ export interface RecordedSchedulerInterface extends FlowPacerInterface {
  * Counts each successful yield and resolves immediately. An aborted signal rejects with its
  * reason; delay resolves without a timer so loop tests isolate pacing.
  */
-export class RecordedScheduler implements RecordedSchedulerInterface {
+export class RecordedPacer implements RecordedPacerInterface {
 	#yields = 0
 
 	get yields(): number {
@@ -3531,17 +3531,17 @@ export class RecordedScheduler implements RecordedSchedulerInterface {
 }
 
 /**
- * Creates a scheduler boundary fixture that records successful yields and resolves immediately.
+ * Creates a pacer boundary fixture that records successful yields and resolves immediately.
  * An aborted signal rejects with its reason; delay resolves without a timer so loop tests isolate pacing.
  *
- * @returns A scheduler whose yields report successful turn boundaries
+ * @returns A pacer whose yields report successful turn boundaries
  */
-export function createRecordedScheduler(): RecordedSchedulerInterface {
-	return new RecordedScheduler()
+export function createRecordedPacer(): RecordedPacerInterface {
+	return new RecordedPacer()
 }
 
 /** Records each `yield` of a {@link FlowPacerInterface} and reports when one parks on its gate. */
-export interface GatedSchedulerInterface extends RecordedSchedulerInterface {
+export interface GatedPacerInterface extends RecordedPacerInterface {
 	/** Settles when the first `yield` parks on the gate. */
 	readonly reached: Promise<void>
 }
@@ -3551,7 +3551,7 @@ export interface GatedSchedulerInterface extends RecordedSchedulerInterface {
  * turn. A pending yield rejects with its signal's reason on abort; an aborted signal rejects at once
  * and counts nothing; delay resolves without a timer.
  */
-export class GatedScheduler implements GatedSchedulerInterface {
+export class GatedPacer implements GatedPacerInterface {
 	readonly #gate: PromiseWithResolvers<void>
 	readonly #reached = Promise.withResolvers<void>()
 	#yields = 0
@@ -3582,20 +3582,20 @@ export class GatedScheduler implements GatedSchedulerInterface {
 }
 
 /**
- * Creates a scheduler boundary fixture that holds each yield until a test's gate resolves.
+ * Creates a pacer boundary fixture that holds each yield until a test's gate resolves.
  *
  * @param gate - The gate each yield waits on; once resolved, every later yield passes
- * @returns A scheduler that reports each yield and when the first one parked
+ * @returns A pacer that reports each yield and when the first one parked
  */
-export function createGatedScheduler(gate: PromiseWithResolvers<void>): GatedSchedulerInterface {
-	return new GatedScheduler(gate)
+export function createGatedPacer(gate: PromiseWithResolvers<void>): GatedPacerInterface {
+	return new GatedPacer(gate)
 }
 
 /**
  * Counts each yield and holds it on a test's gate, never reading its signal, so an abort leaves the
  * yield pending until the gate resolves; delay resolves without a timer.
  */
-export class DeafScheduler implements GatedSchedulerInterface {
+export class DeafPacer implements GatedPacerInterface {
 	readonly #gate: PromiseWithResolvers<void>
 	readonly #reached = Promise.withResolvers<void>()
 	#yields = 0
@@ -3622,13 +3622,13 @@ export class DeafScheduler implements GatedSchedulerInterface {
 }
 
 /**
- * Creates a scheduler boundary fixture that parks each yield on a test's gate and ignores its signal.
+ * Creates a pacer boundary fixture that parks each yield on a test's gate and ignores its signal.
  *
  * @param gate - The gate each yield waits on; a test resolves it in cleanup, so no yield stays parked
- * @returns A scheduler that reports each yield and when the first one parked
+ * @returns A pacer that reports each yield and when the first one parked
  */
-export function createDeafScheduler(gate: PromiseWithResolvers<void>): GatedSchedulerInterface {
-	return new DeafScheduler(gate)
+export function createDeafPacer(gate: PromiseWithResolvers<void>): GatedPacerInterface {
+	return new DeafPacer(gate)
 }
 
 // Store scenarios share this host-independent battery so each backend exercises the same snapshots.
@@ -11489,14 +11489,14 @@ export function extractLedgerOrder(
  * @param judge - The judge that answers the filing questions
  * @param requested - If `true`, the topics keep their defaults; if `false`, every topic skips requests, so a cached request asks nothing
  * @param snapshot - The snapshot to hydrate from, when given
- * @param scheduler - The scheduler the agent options carry, when given
+ * @param pacer - The pacer the agent options carry, when given
  * @returns The ledger options
  */
 export function buildLedgerBenchOptions(
 	judge: JudgeInterface,
 	requested: boolean,
 	snapshot?: LedgerSnapshot,
-	scheduler?: FlowPacerInterface,
+	pacer?: FlowPacerInterface,
 ): LedgerOptions {
 	return {
 		judge,
@@ -11521,7 +11521,7 @@ export function buildLedgerBenchOptions(
 				read: extractLedgerOrder,
 			},
 		],
-		agent: { limit: 8, ...(scheduler === undefined ? {} : { scheduler }) },
+		agent: { limit: 8, ...(pacer === undefined ? {} : { pacer }) },
 		...(snapshot === undefined ? {} : { snapshot }),
 	}
 }
@@ -11562,14 +11562,14 @@ export async function seedLedgerPrefix(
  *
  * @param snapshot - The seeded snapshot to hydrate from
  * @param turns - The provider's scripted turns
- * @param scheduler - The scheduler the agent options carry, when given
+ * @param pacer - The pacer the agent options carry, when given
  * @param overrides - The ledger options to replace
  * @returns The ledger, the question keys its judge received, and its selections
  */
 export function createPacedLedger(
 	snapshot: LedgerSnapshot,
 	turns: readonly ScriptedTurn[],
-	scheduler?: FlowPacerInterface,
+	pacer?: FlowPacerInterface,
 	overrides: Partial<LedgerOptions> = {},
 ): PacedLedgerFixture {
 	const asked = createRecorder<readonly [key: string]>()
@@ -11578,7 +11578,7 @@ export function createPacedLedger(
 		createCorrectionJudge(asked, new Set(), { amends: 0, supersedes: 0 }),
 		false,
 		snapshot,
-		scheduler,
+		pacer,
 	)
 	const ledger = createLedger(createScriptedProvider(turns), {
 		...options,
@@ -15209,7 +15209,7 @@ export function buildSkillTurns(
  * replaced with no tools (`hfree`), a skill replaced with another area's tools (`hswap`), a tool
  * added to the manager (`hadd`), the calibrated `lookup` replaced under its name by a longer text
  * (`hedit`), or a scope change (`hscope`); a workspace growth, a freed skill, or a replaced body
- * during the scheduler's yield (`yield`); or a workspace growth in a `turn` listener added after
+ * during the pacer's yield (`yield`); or a workspace growth in a `turn` listener added after
  * construction (`listener`).
  */
 export type LedgerSweepAct =
@@ -15583,7 +15583,7 @@ export function buildLedgerSweepAct(
  * slice of `LEDGER_SLICE` milliseconds, a count the host's clock decides; such a yield finds no armed
  * turn and draws nothing, so the case's draws, and every act, repeat run to run.
  */
-export class LedgerSweepScheduler implements FlowPacerInterface {
+export class LedgerSweepPacer implements FlowPacerInterface {
 	readonly #holder: { readonly ledger?: LedgerInterface }
 	readonly #random: RandomFunction
 	readonly #areas: ReadonlyArray<readonly string[]>
@@ -15727,8 +15727,7 @@ export async function runLedgerRoomCase(seed: number, arm: LedgerRoomArm): Promi
 	const holder: { ledger?: LedgerInterface } = {}
 	const log = createRecorder<[event: LedgerRoomEvent]>()
 	const tooled = acting && arm.act !== 'yield' && arm.act !== 'listener'
-	const scheduler =
-		arm.act === 'yield' ? new LedgerSweepScheduler(holder, random, areas, log) : undefined
+	const pacer = arm.act === 'yield' ? new LedgerSweepPacer(holder, random, areas, log) : undefined
 	const options = buildUncalibratedOptions(
 		buildLedgerOptions({
 			capacity,
@@ -15748,7 +15747,7 @@ export async function runLedgerRoomCase(seed: number, arm: LedgerRoomArm): Promi
 						}
 					: {}),
 				...(arm.host ? { workspace: 'w1' } : {}),
-				...(scheduler === undefined ? {} : { scheduler }),
+				...(pacer === undefined ? {} : { pacer }),
 			},
 		}),
 	)
@@ -15819,7 +15818,7 @@ export async function runLedgerRoomCase(seed: number, arm: LedgerRoomArm): Promi
 		seeded,
 	)
 	holder.ledger = ledger
-	if (scheduler !== undefined) ledger.agent.emitter.on('turn', (index) => scheduler.arm(index))
+	if (pacer !== undefined) ledger.agent.emitter.on('turn', (index) => pacer.arm(index))
 	if (arm.act === 'listener')
 		ledger.agent.emitter.on('turn', (index) => {
 			if (index > 0 && random() < 0.4) {
@@ -17480,7 +17479,7 @@ export function createRecordedRegistry(registry: AgentRegistryInterface): Record
 			provider: (name) => registry.provider(name),
 			tool: (name) => registry.tool(name),
 			authority: (name) => registry.authority(name),
-			scheduler: (name) => registry.scheduler(name),
+			pacer: (name) => registry.pacer(name),
 			build: (input, signal) => {
 				builds.handler(input)
 				return registry.build(input, signal)
@@ -17698,7 +17697,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		timeout: 60_000,
 		budget: createTokenBudget({ max: 1_000_000 }),
 		allowance: createTokenBudget({ max: 1_000_000 }),
-		scheduler: createFlowPacer(),
+		pacer: createFlowPacer(),
 		signal: new AbortController().signal,
 		authority: AGENT_AUTHORITY,
 		conversations: createConversationManager(),
@@ -17746,7 +17745,7 @@ export function buildRequiredLedgerAgentOptions(): Required<LedgerAgentOptions> 
 		limit: 4,
 		timeout: 60_000,
 		on: {},
-		scheduler: createFlowPacer(),
+		pacer: createFlowPacer(),
 		instructions: createInstructionManager(),
 		skills: createSkillManager(),
 		memos: createMemoManager(),

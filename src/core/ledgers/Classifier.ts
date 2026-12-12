@@ -58,7 +58,7 @@ export class Classifier implements ClassifierInterface {
 	 * Asks the judge every question the filing still lacks, in the measured order.
 	 * @param requests - The request ids, which skip category questions and receive only enabled request-topic questions
 	 * @param signal - The caller's signal; an abort returns a fault with completed judgments and usage
-	 * @returns The judgment keys, summed usage, one attempt per logical question in asking order, and the holds this call recorded; a throw from the assign or entities handler, a scheduler rejection, or a caller abort returns the partial result with `fault`; a transient judge rejection under a live signal leaves that question undecided and sets `failure`
+	 * @returns The judgment keys, summed usage, one attempt per logical question in asking order, and the holds this call recorded; a throw from the assign or entities handler, a pacer rejection, or a caller abort returns the partial result with `fault`; a transient judge rejection under a live signal leaves that question undecided and sets `failure`
 	 */
 	async classify(requests: ReadonlySet<string>, signal: AbortSignal): Promise<ClassifierResult> {
 		const results: ClassifierResult[] = []
@@ -280,16 +280,16 @@ export class Classifier implements ClassifierInterface {
 		}
 	}
 
-	// Reports whether the slice since the last host turn has run its length; with no scheduler no clock is read.
+	// Reports whether the slice since the last host turn has run its length; with no pacer no clock is read.
 	#spent(): boolean {
-		return this.#options.scheduler !== undefined && performance.now() - this.#slice >= LEDGER_SLICE
+		return this.#options.pacer !== undefined && performance.now() - this.#slice >= LEDGER_SLICE
 	}
 
 	// Hands the host a turn, raced against the signal so an abort ends it, and opens the next slice.
 	async #turn(signal: AbortSignal): Promise<void> {
-		const scheduler = this.#options.scheduler
-		if (scheduler === undefined) return
-		await raceSignal(scheduler.yield({ signal }), signal)
+		const pacer = this.#options.pacer
+		if (pacer === undefined) return
+		await raceSignal(pacer.yield({ signal }), signal)
 		this.#slice = performance.now()
 	}
 

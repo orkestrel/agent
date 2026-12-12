@@ -101,7 +101,7 @@ import {
 	createThrowingProvider,
 	createAbortingResultProvider,
 	createSecondTurnFailureProvider,
-	createFailingScheduler,
+	createFailingPacer,
 } from './setup.js'
 import {
 	AGENT_WIRE_CASES,
@@ -281,7 +281,7 @@ import {
 	createShiftingTool,
 	createShiftingToolsInput,
 	createStoredConversation,
-	DeafScheduler,
+	DeafPacer,
 	DensityLedgerProvider,
 	drainGuideWireStream,
 	drawDurableBuiltins,
@@ -298,11 +298,11 @@ import {
 	executeUndisclosedCase,
 	FailingProvider,
 	filterOutsideCeiling,
-	GatedScheduler,
+	GatedPacer,
 	LEDGER_ROOM_ARMS,
 	LedgerContactBook,
 	type LedgerRoomEvent,
-	LedgerSweepScheduler,
+	LedgerSweepPacer,
 	measureLedgerRoom,
 	MeteredLedgerProvider,
 	onAskChunk,
@@ -403,10 +403,10 @@ import {
 	createAgentJob,
 	createAgentTurn,
 	createLoopTool,
-	createDeafScheduler,
-	createGatedScheduler,
+	createDeafPacer,
+	createGatedPacer,
 	createPacedLedger,
-	createRecordedScheduler,
+	createRecordedPacer,
 	createRecordedJudge,
 	SilentJudge,
 	buildProviderPartial,
@@ -491,7 +491,7 @@ import {
 	createRecordedBudget,
 	createRecordedTool,
 	createRelayHop,
-	RecordedScheduler,
+	RecordedPacer,
 	ScriptedReads,
 } from './setup.js'
 import {
@@ -724,7 +724,7 @@ describe('agent scenario infrastructure', () => {
 		expect(await one).toEqual({ done: true, value: { content: 'full-1' } })
 	})
 
-	it('supplies provider and scheduler failure boundaries', async () => {
+	it('supplies provider and pacer failure boundaries', async () => {
 		const signal = new AbortController()
 		const thrown = createThrowingProvider('broken', 'prefix')
 		const stream = thrown.stream([], signal.signal)
@@ -743,7 +743,7 @@ describe('agent scenario infrastructure', () => {
 		await expect(secondTurn.stream([], new AbortController().signal).next()).rejects.toThrow(
 			'turn 2 boom',
 		)
-		await expect(createFailingScheduler().yield()).rejects.toThrow('scheduler fault')
+		await expect(createFailingPacer().yield()).rejects.toThrow('pacer fault')
 	})
 })
 
@@ -1126,82 +1126,82 @@ describe('canonical tools', () => {
 	})
 })
 
-describe('createRecordedScheduler', () => {
+describe('createRecordedPacer', () => {
 	it('counts each paced turn boundary and resolves its delay as a no-op', async () => {
-		for (const scheduler of [createRecordedScheduler(), new RecordedScheduler()]) {
-			expect(scheduler.yields).toBe(0)
-			await scheduler.yield()
-			await scheduler.yield()
-			expect(scheduler.yields).toBe(2)
-			await expect(scheduler.delay(1_000)).resolves.toBeUndefined()
+		for (const pacer of [createRecordedPacer(), new RecordedPacer()]) {
+			expect(pacer.yields).toBe(0)
+			await pacer.yield()
+			await pacer.yield()
+			expect(pacer.yields).toBe(2)
+			await expect(pacer.delay(1_000)).resolves.toBeUndefined()
 		}
 	})
 
 	it('rejects with the signal reason on an aborted yield and paces nothing', async () => {
-		for (const scheduler of [createRecordedScheduler(), new RecordedScheduler()]) {
+		for (const pacer of [createRecordedPacer(), new RecordedPacer()]) {
 			const reason = new Error('cancelled')
-			await expect(scheduler.yield({ signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
-			expect(scheduler.yields).toBe(0)
+			await expect(pacer.yield({ signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+			expect(pacer.yields).toBe(0)
 		}
 	})
 
-	it('keeps one scheduler’s count apart from another’s', async () => {
-		const first = createRecordedScheduler()
-		const second = createRecordedScheduler()
+	it('keeps one pacer’s count apart from another’s', async () => {
+		const first = createRecordedPacer()
+		const second = createRecordedPacer()
 		await first.yield()
 		expect([first.yields, second.yields]).toEqual([1, 0])
 	})
 })
 
-describe('createGatedScheduler', () => {
+describe('createGatedPacer', () => {
 	it('holds each yield until the gate resolves, then passes every later one', async () => {
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
+		const pacer = createGatedPacer(gate)
 		const passed = createRecorder<readonly []>()
-		const first = scheduler.yield().then(() => passed.handler())
-		await scheduler.reached
-		await scheduler.delay(1_000)
-		expect([scheduler.yields, passed.count]).toEqual([1, 0])
+		const first = pacer.yield().then(() => passed.handler())
+		await pacer.reached
+		await pacer.delay(1_000)
+		expect([pacer.yields, passed.count]).toEqual([1, 0])
 		gate.resolve()
 		await first
-		await scheduler.yield()
-		expect([scheduler.yields, passed.count]).toEqual([2, 1])
+		await pacer.yield()
+		expect([pacer.yields, passed.count]).toEqual([2, 1])
 	})
 
 	it('rejects a pending yield with the signal reason and an aborted one at once', async () => {
-		const scheduler = createGatedScheduler(Promise.withResolvers<void>())
+		const pacer = createGatedPacer(Promise.withResolvers<void>())
 		const reason = new Error('cancelled')
 		const abort = new AbortController()
-		const pending = scheduler.yield({ signal: abort.signal })
-		await scheduler.reached
+		const pending = pacer.yield({ signal: abort.signal })
+		await pacer.reached
 		abort.abort(reason)
 		await expect(pending).rejects.toBe(reason)
-		await expect(scheduler.yield({ signal: abort.signal })).rejects.toBe(reason)
-		expect(scheduler.yields).toBe(1)
+		await expect(pacer.yield({ signal: abort.signal })).rejects.toBe(reason)
+		expect(pacer.yields).toBe(1)
 	})
 
 	it('resolves a signalled yield through its gate', async () => {
 		const gate = Promise.withResolvers<void>()
-		const pending = createGatedScheduler(gate).yield({ signal: new AbortController().signal })
+		const pending = createGatedPacer(gate).yield({ signal: new AbortController().signal })
 		gate.resolve()
 		await expect(pending).resolves.toBeUndefined()
 	})
 })
 
-describe('createDeafScheduler', () => {
+describe('createDeafPacer', () => {
 	it('leaves a yield pending through an abort, and the resolved gate releases it', async () => {
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createDeafScheduler(gate)
+		const pacer = createDeafPacer(gate)
 		const passed = createRecorder<readonly []>()
 		const abort = new AbortController()
-		const pending = scheduler.yield({ signal: abort.signal }).then(() => passed.handler())
-		await scheduler.reached
+		const pending = pacer.yield({ signal: abort.signal }).then(() => passed.handler())
+		await pacer.reached
 		abort.abort(new Error('cancelled'))
 		await waitForDelay(0)
-		expect([scheduler.yields, passed.count]).toEqual([1, 0])
+		expect([pacer.yields, passed.count]).toEqual([1, 0])
 		gate.resolve()
 		await pending
-		expect([scheduler.yields, passed.count]).toEqual([1, 1])
+		expect([pacer.yields, passed.count]).toEqual([1, 1])
 	})
 })
 
@@ -4041,11 +4041,11 @@ describe('ledger bench builders', () => {
 		})
 		expect('snapshot' in requested).toBe(false)
 		expect(timed.snapshot?.conversation.messages).toHaveLength(8)
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		expect(requested.agent).toEqual({ limit: 8 })
-		expect(buildLedgerBenchOptions(judge, false, undefined, scheduler).agent).toEqual({
+		expect(buildLedgerBenchOptions(judge, false, undefined, pacer).agent).toEqual({
 			limit: 8,
-			scheduler,
+			pacer,
 		})
 		expect(requested.lookups?.[0]?.read({ id: 'OR-1' }, 'No record')).toEqual(
 			extractLedgerOrder({ id: 'OR-1' }),
@@ -4073,11 +4073,11 @@ describe('ledger bench builders', () => {
 
 	it('creates a paced ledger whose cached request asks nothing', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		const { ledger, asked, selections } = createPacedLedger(
 			seed.snapshot,
 			[{ content: 'Noted.' }],
-			scheduler,
+			pacer,
 		)
 		expect((await ledger.respond('What is the status of OR-1000?')).content).toBe('Noted.')
 		expect(asked.count).toBe(0)
@@ -4773,7 +4773,7 @@ describe('guide and shared provider/store helpers', () => {
 		expect(() => JSON.stringify(createHostileSerializer())).toThrow(/BigInt/)
 	})
 
-	it('covers ScriptedProvider, scheduler, judge, header, and selection fixtures', async () => {
+	it('covers ScriptedProvider, pacer, judge, header, and selection fixtures', async () => {
 		const scripted = new ScriptedProvider([{ content: 'hello' }], { recorded: true })
 		expect(await scripted.generate([], new AbortController().signal)).toEqual({ content: 'hello' })
 
@@ -4795,11 +4795,11 @@ describe('guide and shared provider/store helpers', () => {
 		const gate1 = Promise.withResolvers<void>()
 		gate1.resolve()
 		await expect(
-			new GatedScheduler(gate1).yield({ signal: new AbortController().signal }),
+			new GatedPacer(gate1).yield({ signal: new AbortController().signal }),
 		).resolves.toBeUndefined()
 		const gate2 = Promise.withResolvers<void>()
 		gate2.resolve()
-		await expect(new DeafScheduler(gate2).yield()).resolves.toBeUndefined()
+		await expect(new DeafPacer(gate2).yield()).resolves.toBeUndefined()
 
 		const header = new RecordedHeader({ authorization: 'Bearer x' })
 		expect(header.read(new AbortController().signal)).toEqual({ authorization: 'Bearer x' })
@@ -4918,9 +4918,9 @@ describe('ledger scenario, gauge, room sweep, and contact fixtures', () => {
 		).toBeDefined()
 		const holder: { ledger?: LedgerInterface } = { ledger }
 		const sweepLog = createRecorder<[event: LedgerRoomEvent]>()
-		const scheduler = new LedgerSweepScheduler(holder, rng, [['lookup']], sweepLog)
-		scheduler.arm(1)
-		await scheduler.yield()
+		const pacer = new LedgerSweepPacer(holder, rng, [['lookup']], sweepLog)
+		pacer.arm(1)
+		await pacer.yield()
 		applyLedgerSweepAct('hadd', ledger, rng, [['lookup']])
 		buildLedgerSweepAct('hadd', holder, rng, [['lookup']], sweepLog)
 

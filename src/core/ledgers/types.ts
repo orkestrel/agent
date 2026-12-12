@@ -364,15 +364,15 @@ export interface LedgerGaugeSnapshot extends LedgerGauge {
 }
 
 /**
- * Selects the agent bounds, hooks, scheduler, and context libraries a ledger passes through to the agent it builds.
+ * Selects the agent bounds, hooks, pacer, and context libraries a ledger passes through to the agent it builds.
  *
  * @remarks
  * `limit` must be a positive safe integer. Default: the `DEFAULT_LEDGER_LIMIT` constant. The
  * ledger owns every other agent option: the conversation, the tools, the selection handler, and
  * the scope. One memo set can serve many ledgers of one principal, and the plan prices what these
- * libraries add to the head. `scheduler` also reaches the ledger's classifier, which hands the host
+ * libraries add to the head. `pacer` also reaches the ledger's classifier, which hands the host
  * a turn while it files, so a page passes it to keep the filing out of one long task. The classifier
- * and the loop race its yield against the run signal, so a scheduler that ignores its signal still
+ * and the loop race its yield against the run signal, so a pacer that ignores its signal still
  * ends on a cancel. The ledger's agent is always strict: a transient judge failure or another
  * selection failure rejects that `respond` call after the `fault` event, and the next call asks the
  * judge again about whatever is still unanswered. A question the judge refuses is held, as
@@ -402,7 +402,7 @@ export type LedgerAgentOptions = Pick<
 	| 'limit'
 	| 'timeout'
 	| 'on'
-	| 'scheduler'
+	| 'pacer'
 	| 'instructions'
 	| 'skills'
 	| 'memos'
@@ -1190,7 +1190,7 @@ export type LedgerEntityHandler = (text: string, partial: boolean) => ReadonlySe
 
 /**
  * Configures a classifier: the conversation it files, the judge and the wording it asks with, the
- * desk topics, the cutoffs, the ledger's handlers, and the optional scheduler.
+ * desk topics, the cutoffs, the ledger's handlers, and the optional pacer.
  *
  * @remarks
  * `assign` decides the category of a message the ledger wrote or a tool returned, without a
@@ -1201,9 +1201,9 @@ export type LedgerEntityHandler = (text: string, partial: boolean) => ReadonlySe
  * While it pairs corrections, the `classify` method reads each message's quiet flag and near set at
  * most once per call and reuses them for every later correction, so a change to the conversation,
  * its judgments, or the judge's model made while the call waits on the judge or a host turn reaches
- * the next call. `scheduler` paces the
- * filing: before a step, when the `LEDGER_SLICE` constant's milliseconds have run since the last host turn, the call awaits the scheduler's `yield` method. With
- * no scheduler, the call takes no host turn and reads no added clock.
+ * the next call. `pacer` paces the
+ * filing: before a step, when the `LEDGER_SLICE` constant's milliseconds have run since the last host turn, the call awaits the pacer's `yield` method. With
+ * no pacer, the call takes no host turn and reads no added clock.
  */
 export interface ClassifierOptions {
 	readonly conversation: ConversationInterface
@@ -1213,7 +1213,7 @@ export interface ClassifierOptions {
 	readonly thresholds: LedgerThreshold
 	readonly assign: LedgerCategoryHandler
 	readonly entities: LedgerEntityHandler
-	readonly scheduler?: FlowPacerInterface
+	readonly pacer?: FlowPacerInterface
 }
 
 /** Names the filing question a classifier asked: a message's category, a message's topic, or an earlier and later message's amendment or supersession. */
@@ -1266,7 +1266,7 @@ export interface ClassifierResult {
 	readonly usage?: TokenUsage
 	readonly attempts: readonly ClassifierAttempt[]
 	readonly holds: readonly LedgerError[]
-	/** Holds the error when an assign or entities handler throw, a scheduler rejection, or a caller abort interrupts classification; judgments and usage retain the partial result. A judge rejection under a live signal sets no fault. */
+	/** Holds the error when an assign or entities handler throw, a pacer rejection, or a caller abort interrupts classification; judgments and usage retain the partial result. A judge rejection under a live signal sets no fault. */
 	readonly fault?: Error
 	/** Holds the first transient judge rejection of this call under a live signal: that question stays undecided and the filing goes on, so the result is whole but for it. A held question sets none. */
 	readonly failure?: Error
@@ -1288,7 +1288,7 @@ export interface ClassifierInterface {
 	 *
 	 * @param requests - The request ids, which skip category questions and receive only enabled request-topic questions
 	 * @param signal - The signal that aborts the questions; completed judgments stay recorded
-	 * @returns The judgment keys, usage spent, one attempt per logical question, and the holds this call recorded; a throw from the assign or entities handler, a scheduler rejection, or a caller abort returns the partial result with `fault`; a transient judge rejection under a live signal leaves that question undecided and sets `failure`
+	 * @returns The judgment keys, usage spent, one attempt per logical question, and the holds this call recorded; a throw from the assign or entities handler, a pacer rejection, or a caller abort returns the partial result with `fault`; a transient judge rejection under a live signal leaves that question undecided and sets `failure`
 	 */
 	classify(requests: ReadonlySet<string>, signal: AbortSignal): Promise<ClassifierResult>
 	/**

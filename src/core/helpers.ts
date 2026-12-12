@@ -427,7 +427,7 @@ export function removeEntries<K>(keys: readonly K[], remove: (key: K) => boolean
  * An absent signal returns `promise` itself. An already-aborted signal rejects with its reason
  * without waiting. The abort listener is removed as soon as `promise` settles. A rejection of
  * `promise` after the abort is handled here and never surfaces as unhandled. The agent loop races a
- * scheduler's yield and an approver's answer through it, and a ledger's classifier its scheduler's
+ * pacer's yield and an approver's answer through it, and a ledger's classifier its pacer's
  * yield.
  *
  * @param promise - The work to wait for

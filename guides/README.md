@@ -113,7 +113,7 @@ without leaving this guide set.
 
 See [Workflow](workflow.md), a byte-identical mirror of the guide
 for `@orkestrel/workflow` — a runtime dependency, the source of the
-`FlowPacerInterface` contract the agent loop yields to between turns and of the
+`FlowPacerInterface` contract the agent loop yields to between turns through its `pacer` option, and of the
 `FlowRunner` class that the `createAgentRunner` factory composes. It documents **that package's**
 surface, not anything sourced in this repo; it is kept here for the same
 reason.

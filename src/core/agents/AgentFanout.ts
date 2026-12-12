@@ -26,7 +26,7 @@ import { scanJobTree, settleAgentJob } from './helpers.js'
  * A child job runs within its parent. Before a unit spawns or runs, on every attempt, the
  * `execute` method walks the whole tree under it through the `scanJobTree` helper and refuses the
  * unit when any job exceeds its own parent on `tools`, `builtins`, `scope`, `authority`,
- * `provider`, `scheduler`, `limit`, `timeout`, or `budget`, or when a job is malformed or its build
+ * `provider`, `pacer`, `limit`, `timeout`, or `budget`, or when a job is malformed or its build
  * would refuse it (the lines `collectJobRefusals` returns), so nothing in a refused tree spawns, builds,
  * or runs. A child's `workspace` is free, because it renders nothing its own `scope`
  * omits. Each child is held within its parent alone, so the children of one parent can together
@@ -104,7 +104,7 @@ export class AgentFanout implements AgentFanoutInterface {
 					...(refused.length === findings.length
 						? []
 						: [
-								'a child job must stay within its parent on tools, builtins, scope, authority, provider, scheduler, limit, timeout, and budget; enqueue a job that needs more as a root job',
+								'a child job must stay within its parent on tools, builtins, scope, authority, provider, pacer, limit, timeout, and budget; enqueue a job that needs more as a root job',
 							]),
 					...findings,
 				].join('\n'),

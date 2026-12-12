@@ -115,13 +115,13 @@ import {
 	renderLedgerPositions,
 	buildLedgerSnapshotRefusals,
 	computeLedgerErrorCode,
-	createFailingScheduler,
+	createFailingPacer,
 	createGatedProvider,
-	createDeafScheduler,
-	createGatedScheduler,
+	createDeafPacer,
+	createGatedPacer,
 	createLedgerReplay,
 	createPacedLedger,
-	createRecordedScheduler,
+	createRecordedPacer,
 	seedLedgerPrefix,
 	serveLedgerHistory,
 	serveLedgerReplay,
@@ -4016,21 +4016,19 @@ describe('Ledger — a transient failure rejects its request', () => {
 		const { ledger } = createPacedLedger(
 			seed.snapshot,
 			[{ content: 'never' }],
-			createFailingScheduler(),
+			createFailingPacer(),
 		)
-		await expect(ledger.respond('What is the status of OR-1000?')).rejects.toThrow(
-			'scheduler fault',
-		)
-		await expect(ledger.respond('What is open on the desk?')).rejects.toThrow('scheduler fault')
+		await expect(ledger.respond('What is the status of OR-1000?')).rejects.toThrow('pacer fault')
+		await expect(ledger.respond('What is open on the desk?')).rejects.toThrow('pacer fault')
 	})
 
 	it('rejects respond when the conversation changes during selection', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
-		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'never' }], scheduler)
+		const pacer = createGatedPacer(gate)
+		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'never' }], pacer)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		ledger.conversation.add({ role: 'user', content: 'Order OR-1000 is on hold.' })
 		gate.resolve()
 		await expect(pending).rejects.toThrow('changed during selection')
@@ -4040,10 +4038,10 @@ describe('Ledger — a transient failure rejects its request', () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const removed = requireValue(seed.snapshot.conversation.messages[1])
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
-		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'never' }], scheduler)
+		const pacer = createGatedPacer(gate)
+		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'never' }], pacer)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		ledger.conversation.remove(removed.id)
 		gate.resolve()
 		await expect(pending).rejects.toThrow('changed during selection')
@@ -7528,10 +7526,10 @@ describe('Ledger — host turns', () => {
 	it('refuses each entry during a host turn', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
-		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], scheduler)
+		const pacer = createGatedPacer(gate)
+		const { ledger } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], pacer)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		const count = ledger.conversation.count
 		await expect(ledger.respond('Concurrent request.')).rejects.toMatchObject({
 			code: 'CONCURRENCY',
@@ -7548,15 +7546,11 @@ describe('Ledger — host turns', () => {
 	it("refuses another thread's selection in a host turn", async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
-		const { ledger, selections } = createPacedLedger(
-			seed.snapshot,
-			[{ content: 'Noted.' }],
-			scheduler,
-		)
+		const pacer = createGatedPacer(gate)
+		const { ledger, selections } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], pacer)
 		const plain = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }])
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		const other = createConversation()
 		const asked = other.add({ role: 'user', content: 'Other thread.' })
 		const refused = requireValue(
@@ -7595,7 +7589,7 @@ describe('Ledger — host turns', () => {
 			},
 		}
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
+		const pacer = createGatedPacer(gate)
 		const recalled = {
 			content: '',
 			tools: [{ id: 'later', name: 'recall', arguments: { key: 'OR-1000' } }],
@@ -7603,7 +7597,7 @@ describe('Ledger — host turns', () => {
 		const { ledger, selections } = createPacedLedger(
 			seed.snapshot,
 			[recalled, { content: 'Noted.' }],
-			scheduler,
+			pacer,
 		)
 		const plain = createPacedLedger(seed.snapshot, [recalled, { content: 'Noted.' }])
 		const results = createRecorder<readonly [call: ToolCall, result: ToolResult]>()
@@ -7611,7 +7605,7 @@ describe('Ledger — host turns', () => {
 		ledger.agent.emitter.on('tool', results.handler)
 		plain.ledger.agent.emitter.on('tool', unspent.handler)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		// Host code calls the ledger's recall through the agent's tool manager four times while the
 		// gate that holds the selection is still shut, which spends the request's recall limit.
 		for (const topic of ['orders', 'refunds', 'returns', 'billing']) {
@@ -7640,14 +7634,14 @@ describe('Ledger — host turns', () => {
 	it('rejects on an append during a host turn and files the appended message next time', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
+		const pacer = createGatedPacer(gate)
 		const { ledger, asked } = createPacedLedger(
 			seed.snapshot,
 			[{ content: 'Noted.' }, { content: 'Noted again.' }],
-			scheduler,
+			pacer,
 		)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		const before = ledger.conversation.count
 		const added = ledger.conversation.add({ role: 'user', content: 'Order OR-1000 is on hold.' })
 		gate.resolve()
@@ -7665,14 +7659,14 @@ describe('Ledger — host turns', () => {
 			const seed = await seedLedgerPrefix(18, 'correction')
 			const removed = requireValue(seed.snapshot.conversation.messages[1])
 			const gate = Promise.withResolvers<void>()
-			const scheduler = createGatedScheduler(gate)
+			const pacer = createGatedPacer(gate)
 			const { ledger, asked } = createPacedLedger(
 				seed.snapshot,
 				[{ content: '' }, { content: 'Noted.' }],
-				scheduler,
+				pacer,
 			)
 			const pending = ledger.respond('What is the status of OR-1000?')
-			await scheduler.reached
+			await pacer.reached
 			const before = ledger.conversation.count
 			clearOrRemoveMessage(ledger.conversation, cleared, removed.id)
 			gate.resolve()
@@ -7689,12 +7683,12 @@ describe('Ledger — host turns', () => {
 		const ahead = JSON.stringify(['category', requireValue(first).id])
 		const refiled = JSON.stringify(['category', requireValue(second).id])
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
-		const { ledger, asked } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], scheduler)
+		const pacer = createGatedPacer(gate)
+		const { ledger, asked } = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], pacer)
 		const held = requireValue(ledger.conversation.judgments.judgment(refiled))
 		ledger.conversation.judgments.remove(refiled)
 		const pending = ledger.respond('What is the status of OR-1000?')
-		await scheduler.reached
+		await pacer.reached
 		ledger.conversation.judgments.remove(ahead)
 		ledger.conversation.judgments.add(held)
 		gate.resolve()
@@ -7707,15 +7701,15 @@ describe('Ledger — host turns', () => {
 	it('commits partial on an abort in a turn', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
-		const scheduler = createGatedScheduler(gate)
+		const pacer = createGatedPacer(gate)
 		const { ledger, asked } = createPacedLedger(
 			seed.snapshot,
 			[{ content: 'Noted.' }, { content: 'Noted again.' }],
-			scheduler,
+			pacer,
 		)
 		const caller = new AbortController()
 		const pending = ledger.respond('What is the status of OR-1000?', caller.signal)
-		await scheduler.reached
+		await pacer.reached
 		caller.abort('stopped')
 		expect((await pending).partial).toBe(true)
 		expect(asked.count).toBe(0)
@@ -7723,19 +7717,19 @@ describe('Ledger — host turns', () => {
 		expect((await ledger.respond('What is open on the desk?')).partial).toBe(false)
 	})
 
-	it('leaves the ledger free after an abort with a scheduler that ignores its signal', async () => {
+	it('leaves the ledger free after an abort with a pacer that ignores its signal', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
 		const gate = Promise.withResolvers<void>()
 		onTestFinished(() => gate.resolve())
-		const scheduler = createDeafScheduler(gate)
+		const pacer = createDeafPacer(gate)
 		const { ledger, asked } = createPacedLedger(
 			seed.snapshot,
 			[{ content: 'Noted.' }, { content: 'Noted again.' }],
-			scheduler,
+			pacer,
 		)
 		const caller = new AbortController()
 		const pending = ledger.respond('What is the status of OR-1000?', caller.signal)
-		await scheduler.reached
+		await pacer.reached
 		caller.abort('stopped')
 		expect((await pending).partial).toBe(true)
 		expect(asked.count).toBe(0)
@@ -7745,31 +7739,31 @@ describe('Ledger — host turns', () => {
 
 	it('selects the same bytes when paced', async () => {
 		const seed = await seedLedgerPrefix(18, 'correction')
-		const scheduler = createRecordedScheduler()
-		const paced = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], scheduler)
+		const pacer = createRecordedPacer()
+		const paced = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }], pacer)
 		const plain = createPacedLedger(seed.snapshot, [{ content: 'Noted.' }])
 		await paced.ledger.respond('What is the status of OR-1000?')
 		await plain.ledger.respond('What is the status of OR-1000?')
 		const [stepped] = requireValue(paced.selections.calls[0])
 		const [unpaced] = requireValue(plain.selections.calls[0])
-		expect(scheduler.yields).toBeGreaterThan(0)
+		expect(pacer.yields).toBeGreaterThan(0)
 		expect(renderLedgerPositions(stepped.messages, paced.ledger.conversation.messages())).toBe(
 			renderLedgerPositions(unpaced.messages, plain.ledger.conversation.messages()),
 		)
 	})
 
 	it('paces the agent between turns', async () => {
-		const scheduler = createRecordedScheduler()
+		const pacer = createRecordedPacer()
 		// A conversation of the request alone reaches no filing step, so only the agent yields.
 		const ledger = createLedger(
 			createScriptedProvider([
 				{ content: '', tools: [{ id: 'recall', name: 'recall', arguments: { key: 'refunds' } }] },
 				{ content: 'Noted.' },
 			]),
-			buildLedgerOptions({ agent: { scheduler }, topics: [] }),
+			buildLedgerOptions({ agent: { pacer }, topics: [] }),
 		)
 		expect((await ledger.respond('What is open on the desk?')).content).toBe('Noted.')
-		expect(scheduler.yields).toBe(1)
+		expect(pacer.yields).toBe(1)
 	})
 })
 
@@ -7809,7 +7803,7 @@ describe('Ledger — the request event', () => {
 		expect(provider.calls.map((call) => call.tools)).toEqual([undefined, undefined])
 	})
 
-	it('ends a pass at the turn a scheduler yield hides the tools from', async () => {
+	it('ends a pass at the turn a pacer yield hides the tools from', async () => {
 		const provider = createScriptedProvider(
 			Array.from({ length: 12 }, (_, at) => ({
 				content: '',
@@ -7821,7 +7815,7 @@ describe('Ledger — the request event', () => {
 			provider,
 			buildLedgerOptions({
 				agent: {
-					scheduler: {
+					pacer: {
 						// The filing steps yield too, so the scope closes only after a lookup has run.
 						yield: async () => {
 							if (ledger.conversation.messages().some((message) => message.role === 'tool'))
@@ -10589,7 +10583,7 @@ describe('Ledger — the option doors refuse a member their type does not declar
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, scheduler, instructions, skills, memos, workspaces, authority, builtins, delegates, workspace, recollect',
+			'Ledger agent: unknown option "timout"; the options are limit, timeout, on, pacer, instructions, skills, memos, workspaces, authority, builtins, delegates, workspace, recollect',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['timout'],

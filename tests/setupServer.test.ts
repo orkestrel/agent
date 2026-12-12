@@ -162,7 +162,7 @@ describe('addBusyWait', () => {
 })
 
 describe('createLedgerPace', () => {
-	it('creates no scheduler for no pace, a host turn for node, and no host turn for micro', async () => {
+	it('creates no pacer for no pace, a host turn for node, and no host turn for micro', async () => {
 		expect(createLedgerPace(undefined)).toBeUndefined()
 		const fired = createRecorder<readonly []>()
 		setImmediate(() => fired.handler())

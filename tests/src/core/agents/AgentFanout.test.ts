@@ -163,7 +163,7 @@ describe('AgentFanout', () => {
 			.execute([{ ...FANOUT_JOB, children: [{ ...FANOUT_JOB, provider: 'other' }] }])
 			.catch((error: unknown) => error)
 		expect(isAgentError(caught) ? caught.message.split('\n') : []).toEqual([
-			'a child job must stay within its parent on tools, builtins, scope, authority, provider, scheduler, limit, timeout, and budget; enqueue a job that needs more as a root job',
+			'a child job must stay within its parent on tools, builtins, scope, authority, provider, pacer, limit, timeout, and budget; enqueue a job that needs more as a root job',
 			'job.children[0].provider: "other" differs from its parent\'s, which is "main"',
 		])
 	})
@@ -210,7 +210,7 @@ describe('AgentFanout', () => {
 		)
 		expect(lines[1]).toMatch(/^refused job: /)
 		expect(lines).not.toContain(
-			'a child job must stay within its parent on tools, builtins, scope, authority, provider, scheduler, limit, timeout, and budget; enqueue a job that needs more as a root job',
+			'a child job must stay within its parent on tools, builtins, scope, authority, provider, pacer, limit, timeout, and budget; enqueue a job that needs more as a root job',
 		)
 		expect(spawns.count).toBe(0)
 		expect(main.started + other.started).toBe(0)
@@ -235,7 +235,7 @@ describe('AgentFanout', () => {
 			.catch((error: unknown) => error)
 		expect(isAgentError(caught) ? caught.message.split('\n').slice(0, 2) : []).toEqual([
 			'every job in a tree must be readable, hold only the declared members of AgentJobInput, and build under its parent; correct each job a following finding names',
-			'a child job must stay within its parent on tools, builtins, scope, authority, provider, scheduler, limit, timeout, and budget; enqueue a job that needs more as a root job',
+			'a child job must stay within its parent on tools, builtins, scope, authority, provider, pacer, limit, timeout, and budget; enqueue a job that needs more as a root job',
 		])
 	})
 

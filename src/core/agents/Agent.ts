@@ -108,7 +108,7 @@ import {
  * {@link ToolManagerInterface} into a bounded context → provider → tools → repeat turn, exposed
  * as both a one-shot `generate` and a live `stream` that share one private run — bounded by the
  * run `signal`, the `timeout`, and the `budget` folded through `AbortSignal.any`, paced by
- * `scheduler`, with tool iteration capped at `limit`.
+ * `pacer`, with tool iteration capped at `limit`.
  *
  * @remarks
  * - **One loop, two faces.** A single private async generator (`#execute`) drives the
@@ -134,7 +134,7 @@ import {
  *   `allowance` signals; `abort()` fires it. Any trip stops the loop and commits a partial result
  *   (the `result` promise resolves, never rejects, on a cancel) — only a genuine
  *   provider / tool error rejects.
- * - **Paced + capped.** The loop calls the `scheduler` object's `yield` method between turns when given; tool
+ * - **Paced + capped.** The loop calls the `pacer` object's `yield` method between turns when given; tool
  *   iteration is capped at `limit`.
  * - **Two observation surfaces.** The pull {@link AgentChunk} stream carries `turn` entries and
  *   per-token deltas (+ `usage` / `ask` / `call` / `tool` chunks); the push {@link emitter} ({@link AgentEventMap}) carries
@@ -162,7 +162,7 @@ export class Agent implements AgentInterface {
 	// The meter layer's allowance: the budget each content delta's estimate is charged against while
 	// a call streams. `undefined` ⇒ no meter layer; the estimate is still measured for `usage`.
 	readonly #allowance: BudgetInterface<TokenUsage> | undefined
-	readonly #scheduler: FlowPacerInterface | undefined
+	readonly #pacer: FlowPacerInterface | undefined
 	readonly #signal: AbortSignal | undefined
 	// The gate consulted for each admitted call; `undefined` only on an agent built with no `tools`,
 	// where a tool a host adds later through `context.tools` is denied rather than run.
@@ -249,7 +249,7 @@ export class Agent implements AgentInterface {
 		this.#timeoutMs = options?.timeout
 		this.#budget = options?.budget
 		this.#allowance = options?.allowance
-		this.#scheduler = options?.scheduler
+		this.#pacer = options?.pacer
 		this.#signal = options?.signal
 		this.#authority = options?.authority
 		this.#strict = options?.strict ?? true
@@ -611,13 +611,13 @@ export class Agent implements AgentInterface {
 			// can't perturb the turn that immediately follows.
 			this.#emitter.emit('turn', index)
 			// Pace between expensive turns — never before the first. The yield is raced against the run
-			// signal, so a scheduler that ignores it still ends on a cancel; a cancel landing at the turn
+			// signal, so a pacer that ignores it still ends on a cancel; a cancel landing at the turn
 			// boundary surfaces here as a throw and stops the turn like any cancel, while a genuine
-			// scheduler fault propagates.
-			const scheduler = this.#scheduler
-			if (index > 0 && scheduler !== undefined) {
+			// pacer fault propagates.
+			const pacer = this.#pacer
+			if (index > 0 && pacer !== undefined) {
 				try {
-					await raceSignal(scheduler.yield({ signal: abort.signal }), abort.signal)
+					await raceSignal(pacer.yield({ signal: abort.signal }), abort.signal)
 				} catch (error) {
 					if (!abort.signal.aborted) throw error
 				}
@@ -1432,7 +1432,7 @@ export class Agent implements AgentInterface {
 				...(spec.limit === undefined ? {} : { limit: spec.limit }),
 				...(spec.timeout === undefined ? {} : { timeout: spec.timeout }),
 				...(childBudget === undefined ? {} : { budget: childBudget }),
-				...(this.#scheduler === undefined ? {} : { scheduler: this.#scheduler }),
+				...(this.#pacer === undefined ? {} : { pacer: this.#pacer }),
 				strict: this.#strict,
 				...(spec.think === undefined ? {} : { think: spec.think }),
 			})

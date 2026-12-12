@@ -182,7 +182,7 @@ export class StudyMemorySession implements StudySessionInterface {
 							runtime,
 							evidence: this.#trace,
 						}),
-				this.#transport,
+				{ latch: this.#transport },
 			)
 			this.#workspaces.add({ id: STUDY_MEMORY_WORKSPACE })
 			this.#ledger = options.ledger.createLedger(observer, {

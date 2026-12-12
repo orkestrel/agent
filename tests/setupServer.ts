@@ -19,7 +19,7 @@ import { createNodePacer } from '@orkestrel/workflow/server'
 import {
 	buildLedgerBenchOptions,
 	createLedgerJudge,
-	createRecordedScheduler,
+	createRecordedPacer,
 	createScriptedProvider,
 	LEDGER_BENCH_MODEL,
 	measureLedgerText,
@@ -119,13 +119,13 @@ export interface HostTimes {
 /** Names what a ledger bench process does: seed, digest, time selections, or time direct recalls. */
 export type LedgerCellTask = 'seed' | 'digest' | 'time' | 'recall'
 
-/** Names the scheduler a ledger bench sample passes: the host's Node backend, or a stub resolving with no macrotask. */
+/** Names the pacer a ledger bench sample passes: the host's Node backend, or a stub resolving with no macrotask. */
 export type LedgerCellPace = 'node' | 'micro'
 
 /**
  * Carries one ledger bench cell: the arm and size, the measured sample count, the task, and the
  * optional busy wait, fixed warmup count, seed file, record file, and pace. With no pace, a sample
- * passes no scheduler and arms no heartbeat.
+ * passes no pacer and arms no heartbeat.
  */
 export interface LedgerCell {
 	readonly arm: LedgerBenchArm
@@ -214,14 +214,14 @@ export function addBusyWait(
 }
 
 /**
- * Creates the scheduler a ledger bench sample passes.
+ * Creates the pacer a ledger bench sample passes.
  *
- * @param pace - The cell's pace; undefined passes no scheduler
+ * @param pace - The cell's pace; undefined passes no pacer
  * @returns The Node backend, a recording stub that resolves with no macrotask, or undefined
  */
 export function createLedgerPace(pace: LedgerCellPace | undefined): FlowPacerInterface | undefined {
 	if (pace === undefined) return undefined
-	return pace === 'node' ? createNodePacer() : createRecordedScheduler()
+	return pace === 'node' ? createNodePacer() : createRecordedPacer()
 }
 
 /**
@@ -284,7 +284,7 @@ export function readLedgerHeartbeat(
  *
  * @param snapshot - The seeded snapshot to hydrate from
  * @param wait - The busy wait in milliseconds, registered after the `start` mark; undefined registers none
- * @param pace - The scheduler to pass and the heartbeat to arm at the `start` mark; undefined does neither
+ * @param pace - The pacer to pass and the heartbeat to arm at the `start` mark; undefined does neither
  * @param task - The region to time: selection, or one direct recall during its first selection event
  * @param judge - The optional answering boundary a negative control uses; omitted rejects every ask
  * @returns The selected region's wall and CPU, judge calls, event tallies, attempt outcomes, the selection digest (including the recall result for recall), and optional selection heartbeat

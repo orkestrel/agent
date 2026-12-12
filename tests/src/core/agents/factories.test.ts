@@ -739,15 +739,15 @@ describe('createAgentQueue — durability, extended', () => {
 		expect(provider.started).toBe(0)
 	})
 
-	it('rejects loudly on enqueue when a job names a missing scheduler', async () => {
+	it('rejects loudly on enqueue when a job names a missing pacer', async () => {
 		const provider = createScriptedProvider([{ content: 'x' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const queue = createAgentQueue({ registry })
 		const caught = await queue
-			.enqueue(createAgentJob({ scheduler: 'ghost' }))
+			.enqueue(createAgentJob({ pacer: 'ghost' }))
 			.catch((error: unknown) => error)
 		expect(caught).toBeInstanceOf(Error)
-		expect(caught instanceof Error ? caught.message : '').toBe('unknown scheduler: "ghost"')
+		expect(caught instanceof Error ? caught.message : '').toBe('unknown pacer: "ghost"')
 		expect(isAgentJobError(caught)).toBe(false)
 		expect(provider.started).toBe(0)
 	})

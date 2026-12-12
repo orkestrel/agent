@@ -691,7 +691,7 @@ export function collectJobRefusals(
  * its `tools` is one its parent names (a parent with no `tools` names none), each of its `builtins`
  * is one its parent names (a parent with no `builtins` names none), each name in each list of its
  * `scope` is in its parent's same list (a job with no `scope` holds the three lists empty), its
- * `authority` and `scheduler` are absent or its parent's, its `provider` is its parent's, its `limit`
+ * `authority` and `pacer` are absent or its parent's, its `provider` is its parent's, its `limit`
  * is at most its parent's (an absent `limit` reads `DEFAULT_AGENT_LIMIT`), and, where its parent
  * holds a `timeout` or a `budget`, it holds one no larger. `system`, `messages`, and `workspace` are
  * free: a `workspace` renders nothing its own `scope` omits. A refused job's finding
@@ -768,9 +768,9 @@ export function scanJobTree(root: AgentJobInput): readonly string[] {
 					job.provider === parent.provider
 						? undefined
 						: `${path}.provider: ${preview(job.provider)} differs from its parent's, which is ${preview(parent.provider)}`,
-					job.scheduler === undefined || job.scheduler === parent.scheduler
+					job.pacer === undefined || job.pacer === parent.pacer
 						? undefined
-						: `${path}.scheduler: ${preview(job.scheduler)} is neither absent nor its parent's, which is ${parent.scheduler === undefined ? 'none' : preview(parent.scheduler)}`,
+						: `${path}.pacer: ${preview(job.pacer)} is neither absent nor its parent's, which is ${parent.pacer === undefined ? 'none' : preview(parent.pacer)}`,
 					limit <= bound
 						? undefined
 						: `${path}.limit: ${job.limit === undefined ? `none reads ${limit}, which exceeds` : `${limit} exceeds`} its parent's ${bound}`,

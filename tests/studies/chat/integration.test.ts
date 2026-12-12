@@ -107,7 +107,7 @@ describe('study chat integration', () => {
 					},
 				}
 				await expect(
-					new StudyAgentJudge(new StudyChatJudge(), transport).ask(
+					new StudyAgentJudge(new StudyChatJudge(), { latch: transport }).ask(
 						request,
 						new AbortController().signal,
 					),

@@ -158,7 +158,7 @@ export function isAgentJobError(value: unknown): value is AgentJobError {
  * per run and a distinct conversation per run.
  * `'LIMIT'` reports a construction or per-run `limit` that is not a positive safe integer.
  * `'REGISTRY'` reports a rehydration name absent from its registry pool, on `provider` / `tool` /
- * `authority` / `scheduler` / `build`, whose `context` names the `category` and the `name`, and a
+ * `authority` / `pacer` / `build`, whose `context` names the `category` and the `name`, and a
  * job `build` refuses as a record, whose `context` holds the contract's `faults` or the
  * `refusals` lines `collectJobRefusals` returns. `'SCHEMA'` reports a `strict` run whose final
  * answer fails the run's `schema`, `contract`, or `check`; it rejects the run's `result`.

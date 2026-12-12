@@ -33,7 +33,7 @@ import {
 	createAddTool,
 	createDurableFixture,
 	createDurablePools,
-	createRecordedScheduler,
+	createRecordedPacer,
 	createScriptedProvider,
 	createToolCall,
 	createTurnRegistry,
@@ -48,26 +48,26 @@ import {
 // registry's own contract (Ollama-free, a scripted provider): the accessors resolve a
 // registered name and THROW a clear error on an unknown one; `build` rehydrates a seeded,
 // signal-wired agent from a serializable AgentJobInput — messages seeded, system / limit
-// / timeout / budget / authority / scheduler wired (asserted behaviourally, because they're
+// / timeout / budget / authority / pacer wired (asserted behaviourally, because they're
 // `#private` on Agent), the cancel threaded; a `budget` number becomes a token budget;
 // `tools` names resolve into the agent's manager. The job descriptor IS serializable.
 
 describe('AgentRegistry — accessors', () => {
-	it('resolves a registered provider / tool / authority / scheduler by name', () => {
+	it('resolves a registered provider / tool / authority / pacer by name', () => {
 		const provider = createScriptedProvider([{ content: 'ok' }])
 		const tool = createAddTool()
 		const authority = createAuthority({ fallback: { zone: 'default', verdict: 'allow' } })
-		const scheduler = createFlowPacer()
+		const pacer = createFlowPacer()
 		const registry = createAgentRegistry({
 			providers: { main: provider },
 			tools: { add: tool },
 			authorities: { gate: authority },
-			schedulers: { pacer: scheduler },
+			pacers: { turns: pacer },
 		})
 		expect(registry.provider('main')).toBe(provider)
 		expect(registry.tool('add')).toBe(tool)
 		expect(registry.authority('gate')).toBe(authority)
-		expect(registry.scheduler('pacer')).toBe(scheduler)
+		expect(registry.pacer('turns')).toBe(pacer)
 	})
 
 	it('throws a clear, kind-specific error on an unknown name', () => {
@@ -75,7 +75,7 @@ describe('AgentRegistry — accessors', () => {
 		expect(() => registry.provider('ghost')).toThrow('unknown provider: "ghost"')
 		expect(() => registry.tool('ghost')).toThrow('unknown tool: "ghost"')
 		expect(() => registry.authority('ghost')).toThrow('unknown authority: "ghost"')
-		expect(() => registry.scheduler('ghost')).toThrow('unknown scheduler: "ghost"')
+		expect(() => registry.pacer('ghost')).toThrow('unknown pacer: "ghost"')
 	})
 
 	it('throws an AgentError carrying code REGISTRY, so a catch branches without parsing the message', () => {
@@ -148,6 +148,23 @@ describe('AgentRegistry — build (rehydration)', () => {
 		expect(isAgentError(error) && error.context).toEqual({
 			faults: [{ reason: 'extra', path: ['authorty'] }],
 		})
+	})
+
+	it('refuses a stored job that carries `scheduler`, naming it under an extra fault', () => {
+		const registry = createAgentRegistry({
+			providers: { p: createScriptedProvider([]) },
+			pacers: { turns: createFlowPacer() },
+		})
+		const error = captureError(() =>
+			Reflect.apply(registry.build, registry, [{ provider: 'p', scheduler: 'turns' }]),
+		)
+		expect(isAgentError(error) && error.code).toBe('REGISTRY')
+		expect(isAgentError(error) && error.context).toEqual({
+			faults: [{ reason: 'extra', path: ['scheduler'] }],
+		})
+		expect(registry.build({ provider: 'p', pacer: 'turns' }).context.messages.messages()).toEqual(
+			[],
+		)
 	})
 
 	it('refuses a job member of the wrong type, with no repair', () => {
@@ -309,8 +326,8 @@ describe('AgentRegistry — build (rehydration)', () => {
 		expect(registry.build({ provider: 'main', messages: [], limit: 1 }).status).toBe('idle')
 	})
 
-	it('resolves a `scheduler` name and the rehydrated loop paces through it', async () => {
-		const scheduler = createRecordedScheduler()
+	it('resolves a `pacer` name and the rehydrated loop paces through it', async () => {
+		const pacer = createRecordedPacer()
 		const provider = createScriptedProvider([
 			{ content: '', tools: [{ id: 'c1', name: 'loop', arguments: {} }] },
 			{ content: '', tools: [{ id: 'c2', name: 'loop', arguments: {} }] },
@@ -320,20 +337,20 @@ describe('AgentRegistry — build (rehydration)', () => {
 			authorities: { allow: AGENT_AUTHORITY },
 			providers: { main: provider },
 			tools: { loop: createLoopTool() },
-			schedulers: { pacer: scheduler },
+			pacers: { turns: pacer },
 		})
 		const agent = registry.build({
 			provider: 'main',
 			messages: [{ role: 'user', content: 'go' }],
 			tools: ['loop'],
 			authority: 'allow',
-			scheduler: 'pacer',
+			pacer: 'turns',
 			limit: 5,
 		})
 		await agent.generate()
-		// 3 turns ran → the resolved scheduler yielded between turns (before 2 and 3).
+		// 3 turns ran → the resolved pacer yielded between turns (before 2 and 3).
 		expect(provider.started).toBe(3)
-		expect(scheduler.yields).toBe(2)
+		expect(pacer.yields).toBe(2)
 	})
 
 	it('resolves an `authority` name and the rehydrated loop consults it (a denial is fed back)', async () => {
@@ -388,15 +405,15 @@ describe('AgentRegistry — build (rehydration)', () => {
 		)
 	})
 
-	it('throws when a job names an unknown scheduler (loud failure, never a silent skip)', () => {
-		// A missing scheduler throws on build — a post-crash job naming a
+	it('throws when a job names an unknown pacer (loud failure, never a silent skip)', () => {
+		// A missing pacer throws on build — a post-crash job naming a
 		// pacer not in the registry must crash at build rather than run unpaced.
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
-			schedulers: { pacer: createFlowPacer() },
+			pacers: { turns: createFlowPacer() },
 		})
-		expect(() => registry.build({ provider: 'main', messages: [], scheduler: 'ghost' })).toThrow(
-			'unknown scheduler: "ghost"',
+		expect(() => registry.build({ provider: 'main', messages: [], pacer: 'ghost' })).toThrow(
+			'unknown pacer: "ghost"',
 		)
 	})
 
@@ -554,7 +571,7 @@ describe('AgentRegistry — build (field wiring completeness)', () => {
 	})
 
 	it('builds a runnable agent from a job that needs no optional pools (only `providers` registered)', async () => {
-		// A registry with ONLY providers (tools / authorities / schedulers omitted) builds a
+		// A registry with ONLY providers (tools / authorities / pacers omitted) builds a
 		// job that needs none of them — proving the optional pools default to empty, not throw.
 		const provider = createScriptedProvider([{ content: 'ok' }])
 		const registry = createAgentRegistry({ providers: { main: provider } })
@@ -754,11 +771,11 @@ describe('AgentRegistry — empty registry', () => {
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
 			tools: {},
 			authorities: {},
-			schedulers: {},
+			pacers: {},
 		})
 		expect(() => registry.tool('x')).toThrow('unknown tool: "x"')
 		expect(() => registry.authority('x')).toThrow('unknown authority: "x"')
-		expect(() => registry.scheduler('x')).toThrow('unknown scheduler: "x"')
+		expect(() => registry.pacer('x')).toThrow('unknown pacer: "x"')
 	})
 })
 

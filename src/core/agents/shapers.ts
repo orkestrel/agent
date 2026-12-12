@@ -39,7 +39,7 @@ export const agentJobShape = objectShape({
 	system: optionalShape(stringShape()),
 	tools: optionalShape(arrayShape(stringShape())),
 	authority: optionalShape(stringShape()),
-	scheduler: optionalShape(stringShape()),
+	pacer: optionalShape(stringShape()),
 	limit: optionalShape(integerShape({ min: 1, max: Number.MAX_SAFE_INTEGER })),
 	timeout: optionalShape(integerShape({ min: 0, max: MAX_TIMEOUT_MS })),
 	budget: optionalShape(numberShape({ min: 0 })),
