@@ -1437,7 +1437,7 @@ export interface AgentRegistryOptions {
  * - `partial` — the partial policy. A partial {@link AgentResult} (a job committed
  *   early from an abort / budget / timeout) is by default a failure: the handler throws
  *   an {@link import('./errors.js').AgentJobError}, so the Queue's retries (and a
- *   Runner's fail-fast) engage. Set `true` to treat a partial as success instead — the
+ *   `FlowRunner` instance's fail-fast) engage. Set `true` to treat a partial as success instead — the
  *   handler resolves the partial result rather than throwing.
  * - `concurrency` / `retries` / `timeout` / `store` — passed straight to the backing
  *   `QueueInterface` (see `QueueOptions`): bounded concurrency, the retry budget, the

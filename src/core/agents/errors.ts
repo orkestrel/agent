@@ -12,7 +12,7 @@ import {
 
 // A real error type, not a sentinel. An agent job treats a partial result
 // (a job committed early from an abort / budget / timeout) as a failure by default — the
-// queue / runner handler throws this so the Queue's retries + a Runner's fail-fast
+// queue / runner handler throws this so the Queue's retries + a `FlowRunner` instance's fail-fast
 // engage. It carries the partial AgentResult so a caller (or a `retries: 0` enqueue that
 // rejects with it) can still inspect what accumulated.
 
@@ -26,7 +26,7 @@ import {
  * A partial result means the agent was cancelled (an external `signal` abort, a queue /
  * runner abort threaded in, a `timeout` deadline, or an exhausted token `budget`) rather
  * than finishing naturally. For a durable job that is a failure by default: throwing this
- * lets the Queue's retries re-run the job and a Runner's fail-fast abort its siblings.
+ * lets the Queue's retries re-run the job and a `FlowRunner` instance's fail-fast abort its siblings.
  * Set `partial: true` (see `AgentQueueOptions` / `AgentRunnerOptions`) to treat a
  * partial as success instead, in which case this is never thrown. Narrow a caught value
  * with {@link isAgentJobError} to read `partial`. `code` is the machine-readable condition

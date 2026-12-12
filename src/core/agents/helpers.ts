@@ -592,7 +592,7 @@ export function measureRequest(request: ProviderRequest): RequestMeasure {
  * @remarks
  * A turn that committed partial (a cancel — abort / budget / timeout) is by default a
  * failure, so it throws an {@link import('./errors.js').AgentJobError} carrying the partial
- * (the Queue's retries + a Runner's fail-fast then engage); the `partial` policy resolves
+ * (the Queue's retries + a `FlowRunner` instance's fail-fast then engage); the `partial` policy resolves
  * it as success instead. A natural finish always resolves with its result.
  *
  * @param agent - The rehydrated {@link AgentInterface} to run to its {@link AgentResult}

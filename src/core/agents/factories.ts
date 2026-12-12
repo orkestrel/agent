@@ -282,7 +282,7 @@ export function createAgentQueue(
  *
  * @remarks
  * - **Composes the substrate (no new engine).** Bounded `concurrency`, `retries`, the
- *   per-attempt `timeout`, ordered results, and fail-fast are all the backing Runner's;
+ *   per-attempt `timeout`, ordered results, and fail-fast all come from the backing `FlowRunner` instance;
  *   the handler adds only rehydration + the partial policy.
  * - **Sub-agent fan-out.** Each unit's handler receives a `FlowControllerInterface` whose
  *   `spawn(childJob)` launches a child agent job through the same bounded queue (the
