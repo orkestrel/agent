@@ -5,7 +5,7 @@ import type {
 	AgentRegistryInterface,
 	AgentResult,
 } from './types.js'
-import type { ControllerInterface } from '@orkestrel/workflow'
+import type { FlowControllerInterface } from '@orkestrel/workflow'
 import { defaultOption, isBoolean, resolveOptionFields } from '@orkestrel/contract'
 import { JOB_REFUSAL_PREFIX } from './constants.js'
 import { AgentError } from './errors.js'
@@ -38,11 +38,11 @@ import { scanJobTree, settleAgentJob } from './helpers.js'
  * ```ts
  * import type { AgentJobInput, ProviderInterface } from '@orkestrel/agent'
  * import { AgentFanout, createAgentRegistry } from '@orkestrel/agent'
- * import { createRunner } from '@orkestrel/workflow'
+ * import { createFlowRunner } from '@orkestrel/workflow'
  *
  * declare const provider: ProviderInterface // any concrete implementation supplied by the host app
  * const fanout = new AgentFanout(createAgentRegistry({ providers: { main: provider } }), { partial: false })
- * const runner = createRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
+ * const runner = createFlowRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
  * const child: AgentJobInput = { provider: 'main', messages: [{ role: 'user', content: 'child' }] }
  * const parent: AgentJobInput = { ...child, messages: [{ role: 'user', content: 'parent' }], children: [child] }
  * const results = await runner.execute([parent]) // the parent's result, then the child's
@@ -89,7 +89,7 @@ export class AgentFanout implements AgentFanoutInterface {
 	 * @throws {AgentError} Thrown with code `'REGISTRY'` when a job in the unit's tree is malformed or exceeds its parent, or when the registry cannot rehydrate the unit
 	 * @throws {AgentJobError} Thrown when the run ended partial and the partial policy is `false`
 	 */
-	execute(controller: ControllerInterface<AgentJobInput, AgentResult>): Promise<AgentResult> {
+	execute(controller: FlowControllerInterface<AgentJobInput, AgentResult>): Promise<AgentResult> {
 		const findings = scanJobTree(controller.input)
 		if (findings.length > 0) {
 			const refused = findings.filter((finding) => finding.startsWith(JOB_REFUSAL_PREFIX))

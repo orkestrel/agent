@@ -31,7 +31,7 @@ import type { BudgetInterface, MeterInterface, TokenUsage } from '@orkestrel/bud
 import type { ContractInterface, Result } from '@orkestrel/contract'
 import type { EmitterInterface } from '@orkestrel/emitter'
 import type { ToolCall, ToolDefinition, ToolInterface, ToolResult } from '@orkestrel/tool'
-import type { SchedulerInterface } from '@orkestrel/workflow'
+import type { FlowPacerInterface } from '@orkestrel/workflow'
 import type { TimeoutInterface } from '@orkestrel/timeout'
 import { createAbort } from '@orkestrel/abort'
 import { createTokenBudget, createTokenMeter } from '@orkestrel/budget'
@@ -51,7 +51,7 @@ import {
 } from '@orkestrel/contract'
 import { createTimeout } from '@orkestrel/timeout'
 import { Emitter } from '@orkestrel/emitter'
-import { createRunner } from '@orkestrel/workflow'
+import { createFlowRunner } from '@orkestrel/workflow'
 import { AgentContext, createScope, intersectFilters } from '../contexts/index.js'
 import {
 	AGENT_OPTION_KEYS,
@@ -162,7 +162,7 @@ export class Agent implements AgentInterface {
 	// The meter layer's allowance: the budget each content delta's estimate is charged against while
 	// a call streams. `undefined` ⇒ no meter layer; the estimate is still measured for `usage`.
 	readonly #allowance: BudgetInterface<TokenUsage> | undefined
-	readonly #scheduler: SchedulerInterface | undefined
+	readonly #scheduler: FlowPacerInterface | undefined
 	readonly #signal: AbortSignal | undefined
 	// The gate consulted for each admitted call; `undefined` only on an agent built with no `tools`,
 	// where a tool a host adds later through `context.tools` is denied rather than run.
@@ -1375,7 +1375,7 @@ export class Agent implements AgentInterface {
 		channel: Channel<AgentChunk>,
 		denied: Set<number>,
 	): Promise<readonly ToolResult[]> {
-		const runner = createRunner<
+		const runner = createFlowRunner<
 			readonly [number, { readonly call: ToolCall; readonly tool: ToolInterface | undefined }],
 			ToolResult
 		>({

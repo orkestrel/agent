@@ -16,11 +16,11 @@ import type {
 	ChannelInterface,
 } from './types.js'
 import type { QueueInterface } from '@orkestrel/queue'
-import type { RunnerInterface } from '@orkestrel/workflow'
+import type { FlowRunnerInterface } from '@orkestrel/workflow'
 import type { ToolInterface, ToolOptions } from '@orkestrel/tool'
 import { refuseOptionKeys } from '@orkestrel/contract'
 import { createQueue } from '@orkestrel/queue'
-import { createRunner } from '@orkestrel/workflow'
+import { createFlowRunner } from '@orkestrel/workflow'
 import { createTool } from '@orkestrel/tool'
 import { Agent } from './Agent.js'
 import { AgentFanout } from './AgentFanout.js'
@@ -275,8 +275,8 @@ export function createAgentQueue(
 }
 
 /**
- * Creates an agent-job runner — a {@link RunnerInterface} over serializable
- * values of {@link AgentJobInput} that composes `createRunner` (one-shot, ordered, fail-fast), each unit
+ * Creates an agent-job runner — a {@link FlowRunnerInterface} over serializable
+ * values of {@link AgentJobInput} that composes `createFlowRunner` (one-shot, ordered, fail-fast), each unit
  * rehydrated through the `registry` and subjected to the partial policy. The runner also carries
  * sub-agent fan-out: a parent job's handler can call `controller.spawn` with a child job.
  *
@@ -284,13 +284,13 @@ export function createAgentQueue(
  * - **Composes the substrate (no new engine).** Bounded `concurrency`, `retries`, the
  *   per-attempt `timeout`, ordered results, and fail-fast are all the backing Runner's;
  *   the handler adds only rehydration + the partial policy.
- * - **Sub-agent fan-out.** Each unit's handler receives a `ControllerInterface` whose
+ * - **Sub-agent fan-out.** Each unit's handler receives a `FlowControllerInterface` whose
  *   `spawn(childJob)` launches a child agent job through the same bounded queue (the
  *   child's result joins the run after the declared units, in spawn order). A unit spawns its
  *   declared `children` on its first attempt only, so a retried parent never runs a child
  *   twice. On a bounded
  *   runner, fan out and return — do not await a spawn inline from within the handler (a
- *   slot-holding handler awaiting its own spawn can deadlock; see `ControllerInterface`).
+ *   slot-holding handler awaiting its own spawn can deadlock; see `FlowControllerInterface`).
  * - **Partial policy + cancellation.** Same as `createAgentQueue`: a partial result
  *   throws by default (the run's fail-fast engages), `partial: true` resolves it; the
  *   handler threads `controller.signal` into `registry.build`, so a runner abort / a
@@ -298,7 +298,7 @@ export function createAgentQueue(
  *
  * @param options - The `registry`, the `partial` policy, and the substrate knobs
  *   (`concurrency` / `retries` / `timeout`) (see {@link AgentRunnerOptions})
- * @returns A {@link RunnerInterface} of {@link AgentJobInput} → {@link AgentResult}
+ * @returns A {@link FlowRunnerInterface} of {@link AgentJobInput} → {@link AgentResult}
  *
  * @example
  * ```ts
@@ -314,11 +314,11 @@ export function createAgentQueue(
  */
 export function createAgentRunner(
 	options: AgentRunnerOptions,
-): RunnerInterface<AgentJobInput, AgentResult> {
+): FlowRunnerInterface<AgentJobInput, AgentResult> {
 	refuseOptionKeys(options, RUNNER_OPTION_KEYS, 'createAgentRunner', 'AgentRunnerOptions')
 	const { registry, partial = false } = options
 	const fanout = new AgentFanout(registry, { partial })
-	return createRunner<AgentJobInput, AgentResult>({
+	return createFlowRunner<AgentJobInput, AgentResult>({
 		...extractQueueOptions(options),
 		handler: fanout.execute.bind(fanout),
 	})

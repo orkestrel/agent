@@ -52,7 +52,7 @@ import {
 	onToolChunk,
 } from '../../../setup.js'
 import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest'
-import { createRunner, createScheduler } from '@orkestrel/workflow'
+import { createFlowRunner, createFlowPacer } from '@orkestrel/workflow'
 import {
 	attempt,
 	booleanShape,
@@ -2589,7 +2589,7 @@ describe('Agent — cancellation timing matrix', () => {
 		// between turns; the abort lands while parked in the real yield.
 		const tools = createToolManager()
 		tools.add(createLoopTool())
-		const scheduler = createScheduler() // the REAL scheduler — yield rejects on abort
+		const scheduler = createFlowPacer() // the REAL scheduler — yield rejects on abort
 		const provider = createScriptedProvider(
 			Array.from({ length: 6 }, () => ({
 				result: { content: 'turn', tools: [createToolCall({ id: 'c', name: 'loop' })] },
@@ -11743,7 +11743,7 @@ describe('Agent — authority context identity and advertised definition', () =>
 describe('Agent — built-in delegates (phase 4, claims 4.1-4.14, K1a-K5, Q2, Q3, Q7)', () => {
 	it('runs runner units one at a time in input order and destroys cleanly (K1a)', async () => {
 		const order = createRecorder<[string]>()
-		const runner = createRunner<string, string>({
+		const runner = createFlowRunner<string, string>({
 			concurrency: 1,
 			handler: async (controller) => {
 				order.handler(`start:${controller.input}`)

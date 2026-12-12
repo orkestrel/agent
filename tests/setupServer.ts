@@ -3,7 +3,7 @@ import type { JudgeInterface, LedgerSnapshot, Selection } from '@src/core'
 import type { RouteInput } from '@orkestrel/router'
 import type { ServerInterface } from '@orkestrel/server'
 import type { RecorderInterface } from '@orkestrel/test'
-import type { SchedulerInterface } from '@orkestrel/workflow'
+import type { FlowPacerInterface } from '@orkestrel/workflow'
 import type { ToolResult } from '@orkestrel/tool'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
@@ -15,7 +15,7 @@ import { createDispatcher } from '@orkestrel/router'
 import { createServer } from '@orkestrel/server'
 import { hashStudyBytes } from '@orkestrel/study/server'
 import { createRecorder, requireValue, resolveRoot } from '@orkestrel/test'
-import { createNodeScheduler } from '@orkestrel/workflow/server'
+import { createNodePacer } from '@orkestrel/workflow/server'
 import {
 	buildLedgerBenchOptions,
 	createLedgerJudge,
@@ -219,9 +219,9 @@ export function addBusyWait(
  * @param pace - The cell's pace; undefined passes no scheduler
  * @returns The Node backend, a recording stub that resolves with no macrotask, or undefined
  */
-export function createLedgerPace(pace: LedgerCellPace | undefined): SchedulerInterface | undefined {
+export function createLedgerPace(pace: LedgerCellPace | undefined): FlowPacerInterface | undefined {
 	if (pace === undefined) return undefined
-	return pace === 'node' ? createNodeScheduler() : createRecordedScheduler()
+	return pace === 'node' ? createNodePacer() : createRecordedScheduler()
 }
 
 /**

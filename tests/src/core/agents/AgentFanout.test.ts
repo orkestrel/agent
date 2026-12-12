@@ -8,7 +8,7 @@ import {
 } from '@src/core'
 import { isContractError } from '@orkestrel/contract'
 import { captureError, createRecorder, invokeUnchecked } from '@orkestrel/test'
-import { createRunner } from '@orkestrel/workflow'
+import { createFlowRunner } from '@orkestrel/workflow'
 import { describe, expect, it } from 'vitest'
 import {
 	DURABLE_DRAWS,
@@ -46,7 +46,7 @@ describe('AgentFanout', () => {
 			{ content: 'child' },
 		])
 		const fanout = new AgentFanout(registry, { partial: false })
-		const runner = createRunner<AgentJobInput, AgentResult>({
+		const runner = createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			retries: 1,
 			concurrency: 1,
@@ -66,7 +66,7 @@ describe('AgentFanout', () => {
 	it('spawns the children of every distinct unit it executes', async () => {
 		const registry = createAgentRegistry({ providers: { main: createEchoProvider() } })
 		const fanout = new AgentFanout(registry, { partial: false })
-		const runner = createRunner<AgentJobInput, AgentResult>({
+		const runner = createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			concurrency: 2,
 		})
@@ -87,13 +87,13 @@ describe('AgentFanout', () => {
 		// A `budget: 0` job is born exhausted, so its agent commits an empty partial.
 		const job = createAgentJob({ budget: 0 })
 		const lenient = new AgentFanout(createTurnRegistry({ content: 'unused' }), { partial: true })
-		const resolved = await createRunner<AgentJobInput, AgentResult>({
+		const resolved = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: lenient.execute.bind(lenient),
 		}).execute([job])
 		expect(resolved.map((result) => [result.content, result.partial])).toEqual([['', true]])
 
 		const strict = new AgentFanout(createTurnRegistry({ content: 'unused' }), { partial: false })
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: strict.execute.bind(strict),
 		})
 			.execute([job])
@@ -107,7 +107,7 @@ describe('AgentFanout', () => {
 	it.each(FANOUT_WITHIN_CASES)('spawns a child $name', async ({ parent, child }) => {
 		const { main, registry } = createFanoutFixture([{ content: 'parent' }, { content: 'child' }])
 		const fanout = new AgentFanout(registry, { partial: false })
-		const results = await createRunner<AgentJobInput, AgentResult>({
+		const results = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 		}).execute([{ ...parent, children: [child] }])
 		expect(results.map((result) => result.content)).toEqual(['parent', 'child'])
@@ -120,7 +120,7 @@ describe('AgentFanout', () => {
 			const { main, other, registry } = createFanoutFixture()
 			const fanout = new AgentFanout(registry, { partial: false })
 			const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-			const caught = await createRunner<AgentJobInput, AgentResult>({
+			const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 				handler: fanout.execute.bind(fanout),
 				on: { spawn: spawns.handler },
 			})
@@ -140,7 +140,7 @@ describe('AgentFanout', () => {
 		const fanout = new AgentFanout(registry, { partial: false })
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
 		const grandchild: AgentJobInput = { ...FANOUT_JOB, tools: ['loop', 'add'] }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		})
@@ -157,7 +157,7 @@ describe('AgentFanout', () => {
 	it('opens an excess refusal with the within-parent rule alone', async () => {
 		const { registry } = createFanoutFixture()
 		const fanout = new AgentFanout(registry, { partial: false })
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 		})
 			.execute([{ ...FANOUT_JOB, children: [{ ...FANOUT_JOB, provider: 'other' }] }])
@@ -174,7 +174,7 @@ describe('AgentFanout', () => {
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
 		// A grandchild crosses its parent's `children` as a JSON record, so a misspelled key reaches the check.
 		const grandchild = { provider: 'main', tool: ['loop'] }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		})
@@ -197,7 +197,7 @@ describe('AgentFanout', () => {
 		const fanout = new AgentFanout(registry, { partial: false })
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
 		const root = { provider: 'main', tool: ['loop'], children: [FANOUT_JOB] }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		})
@@ -220,7 +220,7 @@ describe('AgentFanout', () => {
 		const { registry } = createFanoutFixture()
 		const fanout = new AgentFanout(registry, { partial: false })
 		const malformed = { provider: 'main', tool: ['loop'] }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 		})
 			.execute([
@@ -249,7 +249,7 @@ describe('AgentFanout', () => {
 		const fanout = new AgentFanout(registry, { partial: false })
 		const within: AgentJobInput = { ...FANOUT_JOB, limit: 1 }
 		const widened: AgentJobInput = { ...within, provider: 'other' }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			retries: 1,
 		})
@@ -280,7 +280,7 @@ describe('AgentFanout', () => {
 		])
 		const fanout = new AgentFanout(registry, { partial: false })
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-		const results = await createRunner<AgentJobInput, AgentResult>({
+		const results = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		}).execute([
@@ -325,7 +325,7 @@ describe('AgentFanout — a child within its parent on scope and builtins', () =
 	it.each(DURABLE_WITHIN_CASES)('spawns a child $name', async ({ parent, child }) => {
 		const { main, registry } = createFanoutFixture([{ content: 'parent' }, { content: 'child' }])
 		const fanout = new AgentFanout(registry, { partial: false })
-		const results = await createRunner<AgentJobInput, AgentResult>({
+		const results = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 		}).execute([{ ...parent, children: [child] }])
 		expect(results.map((result) => result.content)).toEqual(['parent', 'child'])
@@ -338,7 +338,7 @@ describe('AgentFanout — a child within its parent on scope and builtins', () =
 			const { main, other, registry } = createFanoutFixture()
 			const fanout = new AgentFanout(registry, { partial: false })
 			const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-			const caught = await createRunner<AgentJobInput, AgentResult>({
+			const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 				handler: fanout.execute.bind(fanout),
 				on: { spawn: spawns.handler },
 			})
@@ -359,7 +359,7 @@ describe('AgentFanout — a child within its parent on scope and builtins', () =
 		const { main, other, registry } = createFanoutFixture()
 		const fanout = new AgentFanout(registry, { partial: false })
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		})
@@ -390,7 +390,7 @@ describe('AgentFanout — a child within its parent on scope and builtins', () =
 		const fanout = new AgentFanout(registry, { partial: false })
 		// A child crosses its parent's `children` as a JSON record, so a scope with another member reaches the check.
 		const child = { ...FANOUT_JOB, scope: { skills: [], memos: [], workspaces: [], tools: [] } }
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 		})
 			.execute([{ ...FANOUT_JOB, children: [child] }])
@@ -450,7 +450,7 @@ describe('AgentFanout — its options resolve through the contract', () => {
 		])
 		expect(fanout).toBeInstanceOf(AgentFanout)
 		const handler = fanout instanceof AgentFanout ? fanout : undefined
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: (controller) => {
 				if (handler === undefined) throw new Error('no fan-out')
 				return handler.execute(controller)
@@ -484,7 +484,7 @@ describe('AgentFanout — a job its build would refuse (claim J.3)', () => {
 			const recorded = createRecordedRegistry(registry)
 			const fanout = new AgentFanout(recorded.registry, { partial: false })
 			const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-			const runner = createRunner<AgentJobInput, AgentResult>({
+			const runner = createFlowRunner<AgentJobInput, AgentResult>({
 				handler: fanout.execute.bind(fanout),
 				on: { spawn: spawns.handler },
 			})
@@ -501,7 +501,7 @@ describe('AgentFanout — a job its build would refuse (claim J.3)', () => {
 		const recorded = createRecordedRegistry(registry)
 		const fanout = new AgentFanout(recorded.registry, { partial: false })
 		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
-		const caught = await createRunner<AgentJobInput, AgentResult>({
+		const caught = await createFlowRunner<AgentJobInput, AgentResult>({
 			handler: fanout.execute.bind(fanout),
 			on: { spawn: spawns.handler },
 		})

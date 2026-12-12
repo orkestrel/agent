@@ -14,7 +14,7 @@ import {
 	requireValue,
 	waitForDelay,
 } from '@orkestrel/test'
-import { createScheduler } from '@orkestrel/workflow'
+import { createFlowPacer } from '@orkestrel/workflow'
 import { describe, expect, it, onTestFinished, expectTypeOf } from 'vitest'
 import { Classifier } from '../../../../src/core/ledgers/Classifier.js'
 import {
@@ -1702,7 +1702,7 @@ describe('Classifier', () => {
 		const message = conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
 		conversation.judgments.add(buildLedgerJudgment(message))
 		const classifier = new Classifier(
-			buildClassifierOptions({ conversation, scheduler: createScheduler() }),
+			buildClassifierOptions({ conversation, scheduler: createFlowPacer() }),
 		)
 		const fired = createRecorder<[]>()
 		setTimeout(fired.handler, 0)

@@ -139,7 +139,7 @@ await new GuideCommand({
 	const { createTool, createToolManager } = await import('@orkestrel/tool')
 	const { createInMemoryDriver } = await import('@orkestrel/database')
 	const { createTokenBudget } = await import('@orkestrel/budget')
-	const { createRunner } = await import('@orkestrel/workflow')
+	const { createFlowRunner } = await import('@orkestrel/workflow')
 	// The relay fence's server half: its router and its adapter are the server application's
 	// dependencies, declared here for development so the transcription can run the real hop.
 	const { createDispatcher } = await import('@orkestrel/router')
@@ -4353,7 +4353,7 @@ await new GuideCommand({
 			})
 			const fanout = new AgentFanout(registry, { partial: false })
 			const runnerHandler = fanout.execute.bind(fanout)
-			const results = await createRunner({ handler: runnerHandler }).execute([
+			const results = await createFlowRunner({ handler: runnerHandler }).execute([
 				{ provider: 'main', messages: [{ role: 'user', content: 'go' }] },
 			])
 			expect(results.map((result) => result.content)).toEqual(['done'])
@@ -4366,7 +4366,7 @@ await new GuideCommand({
 				barrel.createAgentRegistry({ providers: { main: provider } }),
 				{ partial: false },
 			)
-			const runner = createRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
+			const runner = createFlowRunner({ handler: fanout.execute.bind(fanout), retries: 1 })
 			const child: AgentJobInput = {
 				provider: 'main',
 				messages: [{ role: 'user', content: 'child' }],

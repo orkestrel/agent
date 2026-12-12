@@ -10,7 +10,7 @@ import type { ProviderInterface } from '../providers/index.js'
 import type { ConversationStoreInterface } from '../conversations/index.js'
 import type { MemoManagerInterface, SkillManagerInterface } from '../contexts/index.js'
 import type { ToolInterface } from '@orkestrel/tool'
-import type { SchedulerInterface } from '@orkestrel/workflow'
+import type { FlowPacerInterface } from '@orkestrel/workflow'
 import type { WorkspaceManagerInterface } from '@orkestrel/workspace'
 import { describeFaults, refuseOptionKeys } from '@orkestrel/contract'
 import { createTokenBudget } from '@orkestrel/budget'
@@ -70,7 +70,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 	readonly #providers: ReadonlyMap<string, ProviderInterface>
 	readonly #tools: ReadonlyMap<string, ToolInterface>
 	readonly #authorities: ReadonlyMap<string, AuthorityInterface>
-	readonly #schedulers: ReadonlyMap<string, SchedulerInterface>
+	readonly #schedulers: ReadonlyMap<string, FlowPacerInterface>
 	readonly #store: ConversationStoreInterface | undefined
 	readonly #skills: SkillManagerInterface | undefined
 	readonly #memos: MemoManagerInterface | undefined
@@ -100,7 +100,7 @@ export class AgentRegistry implements AgentRegistryInterface {
 		return requireEntry(this.#authorities, 'authority', name)
 	}
 
-	scheduler(name: string): SchedulerInterface {
+	scheduler(name: string): FlowPacerInterface {
 		return requireEntry(this.#schedulers, 'scheduler', name)
 	}
 

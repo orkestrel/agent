@@ -44,6 +44,7 @@ import {
 	rememberToolShape,
 } from '@src/core'
 import { createInMemoryQueueStore, isQueueError } from '@orkestrel/queue'
+import { isWorkflowError } from '@orkestrel/workflow'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import {
 	AGENT_JOB_SHAPE,
@@ -929,7 +930,9 @@ describe('createAgentRunner — partial policy + fan-out, extended', () => {
 		const registry = createAgentRegistry({ providers: { main: provider } })
 		const runner = createAgentRunner({ registry, timeout: 5 })
 		const caught = await runner.execute([createAgentJob()]).catch((error: unknown) => error)
-		expect(isQueueError(caught) ? caught.message : undefined).toBe('queue attempt timed out')
+		expect(isWorkflowError(caught) ? caught.code : caught).toBe('SCHEDULE')
+		const cause = isWorkflowError(caught) ? caught.cause : undefined
+		expect(isQueueError(cause) ? cause.message : cause).toBe('queue attempt timed out')
 		expect(provider.calls.map((call) => call.signal.aborted)).toEqual([true])
 	})
 })

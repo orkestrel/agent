@@ -369,7 +369,7 @@ import type { ContractShape } from '@orkestrel/contract'
 import type { DriverInterface } from '@orkestrel/database'
 import type { MatrixCase, MatrixSubject, RecorderInterface, StateScenario } from '@orkestrel/test'
 import type { ToolCall, ToolDefinition, ToolInterface, ToolManagerInterface } from '@orkestrel/tool'
-import type { SchedulerInterface, SchedulerOptions } from '@orkestrel/workflow'
+import type { FlowPacerInterface, FlowPacerOptions } from '@orkestrel/workflow'
 import { createAgentRegistry, createConversationManager } from '@src/core'
 import { createToolManager } from '@orkestrel/tool'
 import {
@@ -1174,7 +1174,7 @@ export function createConversationEchoProvider(): ProviderInterface {
 }
 
 /** Rejects scheduler yielding to exercise agent failure propagation. */
-export function createFailingScheduler(): SchedulerInterface {
+export function createFailingScheduler(): FlowPacerInterface {
 	return {
 		async yield() {
 			throw new Error('scheduler fault')
@@ -3505,8 +3505,8 @@ export const SELECTION_FAULT_CASES: readonly SelectionFaultCase[] = Object.freez
 	}),
 ])
 
-/** Records how many turn boundaries the `yield` method of a {@link SchedulerInterface} paced. */
-export interface RecordedSchedulerInterface extends SchedulerInterface {
+/** Records how many turn boundaries the `yield` method of a {@link FlowPacerInterface} paced. */
+export interface RecordedSchedulerInterface extends FlowPacerInterface {
 	/** How many times `yield` ran — the turn boundaries the loop paced through this scheduler. */
 	readonly yields: number
 }
@@ -3522,7 +3522,7 @@ export class RecordedScheduler implements RecordedSchedulerInterface {
 		return this.#yields
 	}
 
-	async yield(options?: SchedulerOptions): Promise<void> {
+	async yield(options?: FlowPacerOptions): Promise<void> {
 		if (options?.signal?.aborted) throw options.signal.reason
 		this.#yields += 1
 	}
@@ -3540,7 +3540,7 @@ export function createRecordedScheduler(): RecordedSchedulerInterface {
 	return new RecordedScheduler()
 }
 
-/** Records each `yield` of a {@link SchedulerInterface} and reports when one parks on its gate. */
+/** Records each `yield` of a {@link FlowPacerInterface} and reports when one parks on its gate. */
 export interface GatedSchedulerInterface extends RecordedSchedulerInterface {
 	/** Settles when the first `yield` parks on the gate. */
 	readonly reached: Promise<void>
@@ -3568,7 +3568,7 @@ export class GatedScheduler implements GatedSchedulerInterface {
 		return this.#reached.promise
 	}
 
-	async yield(options?: SchedulerOptions): Promise<void> {
+	async yield(options?: FlowPacerOptions): Promise<void> {
 		const signal = options?.signal
 		signal?.throwIfAborted()
 		this.#yields += 1
@@ -11496,7 +11496,7 @@ export function buildLedgerBenchOptions(
 	judge: JudgeInterface,
 	requested: boolean,
 	snapshot?: LedgerSnapshot,
-	scheduler?: SchedulerInterface,
+	scheduler?: FlowPacerInterface,
 ): LedgerOptions {
 	return {
 		judge,
@@ -11569,7 +11569,7 @@ export async function seedLedgerPrefix(
 export function createPacedLedger(
 	snapshot: LedgerSnapshot,
 	turns: readonly ScriptedTurn[],
-	scheduler?: SchedulerInterface,
+	scheduler?: FlowPacerInterface,
 	overrides: Partial<LedgerOptions> = {},
 ): PacedLedgerFixture {
 	const asked = createRecorder<readonly [key: string]>()
@@ -15583,7 +15583,7 @@ export function buildLedgerSweepAct(
  * slice of `LEDGER_SLICE` milliseconds, a count the host's clock decides; such a yield finds no armed
  * turn and draws nothing, so the case's draws, and every act, repeat run to run.
  */
-export class LedgerSweepScheduler implements SchedulerInterface {
+export class LedgerSweepScheduler implements FlowPacerInterface {
 	readonly #holder: { readonly ledger?: LedgerInterface }
 	readonly #random: RandomFunction
 	readonly #areas: ReadonlyArray<readonly string[]>
@@ -17606,7 +17606,7 @@ export function drawJobBounds(seed: number, count: number): readonly number[] {
 import type { AgentRunOptions } from '@src/core'
 import { booleanShape, createContract, errorToMessage } from '@orkestrel/contract'
 import { createInstructionManager } from '@src/core'
-import { createScheduler } from '@orkestrel/workflow'
+import { createFlowPacer } from '@orkestrel/workflow'
 
 /** Names one form a member past an options type can take, and whether a door reads it as an own enumerable member. */
 export interface UndeclaredForm {
@@ -17698,7 +17698,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		timeout: 60_000,
 		budget: createTokenBudget({ max: 1_000_000 }),
 		allowance: createTokenBudget({ max: 1_000_000 }),
-		scheduler: createScheduler(),
+		scheduler: createFlowPacer(),
 		signal: new AbortController().signal,
 		authority: AGENT_AUTHORITY,
 		conversations: createConversationManager(),
@@ -17746,7 +17746,7 @@ export function buildRequiredLedgerAgentOptions(): Required<LedgerAgentOptions> 
 		limit: 4,
 		timeout: 60_000,
 		on: {},
-		scheduler: createScheduler(),
+		scheduler: createFlowPacer(),
 		instructions: createInstructionManager(),
 		skills: createSkillManager(),
 		memos: createMemoManager(),

@@ -27,7 +27,7 @@ import type { LEDGER_CATEGORIES, LEDGER_MATCH_BASES } from './constants.js'
 import type { LedgerError } from './errors.js'
 import type { TokenUsage } from '@orkestrel/budget'
 import type { ToolInterface } from '@orkestrel/tool'
-import type { SchedulerInterface } from '@orkestrel/workflow'
+import type { FlowPacerInterface } from '@orkestrel/workflow'
 
 /** Names the category the ledger files a message under, one of {@link LEDGER_CATEGORIES}. */
 export type LedgerCategory = (typeof LEDGER_CATEGORIES)[number]
@@ -1213,7 +1213,7 @@ export interface ClassifierOptions {
 	readonly thresholds: LedgerThreshold
 	readonly assign: LedgerCategoryHandler
 	readonly entities: LedgerEntityHandler
-	readonly scheduler?: SchedulerInterface
+	readonly scheduler?: FlowPacerInterface
 }
 
 /** Names the filing question a classifier asked: a message's category, a message's topic, or an earlier and later message's amendment or supersession. */

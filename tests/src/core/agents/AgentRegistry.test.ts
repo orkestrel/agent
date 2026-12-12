@@ -2,7 +2,7 @@ import type { AgentJobInput, AgentRegistryOptions, REGISTRY_OPTION_KEYS } from '
 import { isContractError } from '@orkestrel/contract'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import { captureError, createRecorder, invokeUnchecked, requireValue } from '@orkestrel/test'
-import { createScheduler } from '@orkestrel/workflow'
+import { createFlowPacer } from '@orkestrel/workflow'
 import { createTool } from '@orkestrel/tool'
 import {
 	AUTHORITY_NOTES,
@@ -57,7 +57,7 @@ describe('AgentRegistry — accessors', () => {
 		const provider = createScriptedProvider([{ content: 'ok' }])
 		const tool = createAddTool()
 		const authority = createAuthority({ fallback: { zone: 'default', verdict: 'allow' } })
-		const scheduler = createScheduler()
+		const scheduler = createFlowPacer()
 		const registry = createAgentRegistry({
 			providers: { main: provider },
 			tools: { add: tool },
@@ -393,7 +393,7 @@ describe('AgentRegistry — build (rehydration)', () => {
 		// pacer not in the registry must crash at build rather than run unpaced.
 		const registry = createAgentRegistry({
 			providers: { main: createScriptedProvider([{ content: 'ok' }]) },
-			schedulers: { pacer: createScheduler() },
+			schedulers: { pacer: createFlowPacer() },
 		})
 		expect(() => registry.build({ provider: 'main', messages: [], scheduler: 'ghost' })).toThrow(
 			'unknown scheduler: "ghost"',

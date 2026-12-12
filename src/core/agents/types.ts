@@ -30,7 +30,7 @@ import type {
 	ToolManagerInterface,
 	ToolResult,
 } from '@orkestrel/tool'
-import type { ControllerInterface, SchedulerInterface } from '@orkestrel/workflow'
+import type { FlowControllerInterface, FlowPacerInterface } from '@orkestrel/workflow'
 import type { WorkspaceInterface, WorkspaceManagerInterface } from '@orkestrel/workspace'
 
 /**
@@ -709,7 +709,7 @@ export interface ApproverInterface {
  * - `allowance` — an optional token {@link BudgetInterface} the meter layer charges each content
  *   delta's mid-stream estimate against; its signal folds into the turn's bound beside the
  *   `budget`'s. Pass the `budget` itself to share one ceiling. Omitted ⇒ no meter layer.
- * - `scheduler` — an optional {@link SchedulerInterface} that paces the loop —
+ * - `scheduler` — an optional {@link FlowPacerInterface} that paces the loop —
  *   the loop calls its `yield` method between turns, so the host regains control between expensive provider calls.
  *   The loop races that yield against the run signal, so a scheduler that ignores its signal still ends on a cancel.
  * - `signal` — an optional external `AbortSignal` whose abort cancels the turn (a
@@ -825,7 +825,7 @@ export interface AgentOptions {
 	 * The loop races that yield against the run signal, so a scheduler that ignores its signal still
 	 * ends on a cancel.
 	 */
-	readonly scheduler?: SchedulerInterface
+	readonly scheduler?: FlowPacerInterface
 	/** Carries an external cancel; its abort commits a partial result. */
 	readonly signal?: AbortSignal
 	/**
@@ -1302,7 +1302,7 @@ export interface AgentJobInput {
 	readonly tools?: readonly string[]
 	/** Names the registry key of the {@link AuthorityInterface} policy gate; required when `tools` or `builtins` names any. */
 	readonly authority?: string
-	/** Names the registry key of an optional {@link SchedulerInterface} pacing the loop. */
+	/** Names the registry key of an optional {@link FlowPacerInterface} pacing the loop. */
 	readonly scheduler?: string
 	/** Caps the tool-iteration turns before the loop stops (see {@link AgentOptions.limit}). */
 	readonly limit?: number
@@ -1374,14 +1374,14 @@ export interface AgentRegistryInterface {
 	 */
 	authority(name: string): AuthorityInterface
 	/**
-	 * Resolves a registered {@link SchedulerInterface} by name — throws `unknown scheduler: <name>` when
+	 * Resolves a registered {@link FlowPacerInterface} by name — throws `unknown scheduler: <name>` when
 	 * absent.
 	 *
 	 * @param name - The scheduler's registry key
 	 * @returns The live scheduler
 	 * @throws {AgentError} Thrown when no scheduler is registered under `name` (`code: 'REGISTRY'`)
 	 */
-	scheduler(name: string): SchedulerInterface
+	scheduler(name: string): FlowPacerInterface
 	/**
 	 * Rehydrates a live, seeded {@link AgentInterface} from a serializable {@link AgentJobInput}
 	 * — resolving its names, rebuilding its token budget, seeding its conversation, and wiring
@@ -1417,7 +1417,7 @@ export interface AgentRegistryOptions {
 	readonly providers: Readonly<Record<string, ProviderInterface>>
 	readonly tools?: Readonly<Record<string, ToolInterface>>
 	readonly authorities?: Readonly<Record<string, AuthorityInterface>>
-	readonly schedulers?: Readonly<Record<string, SchedulerInterface>>
+	readonly schedulers?: Readonly<Record<string, FlowPacerInterface>>
 	readonly store?: ConversationStoreInterface
 	/** Holds the skill registry every job with a `scope` shares, read through its `skills` list. */
 	readonly skills?: SkillManagerInterface
@@ -1455,13 +1455,13 @@ export interface AgentQueueOptions {
 
 /**
  * Configures `createAgentRunner` — the registry that rehydrates jobs, the partial-result
- * policy, and the substrate knobs threaded into the backing `createRunner`.
+ * policy, and the substrate knobs threaded into the backing `createFlowRunner`.
  *
  * @remarks
  * Identical partial policy to {@link AgentQueueOptions} (`partial` — a partial
  * `AgentResult` throws by default so the run's fail-fast engages, `true` resolves it as
  * success). `concurrency` / `retries` / `timeout` pass straight to the backing
- * `RunnerInterface` (see `RunnerOptions`). The runner enables sub-agent fan-out: a
+ * `FlowRunnerInterface` (see `FlowRunnerOptions`). The runner enables sub-agent fan-out: a
  * parent job's handler can call `controller.spawn` with a child job to launch it
  * through the same bounded queue.
  */
@@ -1673,5 +1673,5 @@ export interface AgentFanoutInterface {
 	 * @throws {AgentError} Thrown with code `'REGISTRY'` when a job in the unit's tree is malformed or exceeds its parent, or when the registry cannot rehydrate the unit
 	 * @throws {AgentJobError} Thrown when the run ended partial and the partial policy is `false`
 	 */
-	execute(controller: ControllerInterface<AgentJobInput, AgentResult>): Promise<AgentResult>
+	execute(controller: FlowControllerInterface<AgentJobInput, AgentResult>): Promise<AgentResult>
 }
