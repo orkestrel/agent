@@ -701,11 +701,11 @@ The `WorkflowPersistenceInterface` interface declares these methods:
 
 The `WorkflowRunnerInterface` interface declares these methods:
 
-| Method    | Returns                              | Summary                                                                                                                                                                                                                                                                     |
-| --------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `execute` | `Promise<WorkflowResult>`            | Builds the live tree from a definition and runs it to a terminal `WorkflowResult`.                                                                                                                                                                                          |
-| `restore` | `Promise<readonly WorkflowResult[]>` | Restores every outstanding run from storage, one read and no polling.                                                                                                                                                                                                       |
-| `destroy` | `Promise<void>`                      | Aborts every run in flight, awaits each run's settlement and its final writes, awaits each queue's cleanup and the run queue's, destroys the runner's one pool when it has one, then destroys the emitter last; idempotent. Destroying the run queue empties its job store. |
+| Method    | Returns                              | Summary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute` | `Promise<WorkflowResult>`            | Builds the live tree from a definition and runs it to a terminal `WorkflowResult`.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `restore` | `Promise<readonly WorkflowResult[]>` | Restores every outstanding run from storage, one read and no polling.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `destroy` | `Promise<void>`                      | Aborts every run in flight, awaits each run's settlement and its final writes, awaits each queue's cleanup and the run queue's, destroys the runner's one pool when it has one, then destroys the emitter last; idempotent. Destroying the run queue empties its job store. A failed teardown still destroys the emitter and rejects with a `WorkflowError` instance: the `STORAGE` code for a failed job-store removal in the run queue, and the `SCHEDULE` code for a failed pool cleanup or a failure in both. |
 
 #### `WorkflowManagerInterface`
 
@@ -909,11 +909,19 @@ a workflow status, and the forced status survives a snapshot. Under the `bail` p
 failed task is recorded and the workflow still completes; under `true`, the first failure fails
 the whole workflow.
 
-A phase accepts the `add`, `remove`, `move`, and `update` edits of its tasks while it is
-`pending`, and only a pure append while it is `running`. A workflow accepts phase edits only
-within its pending suffix, the contiguous trailing run of `pending` phases. Each edit returns a
-`Result` value whose failure is a `MUTATION` error listing every fault under the `context.faults`
-field. The following example edits a pending tree:
+A workflow accepts phase edits only within its pending suffix, the contiguous trailing run of
+`pending` phases. A phase accepts the `add`, `remove`, `move`, and `update` edits of its tasks
+while it is `pending`, sits within that suffix, and its workflow is not terminal; a `running`
+phase accepts only a pure append. A pending phase refuses every task edit after a
+`workflow.stop()` call, and so does a pending phase before the pending suffix. Each edit returns
+a `Result` value whose failure is a `MUTATION` error. A definition that its contract refuses or
+that repeats an id within itself lists every contract fault under the `context.faults` field and
+the path of every repeated id under the `context.duplicates` field: a phase definition whose two
+tasks share an id fails with an empty `faults` list beside the `[['tasks', '1', 'id']]`
+duplicates list. A patch that its contract refuses lists every fault under the `context.faults`
+field, an empty list for a patch that changes nothing. Every other refusal carries no `faults`
+field: a `phase.remove('absent')` call that names no task fails with the
+`context: { id: 'absent' }` value. The following example edits a pending tree:
 
 ```ts
 import { createWorkflow } from '@orkestrel/workflow'
@@ -1014,8 +1022,10 @@ field by identity and checks any other entry with the `isLogicalDefinition` guar
 ## Construction options
 
 Every factory and constructor resolves its options bag through `@orkestrel/contract` option
-fields and refuses a missing, malformed, or unknown key with a `SCHEDULE` error whose
-`context.door` field names the door. A refused required option ends its message with an
+fields. Each one except the `Lifecycle` class refuses a missing, malformed, or unknown key with a
+`SCHEDULE` error whose `context.door` field names the door. The `Lifecycle` constructor, and so
+the `createLifecycle` factory, refuses a malformed or unknown key with an `INVARIANT` error whose
+`context.fault` field holds the option fault. A refused required option ends its message with an
 `; expected LIMIT` suffix, where `LIMIT` names what the option takes:
 
 ```ts
@@ -1084,8 +1094,8 @@ result.results[1]?.result // { success: false, error: { origin: 'timeout', ... }
 
 The failure origin `handler` marks a handler that threw or rejected, or a `behavior` field with
 no registered handler. The origin `recovery` marks a task that the `restore` method found
-`running` with no attempt left. Delivery is at-least-once, so a handler stays idempotent on its
-task id and its `attempt` field.
+`running` with no attempt left. Delivery is at-least-once, so a handler must key its side
+effects on the run id and the task id: a redelivered attempt reads a higher `attempt` number.
 
 A handler reports activity through its controller: the `report` method replaces the task's
 activity, the `pulse` method marks the task alive, and the `wait` method parks until every gate
@@ -1127,7 +1137,11 @@ aborts every attempt in flight, skips the remaining work, and settles the run `s
 A runner built with the `pool` option owns one pool for its lifetime. Each attempt acquires a
 lease inside its queue attempt over the attempt signal and releases it when its handler settles,
 so the pool's `max` option bounds the leased resources across every phase of every run in flight.
-A handler reads its lease through the `resource` field of its controller.
+A handler reads its lease through the `resource` field of its controller. A started pool floor
+(the `min` option) that spends its `restarts` stays spent for the runner's life: every later
+`execute` call on that runner whose run reaches a lease rejects with a `SCHEDULE` error. A run
+admitted under a bound that already fired, such as an aborted `signal` option, settles `stopped`
+without a lease, so its `execute` call resolves.
 
 ### The generic flow runner
 
@@ -1145,6 +1159,9 @@ const runner = createFlowRunner<number, number>({
 })
 await runner.execute([1, 2]) // [11, 21]
 ```
+
+The package entry loads the `@orkestrel/reason` evaluator, so a process that imports the
+`FlowRunner` class alone still loads it.
 
 A handler fans out through the `spawn` method of its controller without awaiting the sibling,
 because an awaited sibling can wait on a slot its own handler holds. Outside a run, the runner's
@@ -1206,6 +1223,11 @@ replay time, never correctness. The job store (a `QueueStoreInterface` store of
 `@orkestrel/queue`) is the run queue's index of outstanding runs. The `createWorkflowStorage`
 factory binds all three to one database created on the `WORKFLOW_TABLES` constant, and the
 `createInMemoryWorkflowStorage` factory holds them in memory.
+
+The `durable` field reads the `true` value only when the final entry and the final snapshot
+reached storage and the run queue removed the run's stored job. A failed removal settles the run
+with the `durable` field at the `false` value and a `fault` field whose `checkpoint` member reads
+the `final` value, although the entry and the snapshot are stored.
 
 The run id is the workflow id. A settled run's journal and snapshot rows stay as history, so a
 second `execute` call of a stored workflow id rejects with a `CLAIM` error; a caller reuses an id
@@ -1283,20 +1305,30 @@ manager.workflows() // []
 ### Claims and storage faults
 
 The `DatabaseWorkflowJournalStore` class inserts each entry through the table's `add` method.
-Only a `CONFLICT` refusal whose `context.duplicate` field is `true` (a duplicate key) rejects with
-a `CLAIM` error; every other storage refusal rejects with a `STORAGE` error that keeps the
-refusal, and its `context.retryable` field, as the `cause` property. The store never retries or
-waits. Run the journal store outside a `database.transaction` call: a root save inside an active
-scope rejects with a `STORAGE` error, not a `CLAIM` error. The `IndexedDBDriver` class of
+On a `save` call, only a `CONFLICT` refusal whose `context.duplicate` field is `true` (a duplicate
+key) rejects with a `CLAIM` error; every other storage refusal rejects with a `STORAGE` error that
+keeps the refusal, and its `context.retryable` field, as the `cause` property. A `load` call
+rejects with a `RESTORE` error when a stored row fails the table contract or admission, or when a
+row's key column disagrees with its entry. It rejects a malformed run id or `after` bound with an
+`INVARIANT` error before it reads any row, and any other refusal of the database with a `STORAGE`
+error. The store never retries or waits. Run the
+journal store outside a `database.transaction` call: a root save inside an active scope rejects
+with a `STORAGE` error, not a `CLAIM` error. The `IndexedDBDriver` class of
 `@orkestrel/database` declares no `transaction` hook (see [the database guide](database.md),
 § Contract).
 
 The `WorkflowPersistence` writer settles a write the journal rejects with any code other than
-`CLAIM` by reading the run back and matching its `owner` token. A refusal the driver marks
+`CLAIM` by reading the run back: an entry at the written sequence under its `owner` token and its
+own `timestamp` field reads as stored, and any other entry there rejects with a `CLAIM` error. A
+fixed `owner` token must name one live writer at a time, because two writers on one token and
+one clock stamp can confuse a refused write with a stored one. A restart under one fixed token
+and one fixed `now` clock stamp keeps that confusion: after a refusal other than `CLAIM`, its
+opening entry reads an earlier settled run's row as stored, so the run settles `stopped` with a
+fault instead of rejecting with a `CLAIM` error. A refusal the driver marks
 retryable is written again, each time after that read, up to the `JOURNAL_RETRIES` constant; the
 constant is a same-process backstop, not a cross-process wait. The `record` method resolves
 whether the entry stored, the `finalize` method writes the final snapshot, and the `detach`
-method stops the writer:
+method stops the writer observing the tree's edits while a write in flight still settles:
 
 ```ts
 import {
@@ -1331,10 +1363,10 @@ The stores own no driver; the caller injects the database. Choose the driver by 
   `createSQLiteDriver({ path, timeout })`, set by the consumer. The driver's busy timeout stays
   0 unless the application sets it, and the wait blocks the event loop for up to its length (see
   [the database guide](database.md), § Persistence with the SQLite driver).
-- **JSON file.** Give one JSON file to one process. The JSON driver is a decorator over the
-  in-memory driver, and each mutation runs as one job on the driver's own queue, which a second
-  process does not share (see [the database guide](database.md), § Persistence with the JSON
-  driver).
+- **JSON file.** Give one JSON file to one driver instance in one process. The JSON driver is a
+  decorator over the in-memory driver, and each mutation runs as one job on the driver's own
+  queue, which a second process does not share (see [the database guide](database.md),
+  § Persistence with the JSON driver).
 - **IndexedDB.** The `Table.add` method refuses a duplicate key with a `CONFLICT` refusal, and
   the IndexedDB driver maps every backend fault to a `DatabaseError` value (see
   [the database guide](database.md), § IndexedDB error mapping).
@@ -1347,15 +1379,15 @@ Every error the package raises is a `WorkflowError` instance with one `code` val
 foreign database, queue, or pool error crosses the boundary wrapped with the original as its
 `cause` property. A handler's own error and an abort reason pass through unchanged:
 
-| Code         | Raised when                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `TRANSITION` | the `TASK_TRANSITIONS` table refuses an event, or the `RUN_ADMISSIONS` table refuses a running or terminal tree    |
-| `RESTORE`    | a stored snapshot or journal entry fails admission, or replay meets an entry the transition table refuses          |
-| `MUTATION`   | a gated structural or patch edit is refused                                                                        |
-| `SCHEDULE`   | an option or a definition is refused, a tree holds no task, or a queue or pool refuses an option or a pool hook    |
-| `INVARIANT`  | a table fails to settle, a subject has no answer, or a store method receives an argument outside its declared type |
-| `CLAIM`      | a journal entry's id is already stored, so another writer holds the run or a settled run kept its rows             |
-| `STORAGE`    | a store read or write fails for a reason other than a lost claim                                                   |
+| Code         | Raised when                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TRANSITION` | the `TASK_TRANSITIONS` table refuses an event, or the `RUN_ADMISSIONS` table refuses a running or terminal tree                                               |
+| `RESTORE`    | a stored snapshot or journal entry fails admission, or replay meets an entry the transition table refuses                                                     |
+| `MUTATION`   | a gated structural or patch edit is refused                                                                                                                   |
+| `SCHEDULE`   | a definition, or an option of any door but the `Lifecycle` constructor, is refused, a tree holds no task, or a queue or pool refuses an option or a pool hook |
+| `INVARIANT`  | a table fails to settle, a subject has no answer, a `Lifecycle` option is refused, or a store method receives an argument outside its declared type           |
+| `CLAIM`      | a journal entry's id is already stored, so another writer holds the run or a settled run kept its rows                                                        |
+| `STORAGE`    | a store read or write fails for a reason other than a lost claim or a stored row that fails admission                                                         |
 
 ## Migration: the flow and pacer names
 
