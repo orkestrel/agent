@@ -1,3 +1,4 @@
+import { createLogicalReasoner, createReason } from '@orkestrel/reason'
 import {
 	appendMatrixConflict,
 	collectMatrixOwed,
@@ -12,6 +13,7 @@ import {
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixIdle,
+	scanMatrixReason,
 	scanMatrixSilent,
 	scanMatrixSpoken,
 	scanMatrixTransitions,
@@ -26,10 +28,12 @@ import {
 	AGENT_LIFECYCLE_STATES,
 	AGENT_LIFECYCLE_TERMINAL,
 	AUTHORITY_RULE_SPOKEN,
+	AUTHORITY_TABLE_SPOKEN,
 	AgentMatrixDriver,
 	buildAgentLifecycleCases,
 	buildAgentLifecycleScenarios,
 	buildAuthorityDecisionCases,
+	buildAuthorityTableCases,
 } from './setup.js'
 import {
 	AGENT_FORBIDDEN_DEPENDENCIES,
@@ -43,9 +47,13 @@ const MATRIX_DIRECTORY = resolveAgentMatrixDirectory()
 
 describe('agent matrix inventory', () => {
 	it('discovers and parses every tracked matrix with zero static or owed findings', () => {
-		expect(listMatrices(MATRIX_DIRECTORY)).toStrictEqual(['agent', 'authority'])
+		expect(listMatrices(MATRIX_DIRECTORY)).toStrictEqual(['agent', 'authority', 'authorityTable'])
 		const matrices = readMatrices(MATRIX_DIRECTORY)
-		expect(matrices.map((matrix) => matrix.scope)).toStrictEqual(['agent', 'authority'])
+		expect(matrices.map((matrix) => matrix.scope)).toStrictEqual([
+			'agent',
+			'authority',
+			'authorityTable',
+		])
 		const findings = matrices.flatMap((matrix) => scanMatrix(matrix))
 		expect(renderMatrixFindings(findings)).toBe('')
 		const owed = collectMatrixOwed(matrices)
@@ -89,6 +97,77 @@ describe('authority rule decision matrix', () => {
 			'Raises allow to ask for a consequential tool without naming the column.',
 		)
 		expect(scanMatrixSpoken(ungrounded, AUTHORITY_RULE_SPOKEN).length).toBeGreaterThan(0)
+	})
+})
+
+describe('authority table decision matrix', () => {
+	const authorityTable = readMatrix(MATRIX_DIRECTORY, 'authorityTable')
+	const cases = buildAuthorityTableCases(authorityTable)
+	const subjects = cases.map((entry) => entry.subject)
+
+	it('passes static conflict, spoken grounding, and idle-row scans', () => {
+		expect(renderMatrixFindings(scanMatrix(authorityTable))).toBe('')
+		expect(renderMatrixFindings(scanMatrixSpoken(authorityTable, AUTHORITY_TABLE_SPOKEN))).toBe('')
+		expect(renderMatrixFindings(scanMatrixIdle(authorityTable, subjects))).toBe('')
+	})
+
+	it('matches live AuthorityTable and @orkestrel/reason engine evaluations without silent subjects', () => {
+		expect(renderMatrixFindings(scanMatrixCases(authorityTable, cases, 'ruled'))).toBe('')
+		for (const key of ['verdict', 'zone']) {
+			expect(renderMatrixFindings(scanMatrixSilent(authorityTable, subjects, key))).toBe('')
+		}
+		const engine = createReason({ reasoners: [createLogicalReasoner()], bail: false })
+		try {
+			expect(
+				renderMatrixFindings(scanMatrixReason(authorityTable, subjects, engine, 'ruled')),
+			).toBe('')
+		} finally {
+			engine.destroy()
+		}
+	})
+
+	it('detects planted row drops, outcome mutations, conflicts, ungrounded prose, idle rows, and engine parity mismatches', () => {
+		const dropped = dropMatrixRow(authorityTable, 'authorityTable-1')
+		expect(scanMatrixSilent(dropped, subjects, 'verdict').length).toBeGreaterThan(0)
+		expect(scanMatrixCases(dropped, cases, 'ruled').length).toBeGreaterThan(0)
+
+		const mutated = replaceMatrixOutcome(authorityTable, 'authorityTable-1', 'verdict', 'deny')
+		expect(scanMatrixCases(mutated, cases, 'ruled').length).toBeGreaterThan(0)
+
+		const conflicted = appendMatrixConflict(authorityTable, 'authorityTable-1', 'verdict', 'deny')
+		expect(scanMatrix(conflicted).length).toBeGreaterThan(0)
+
+		const ungrounded = replaceMatrixWhy(
+			replaceMatrixRow(authorityTable, 'authorityTable-6', (row) => ({ ...row, checks: [] })),
+			'authorityTable-6',
+			'Denies untrusted tool calls without reading any condition column.',
+		)
+		expect(scanMatrixSpoken(ungrounded, AUTHORITY_TABLE_SPOKEN).length).toBeGreaterThan(0)
+
+		const missingUntrusted = subjects.filter((subject) => subject.untrusted === false)
+		expect(scanMatrixIdle(authorityTable, missingUntrusted).length).toBeGreaterThan(0)
+
+		const emptyPremises = replaceMatrixRow(authorityTable, 'authorityTable-1', (row) => ({
+			...row,
+			checks: [],
+		}))
+		const engine = createReason({ reasoners: [createLogicalReasoner()], bail: false })
+		try {
+			expect(scanMatrixReason(emptyPremises, subjects, engine, 'ruled').length).toBeGreaterThan(0)
+			expect(
+				scanMatrixReason(
+					authorityTable,
+					subjects,
+					{
+						validate: (definition) => engine.validate(definition),
+						reason: () => ({ reasoning: 'logical', rules: [] }),
+					},
+					'ruled',
+				).length,
+			).toBeGreaterThan(0)
+		} finally {
+			engine.destroy()
+		}
 	})
 })
 

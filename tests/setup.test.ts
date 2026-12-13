@@ -207,6 +207,8 @@ import {
 	admitRelayRequest,
 	admitsLedgerEdge,
 	abandonSelection,
+	AUTHORITY_TABLE_BENCH_CELLS,
+	AUTHORITY_TABLE_SPOKEN,
 	AgentMatrixDriver,
 	answerAskedFrame,
 	applyLedgerHostAct,
@@ -220,6 +222,8 @@ import {
 	buildAgentLifecycleScenarios,
 	buildAndConclusion,
 	buildAuthorityDecisionCases,
+	buildAuthorityTableBenchRunner,
+	buildAuthorityTableCases,
 	buildDensityDefinition,
 	buildLedgerCases,
 	buildLedgerClaim,
@@ -5173,5 +5177,27 @@ describe('disclosure, durable, option doors, guide wire, and matrix setup helper
 				{ name: 'write', pure: false, untrusted: false, consequential: false },
 			]),
 		).toEqual(['reads', 'fallback'])
+
+		expect(AUTHORITY_TABLE_SPOKEN.length).toBeGreaterThan(0)
+		expect(AUTHORITY_TABLE_BENCH_CELLS).toHaveLength(3)
+		expect(
+			buildAuthorityTableBenchRunner({
+				title: 'smoke',
+				workload: 'table',
+				calls: 4,
+				warmups: 0,
+				samples: 1,
+			})(),
+		).toBeGreaterThanOrEqual(0)
+		expect(
+			buildAuthorityTableBenchRunner({
+				title: 'smoke',
+				workload: 'build',
+				calls: 1,
+				warmups: 0,
+				samples: 1,
+			})(),
+		).toBeGreaterThanOrEqual(0)
+		expect(buildAuthorityTableCases).toBeTypeOf('function')
 	})
 })

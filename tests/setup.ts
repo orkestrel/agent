@@ -367,7 +367,13 @@ import type {
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { ContractShape } from '@orkestrel/contract'
 import type { DriverInterface } from '@orkestrel/database'
-import type { MatrixCase, MatrixSubject, RecorderInterface, StateScenario } from '@orkestrel/test'
+import type {
+	Matrix,
+	MatrixCase,
+	MatrixSubject,
+	RecorderInterface,
+	StateScenario,
+} from '@orkestrel/test'
 import type { ToolCall, ToolDefinition, ToolInterface, ToolManagerInterface } from '@orkestrel/tool'
 import type { FlowPacerInterface, FlowPacerOptions } from '@orkestrel/workflow'
 import { createAgentRegistry, createConversationManager } from '@src/core'
@@ -437,6 +443,7 @@ import {
 } from '@orkestrel/contract'
 import { createDatabase } from '@orkestrel/database'
 import {
+	buildMatrixDefinition,
 	buildMatrixSubjects,
 	captureError,
 	collect,
@@ -11181,6 +11188,152 @@ export async function measureChannelCell(cell: ChannelBenchCell): Promise<number
 	}
 }
 
+/**
+ * Describes one cell of the authority-table bench.
+ *
+ * @remarks
+ * `title` names the cell test case, `workload` selects closure lookup (`closure`), table lookup
+ * (`table`), or 36-tool construction (`build`), `calls` sets the operations per sample, `warmups`
+ * sets the discarded warmup iterations before sampling, and `samples` sets the retained sample
+ * count.
+ */
+export interface AuthorityTableBenchCell {
+	readonly title: string
+	readonly workload: 'closure' | 'table' | 'build'
+	readonly calls: number
+	readonly warmups: number
+	readonly samples: number
+}
+
+/** Supplies the authority-table bench cells. */
+export const AUTHORITY_TABLE_BENCH_CELLS: readonly AuthorityTableBenchCell[] = Object.freeze([
+	{
+		title: 'evaluates closure authority across 50000 calls',
+		workload: 'closure',
+		calls: 50_000,
+		warmups: 5,
+		samples: 7,
+	},
+	{
+		title: 'evaluates compiled table authority across 50000 calls',
+		workload: 'table',
+		calls: 50_000,
+		warmups: 5,
+		samples: 7,
+	},
+	{
+		title: 'compiles and constructs a 36-tool authority table',
+		workload: 'build',
+		calls: 1,
+		warmups: 3,
+		samples: 7,
+	},
+])
+
+/**
+ * Prepares a timed runner for one {@link AuthorityTableBenchCell} instance so adapter setup sits
+ * outside the hot-call measurement window.
+ *
+ * @param cell - The bench cell specifying workload and call count
+ * @returns A zero-argument runner returning elapsed wall-clock milliseconds for one sample
+ */
+export function buildAuthorityTableBenchRunner(cell: AuthorityTableBenchCell): () => number {
+	const toolNames = Array.from({ length: 36 }, (_, index) => `tool_${index}`)
+	const rows: readonly AuthorityRow[] = [
+		{ id: 'blocked', name: toolNames.slice(0, 6), zone: 'restricted', verdict: 'deny' },
+		{
+			id: 'safe-pure',
+			name: toolNames.slice(6, 20),
+			pure: true,
+			consequential: false,
+			zone: 'reads',
+			verdict: 'allow',
+		},
+		{
+			id: 'writes',
+			name: toolNames.slice(20, 30),
+			consequential: true,
+			zone: 'writes',
+			verdict: 'ask',
+		},
+		{ id: 'tail', name: toolNames.slice(30), zone: 'standard', verdict: 'allow' },
+	]
+	const fallback: AuthorityDecision = { zone: 'default', verdict: 'deny' }
+	if (cell.workload === 'build') {
+		return () => {
+			const start = performance.now()
+			const built = Array.from({ length: cell.calls }, () =>
+				createAuthorityTable({ definition: compileAuthority(rows, fallback) }),
+			)
+			void built.length
+			return performance.now() - start
+		}
+	}
+	const contexts: readonly AuthorityContext[] = [
+		{
+			call: { id: 'c1', name: 'tool_2', arguments: {} },
+			tool: { name: 'tool_2', annotations: { consequential: false } },
+		},
+		{
+			call: { id: 'c2', name: 'tool_8', arguments: {} },
+			tool: { name: 'tool_8', annotations: { pure: true, consequential: false } },
+		},
+		{
+			call: { id: 'c3', name: 'tool_24', arguments: {} },
+			tool: { name: 'tool_24', annotations: { consequential: true } },
+		},
+		{
+			call: { id: 'c4', name: 'tool_32', arguments: {} },
+			tool: { name: 'tool_32', annotations: { consequential: false } },
+		},
+		{
+			call: { id: 'c5', name: 'unlisted_bench', arguments: {} },
+			tool: { name: 'unlisted_bench', annotations: { consequential: false } },
+		},
+	]
+	const adapter =
+		cell.workload === 'closure'
+			? createAuthority({
+					rules: [
+						{
+							match: (context) => rows[0]?.name?.includes(context.call.name) === true,
+							zone: 'restricted',
+							verdict: 'deny',
+						},
+						{
+							match: (context) =>
+								rows[1]?.name?.includes(context.call.name) === true &&
+								context.tool?.annotations?.pure === true &&
+								context.tool.annotations.consequential !== true,
+							zone: 'reads',
+							verdict: 'allow',
+						},
+						{
+							match: (context) =>
+								rows[2]?.name?.includes(context.call.name) === true &&
+								context.tool?.annotations?.consequential === true,
+							zone: 'writes',
+							verdict: 'ask',
+						},
+						{
+							match: (context) => rows[3]?.name?.includes(context.call.name) === true,
+							zone: 'standard',
+							verdict: 'allow',
+						},
+					],
+					fallback,
+				})
+			: createAuthorityTable({ definition: compileAuthority(rows, fallback) })
+	return () => {
+		const start = performance.now()
+		for (let index = 0; index < cell.calls; index += 1) {
+			const candidate = contexts[index % contexts.length]
+			if (candidate !== undefined) adapter.evaluate(candidate)
+		}
+		return performance.now() - start
+	}
+}
+
 /** Names the two histories the ledger bench files: one with correction-weighted statements and one without. */
 export type LedgerBenchArm = 'correction' | 'control'
 
@@ -19538,6 +19691,48 @@ export function buildAuthorityDecisionCases(): readonly MatrixCase[] {
 			}
 		}),
 	)
+}
+
+/** Grounds spoken words in `why` cells of the `authorityTable.md` matrix against condition columns. */
+export const AUTHORITY_TABLE_SPOKEN: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\b(?:read|list|write|unlisted)\b/i, ['name']],
+		[/\bpure\b/i, ['pure']],
+		[/\buntrusted\b/i, ['untrusted']],
+		[/\bconsequential\b/i, ['consequential']],
+	])
+
+/** Evaluates all enumerated `authorityTable.md` matrix subjects through a live {@link AuthorityTable} instance compiled by the `buildMatrixDefinition` helper. */
+export function buildAuthorityTableCases(matrix: Matrix): readonly MatrixCase[] {
+	const table = createAuthorityTable({ definition: buildMatrixDefinition(matrix, 'ruled') })
+	const subjects = buildMatrixSubjects({
+		name: ['read', 'list', 'write', 'delete'],
+		pure: [true, false],
+		untrusted: [true, false],
+		consequential: [true, false],
+	})
+	return subjects.map((subject: MatrixSubject): MatrixCase => {
+		const name = String(subject.name)
+		const decision = table.evaluate({
+			call: { id: 'matrix', name, arguments: {} },
+			tool: {
+				name,
+				annotations: {
+					pure: subject.pure === true,
+					untrusted: subject.untrusted === true,
+					consequential: subject.consequential === true,
+				},
+			},
+		})
+		return {
+			label: `${name} / pure=${String(subject.pure)} / untrusted=${String(subject.untrusted)} / consequential=${String(subject.consequential)}`,
+			subject,
+			observed: {
+				verdict: decision.verdict,
+				zone: decision.zone,
+			},
+		}
+	})
 }
 
 /** Creates an empty {@link GuideWireContext} without pre-seeded sessions. */
