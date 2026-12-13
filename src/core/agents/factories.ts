@@ -13,6 +13,7 @@ import type {
 	ApproverOptions,
 	AuthorityInterface,
 	AuthorityOptions,
+	AuthorityTableOptions,
 	ChannelInterface,
 } from './types.js'
 import type { QueueInterface } from '@orkestrel/queue'
@@ -26,6 +27,7 @@ import { Agent } from './Agent.js'
 import { AgentFanout } from './AgentFanout.js'
 import { Channel } from './Channel.js'
 import { Authority } from './authorities/Authority.js'
+import { AuthorityTable } from './authorities/AuthorityTable.js'
 import { Approver } from './Approver.js'
 import { AgentRegistry } from './AgentRegistry.js'
 import { BUILTIN_TOOLS, QUEUE_OPTION_KEYS, RUNNER_OPTION_KEYS } from './constants.js'
@@ -141,6 +143,30 @@ export function createChannel<T>(): ChannelInterface<T> {
  */
 export function createAuthority(options: AuthorityOptions): AuthorityInterface {
 	return new Authority(options)
+}
+
+/**
+ * Creates a table-backed authority — an {@link AuthorityInterface} instance constructed from a
+ * validated exclusive `LogicalDefinition` value and answered per call by indexed lookup without
+ * calling the `@orkestrel/reason` package at dispatch time.
+ *
+ * @param options - The {@link AuthorityTableOptions} object holding the definition and optional ask handler
+ * @returns An initialized {@link AuthorityInterface} instance backed by an {@link AuthorityTable} object
+ *
+ * @example
+ * ```ts
+ * import { compileAuthority, createAuthorityTable } from '@orkestrel/agent'
+ *
+ * const definition = compileAuthority(
+ * 	[{ id: 'reads', name: 'read', zone: 'files', verdict: 'allow' }],
+ * 	{ zone: 'default', verdict: 'deny' },
+ * )
+ * const authority = createAuthorityTable({ definition })
+ * authority.evaluate({ call: { id: '1', name: 'read', arguments: {} }, tool: { name: 'read' } }).verdict // 'allow'
+ * ```
+ */
+export function createAuthorityTable(options: AuthorityTableOptions): AuthorityInterface {
+	return new AuthorityTable(options)
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 	agentFrameContract,
 	agentPromptContract,
 	agentJobContract,
+	authorityRowContract,
 	builtinToolContracts,
 	BUILTIN_LIMITS,
 	delegateToolContract,
@@ -157,5 +158,55 @@ describe('builtinToolContracts', () => {
 		expect(delegateToolContract.is({ task: '' })).toBe(false)
 		expect(delegateToolContract.is({ task: 'x'.repeat(BUILTIN_LIMITS.task + 1) })).toBe(false)
 		expect(delegateToolContract.is({ task: 'Check status.', extra: 1 })).toBe(false)
+	})
+})
+
+describe('authorityRowContract', () => {
+	it('accepts valid ordered rows and refuses invalid fields, padding, or extra keys', () => {
+		expect(authorityRowContract.is({ id: 'r1', zone: 'files', verdict: 'allow' })).toBe(true)
+		expect(
+			authorityRowContract.is({
+				id: 'r2',
+				name: ['read', 'list'],
+				pure: true,
+				untrusted: false,
+				consequential: false,
+				zone: 'files',
+				verdict: 'ask',
+				reason: 'Confirm read.',
+			}),
+		).toBe(true)
+
+		expect(authorityRowContract.is({ id: '', zone: 'files', verdict: 'allow' })).toBe(false)
+		expect(authorityRowContract.is({ id: ' r1', zone: 'files', verdict: 'allow' })).toBe(false)
+		expect(authorityRowContract.is({ id: 'r1', name: '', zone: 'files', verdict: 'allow' })).toBe(
+			false,
+		)
+		expect(
+			authorityRowContract.is({ id: 'r1', name: ' read ', zone: 'files', verdict: 'allow' }),
+		).toBe(false)
+		expect(authorityRowContract.is({ id: 'r1', name: [], zone: 'files', verdict: 'allow' })).toBe(
+			false,
+		)
+		expect(
+			authorityRowContract.is({ id: 'r1', name: ['read', ' '], zone: 'files', verdict: 'allow' }),
+		).toBe(false)
+		expect(authorityRowContract.is({ id: 'r1', zone: '', verdict: 'allow' })).toBe(false)
+		expect(authorityRowContract.is({ id: 'r1', zone: 'files', verdict: 'permit' })).toBe(false)
+		expect(
+			authorityRowContract.is({ id: 'r1', zone: 'files', verdict: 'allow', stray: true }),
+		).toBe(false)
+		expect(
+			authorityRowContract.is({ id: 'r1', pure: 'yes', zone: 'files', verdict: 'allow' }),
+		).toBe(false)
+		expect(authorityRowContract.is({ id: 'r1', reason: 42, zone: 'files', verdict: 'allow' })).toBe(
+			false,
+		)
+		expect(authorityRowContract.schema.type).toBe('object')
+		for (const seed of Array.from({ length: 16 }, (_, index) => index + 1)) {
+			const row = authorityRowContract.generate(seededRandom(seed))
+			expect(authorityRowContract.is(row)).toBe(true)
+			expect(authorityRowContract.parse(row)).toEqual(row)
+		}
 	})
 })

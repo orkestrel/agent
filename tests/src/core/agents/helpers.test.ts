@@ -40,6 +40,11 @@ import {
 	AgentJobError,
 	assembleResult,
 	AUTHORITY_NOTES,
+	AUTHORITY_SUBJECT_FIELDS,
+	compileAuthority,
+	contextToAuthoritySubject,
+	ruleToAuthorityDecision,
+	scanAuthorityTable,
 	SCOPE_NOTE,
 	chargeUsage,
 	createAgent,
@@ -2968,5 +2973,126 @@ describe('admitAnswer', () => {
 		expect(
 			isAgentError(error) && Array.isArray(error.context?.faults) ? error.context.faults.length : 0,
 		).toBeGreaterThan(0)
+	})
+})
+
+describe('authority table helpers — subject, rule projection, and scan', () => {
+	it('projects a tool context with defaulted false flags and refuses blank or absent tool', () => {
+		expect(AUTHORITY_SUBJECT_FIELDS).toEqual(['name', 'pure', 'untrusted', 'consequential'])
+		expect(
+			contextToAuthoritySubject({
+				call: { id: '1', name: 'read', arguments: {} },
+				tool: { name: 'read', annotations: { pure: true, untrusted: true } },
+			}),
+		).toEqual({
+			name: 'read',
+			pure: true,
+			untrusted: true,
+			consequential: false,
+		})
+		expect(
+			contextToAuthoritySubject({
+				call: { id: '2', name: 'write', arguments: {} },
+				tool: { name: 'write' },
+			}),
+		).toEqual({
+			name: 'write',
+			pure: false,
+			untrusted: false,
+			consequential: false,
+		})
+
+		const absentTool = captureError(() =>
+			contextToAuthoritySubject({ call: { id: '3', name: 'read', arguments: {} } }),
+		)
+		expect(isAgentError(absentTool) && absentTool.code).toBe('AUTHORITY')
+
+		const blankName = captureError(() =>
+			contextToAuthoritySubject({
+				call: { id: '4', name: ' read ', arguments: {} },
+				tool: { name: 'read' },
+			}),
+		)
+		expect(isAgentError(blankName) && blankName.code).toBe('AUTHORITY')
+	})
+
+	it('projects valid rule conclusions and refuses missing zone, verdict, or extra keys', () => {
+		const compiled = compileAuthority(
+			[{ id: 'writes', name: 'write', zone: 'files', verdict: 'ask', reason: 'Confirm write.' }],
+			{ zone: 'default', verdict: 'deny' },
+		)
+		const first = compiled.rules[0]
+		if (first === undefined) throw new Error('Expected compiled rule')
+		expect(ruleToAuthorityDecision(first)).toEqual({
+			zone: 'files',
+			verdict: 'ask',
+			reason: 'Confirm write.',
+		})
+
+		const badRule = {
+			id: 'bad',
+			name: 'bad',
+			premises: [{ form: 'atom', check: { field: 'name', operator: 'equals', value: 'read' } }],
+			conclusion: {
+				form: 'compound',
+				operator: 'and',
+				operands: [
+					{ form: 'atom', check: { field: 'zone', operator: 'equals', value: 'files' } },
+					{ form: 'atom', check: { field: 'verdict', operator: 'equals', value: 'allow' } },
+					{ form: 'atom', check: { field: 'extra', operator: 'equals', value: 'no' } },
+				],
+			},
+		} as const
+		const bad = captureError(() => ruleToAuthorityDecision(badRule))
+		expect(isAgentError(bad) && bad.code).toBe('AUTHORITY')
+	})
+
+	it('scans valid definitions as empty and flags shape, disabled rules, bad fields, operators, and conclusions', () => {
+		const clean = compileAuthority(
+			[{ id: 'reads', name: 'read', pure: true, zone: 'files', verdict: 'allow' }],
+			{ zone: 'default', verdict: 'deny' },
+		)
+		expect(scanAuthorityTable(clean)).toEqual([])
+		expect(
+			scanAuthorityTable(invokeUnchecked(undefined, (value: typeof clean) => value, ['not-a-def'])),
+		).toEqual(['authority definition must be a LogicalDefinition'])
+
+		const withBadMembers = {
+			...clean,
+			shape: objectShape({ name: stringShape() }),
+			rules: [
+				{
+					id: 'disabled',
+					name: 'disabled',
+					enabled: false,
+					premises: [
+						{ form: 'atom', check: { field: 'other', operator: 'above', value: 1 } },
+						{ form: 'atom', check: { field: 'name', operator: 'any', value: [] } },
+						{ form: 'atom', check: { field: 'pure', operator: 'none', value: ['yes'] } },
+					],
+					conclusion: {
+						form: 'compound',
+						operator: 'and',
+						operands: [
+							{ form: 'atom', check: { field: 'zone', operator: 'equals', value: '' } },
+							{ form: 'atom', check: { field: 'zone', operator: 'equals', value: 'dup' } },
+						],
+					},
+				},
+			],
+		}
+		const findings = scanAuthorityTable(
+			invokeUnchecked(undefined, (value: typeof clean) => value, [withBadMembers]),
+		)
+		expect(findings).toEqual([
+			'authority definition must not carry a shape member',
+			'rule "disabled": disabled rules are forbidden in an authority table',
+			'rule "disabled": field must belong to AuthoritySubject',
+			'rule "disabled": field "name" with "any" requires a non-empty array of tool names',
+			'rule "disabled": flag field "pure" entry at index 0 must be a boolean',
+			'rule "disabled": conclusion field "zone" requires a non-empty string',
+			'rule "disabled": duplicate conclusion field "zone"',
+			'rule "disabled": conclusion must set both zone and verdict',
+		])
 	})
 })

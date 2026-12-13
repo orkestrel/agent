@@ -222,3 +222,27 @@ export const delegateToolShape = objectShape({
 		description: 'The task for the delegate to complete',
 	}),
 }) satisfies ContractShape
+
+/**
+ * Describes one ordered {@link AuthorityRow} entry compiled by the `compileAuthority` function.
+ *
+ * @remarks
+ * The compiled guard and audit refuse missing required members, blank or padded `id` and `name`
+ * values, empty `name` arrays, empty `zone` strings, unknown `verdict` values, and undeclared
+ * properties; the parser drops undeclared properties.
+ */
+export const authorityRowShape = objectShape({
+	id: stringShape({ min: 1, pattern: /^\S(?:[\s\S]*\S)?$/ }),
+	name: optionalShape(
+		unionShape(
+			stringShape({ min: 1, pattern: /^\S(?:[\s\S]*\S)?$/ }),
+			arrayShape(stringShape({ min: 1, pattern: /^\S(?:[\s\S]*\S)?$/ }), { min: 1 }),
+		),
+	),
+	pure: optionalShape(booleanShape()),
+	untrusted: optionalShape(booleanShape()),
+	consequential: optionalShape(booleanShape()),
+	zone: stringShape({ min: 1 }),
+	verdict: literalShape(['allow', 'ask', 'deny']),
+	reason: optionalShape(stringShape()),
+}) satisfies ContractShape

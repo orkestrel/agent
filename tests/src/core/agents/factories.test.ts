@@ -25,11 +25,13 @@ import {
 import { createTool, createToolManager } from '@orkestrel/tool'
 import { createWorkspaceManager } from '@orkestrel/workspace'
 import {
+	compileAuthority,
 	createAgent,
 	createAgentQueue,
 	createAgentRegistry,
 	createAgentRunner,
 	createApprover,
+	createAuthorityTable,
 	createChannel,
 	createInstructionManager,
 	createScope,
@@ -1229,5 +1231,27 @@ describe('factories — the census door refuses a member its type does not decla
 		expectTypeOf<
 			Exclude<keyof AgentRunnerOptions, (typeof RUNNER_OPTION_KEYS)[number]>
 		>().toEqualTypeOf<never>()
+	})
+})
+
+describe('createAuthorityTable', () => {
+	it('constructs a working AuthorityInterface backed by a compiled logical definition', () => {
+		const definition = compileAuthority(
+			[{ id: 'reads', name: 'read', zone: 'files', verdict: 'allow' }],
+			{ zone: 'default', verdict: 'deny' },
+		)
+		const authority = createAuthorityTable({ definition })
+		expect(
+			authority.evaluate({
+				call: { id: '1', name: 'read', arguments: {} },
+				tool: { name: 'read' },
+			}),
+		).toEqual({ zone: 'files', verdict: 'allow' })
+		expect(
+			authority.evaluate({
+				call: { id: '2', name: 'other', arguments: {} },
+				tool: { name: 'other' },
+			}),
+		).toEqual({ zone: 'default', verdict: 'deny' })
 	})
 })

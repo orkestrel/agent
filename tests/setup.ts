@@ -17908,16 +17908,21 @@ export function buildLedgerAgentRiders(): ReadonlyArray<readonly [string, unknow
 // Each door hands a constructor, a factory, or a per-call method one member its type does not
 // declare, past the types, and reads what refused it. The `owner` names the mirrored test file.
 
+import type { AuthorityRow, AuthoritySubject } from '@src/core'
+import { createAtom, createLogicalReasoner, createReason } from '@orkestrel/reason'
 import {
 	AgentRegistry,
 	Approver,
 	Authority,
+	AuthorityTable,
+	compileAuthority,
 	Conversation,
 	ConversationManager,
 	createAgentContext,
 	createAgentQueue,
 	createAgentRunner,
 	createApprover,
+	createAuthorityTable,
 	createInstruction,
 	createRelayProvider,
 	createScopeManager,
@@ -17926,6 +17931,72 @@ import {
 	RelayStream,
 	SkillManager,
 } from '@src/core'
+
+/** Evaluates ordered {@link AuthorityRow} entries through a closure {@link Authority} for differential tests. */
+export function evaluateClosureFromRows(
+	rows: readonly AuthorityRow[],
+	fallback: AuthorityDecision,
+	context: AuthorityContext,
+): AuthorityDecision {
+	const rules: AuthorityRule[] = rows.map((row) => ({
+		match: (candidate) => {
+			if (row.name !== undefined) {
+				const names = typeof row.name === 'string' ? [row.name] : row.name
+				if (!names.includes(candidate.call.name)) return false
+			}
+			const annotations = candidate.tool?.annotations
+			if (row.pure !== undefined && (annotations?.pure === true) !== row.pure) return false
+			if (row.untrusted !== undefined && (annotations?.untrusted === true) !== row.untrusted) {
+				return false
+			}
+			if (
+				row.consequential !== undefined &&
+				(annotations?.consequential === true) !== row.consequential
+			) {
+				return false
+			}
+			return true
+		},
+		zone: row.zone,
+		verdict: row.verdict,
+		...(row.reason === undefined ? {} : { reason: row.reason }),
+	}))
+	return new Authority({ rules, fallback }).evaluate(context)
+}
+
+/** Builds an `and`-joined authority conclusion expression from `zone`, `verdict`, and optional `reason`. */
+export function buildAndConclusion(
+	zone: string,
+	verdict: AuthorityDecision['verdict'],
+	reason?: string,
+) {
+	const operands = [
+		createAtom('zone', 'equals', zone),
+		createAtom('verdict', 'equals', verdict),
+		...(reason === undefined ? [] : [createAtom('reason', 'equals', reason)]),
+	]
+	return { form: 'compound' as const, operator: 'and' as const, operands }
+}
+
+/** Evaluates compiled {@link AuthorityRow} entries through runtime `@orkestrel/reason` and returns each met rule id. */
+export function evaluateWithReason(
+	rows: readonly AuthorityRow[],
+	fallback: AuthorityDecision,
+	subjects: readonly AuthoritySubject[],
+): ReadonlyArray<string | undefined> {
+	const definition = compileAuthority(rows, fallback)
+	const engine = createReason({ reasoners: [createLogicalReasoner()], bail: false })
+	try {
+		return subjects.map((subject) => {
+			const result = engine.reason(subject, definition)
+			if (result.reasoning !== 'logical') throw new Error('Expected logical result')
+			const met = result.rules.filter((rule) => rule.state === 'met')
+			return met.length === 1 ? met[0]?.id : undefined
+		})
+	} finally {
+		engine.destroy()
+	}
+}
 
 /** Names one census door: the entity whose mirrored test owns it, the type it admits, and a call that hands it a member past that type. */
 export interface OptionDoor {
@@ -17947,6 +18018,7 @@ export function buildOptionDoors(): readonly OptionDoor[] {
 	const registry = createAgentRegistry({ providers: {} })
 	const provider = createScriptedProvider([{ content: 'done' }], { recorded: true })
 	const fallback = { zone: 'desk', verdict: 'allow' } as const
+	const tableDefinition = compileAuthority([], fallback)
 	const wire = { url: 'http://127.0.0.1:1', timeout: 1000 }
 	return [
 		{
@@ -17959,6 +18031,22 @@ export function buildOptionDoors(): readonly OptionDoor[] {
 			shape: 'AuthorityOptions',
 			open: (stray) =>
 				new Authority(invokeUnchecked(undefined, Object.assign, [{}, { fallback }, stray])),
+		},
+		{
+			owner: 'AuthorityTable',
+			shape: 'AuthorityTableOptions',
+			open: (stray) =>
+				invokeUnchecked(undefined, createAuthorityTable, [
+					{ definition: tableDefinition, ...stray },
+				]),
+		},
+		{
+			owner: 'AuthorityTable',
+			shape: 'AuthorityTableOptions',
+			open: (stray) =>
+				new AuthorityTable(
+					invokeUnchecked(undefined, Object.assign, [{}, { definition: tableDefinition }, stray]),
+				),
 		},
 		{
 			owner: 'Approver',

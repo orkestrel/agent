@@ -9,6 +9,7 @@ import type {
 	ApproverOptions,
 	AuthorityNote,
 	AuthorityOptions,
+	AuthoritySubject,
 	BuiltinNote,
 } from './types.js'
 import type { ToolAnnotations } from '@orkestrel/tool'
@@ -281,3 +282,11 @@ export const RUNNER_OPTION_KEYS = Object.freeze([
 	'retries',
 	'timeout',
 ] as const) satisfies ReadonlyArray<keyof AgentRunnerOptions>
+
+/** Lists the flat subject field names read by authority table rules, frozen. */
+export const AUTHORITY_SUBJECT_FIELDS = Object.freeze([
+	'name',
+	'pure',
+	'untrusted',
+	'consequential',
+] as const) satisfies ReadonlyArray<keyof AuthoritySubject>

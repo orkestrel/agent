@@ -6,6 +6,7 @@ import {
 	agentFrameShape,
 	agentJobShape,
 	agentPromptShape,
+	authorityRowShape,
 	delegateToolShape,
 	loadToolShape,
 	memoToolShape,
@@ -39,6 +40,9 @@ export const switchToolContract = createContract(switchToolShape)
 
 /** Checks the arguments of a delegate tool; its schema is the parameters it advertises. */
 export const delegateToolContract = createContract(delegateToolShape)
+
+/** Validates one ordered `AuthorityRow` entry for the `compileAuthority` function at its authoring door. */
+export const authorityRowContract = createContract(authorityRowShape)
 
 /**
  * Pairs each built-in's argument shape, which its tool's door compiles, with its compiled contract,

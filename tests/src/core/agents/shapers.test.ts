@@ -3,7 +3,9 @@ import type {
 	AgentAnswer,
 	AgentFrame,
 	AgentPrompt,
+	AuthorityRow,
 	MemoInput,
+	authorityRowShape,
 	delegateToolShape,
 	loadToolShape,
 	memoToolShape,
@@ -14,6 +16,7 @@ import {
 	agentAnswerShape,
 	agentFrameShape,
 	agentPromptShape,
+	authorityRowShape as authorityRowShapeValue,
 	BUILTIN_LIMITS,
 	delegateToolShape as delegateShapeValue,
 } from '@src/core'
@@ -36,6 +39,13 @@ describe('agent wire shapes', () => {
 		expectTypeOf<Infer<typeof agentAnswerShape>>().toExtend<AgentAnswer>()
 		expectTypeOf<AgentAnswer>().toExtend<Infer<typeof agentAnswerShape>>()
 		expect(createContract(agentAnswerShape).is({ id: 'a1', approved: true })).toBe(true)
+	})
+	it('infers an authority row projection equal to AuthorityRow', () => {
+		expectTypeOf<Infer<typeof authorityRowShape>>().toExtend<AuthorityRow>()
+		expectTypeOf<AuthorityRow>().toExtend<Infer<typeof authorityRowShape>>()
+		expect(
+			createContract(authorityRowShapeValue).is({ id: 'r1', zone: 'files', verdict: 'allow' }),
+		).toBe(true)
 	})
 })
 

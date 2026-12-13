@@ -218,6 +218,7 @@ import {
 	bisectLedgerPadding,
 	buildAgentLifecycleCases,
 	buildAgentLifecycleScenarios,
+	buildAndConclusion,
 	buildAuthorityDecisionCases,
 	buildDensityDefinition,
 	buildLedgerCases,
@@ -293,6 +294,8 @@ import {
 	drawDurableWorkspace,
 	drawLedgerRoomCall,
 	drawUndisclosedCases,
+	evaluateClosureFromRows,
+	evaluateWithReason,
 	executeDisclosureLoop,
 	executeDurableJob,
 	executeUndisclosedCase,
@@ -5154,5 +5157,21 @@ describe('disclosure, durable, option doors, guide wire, and matrix setup helper
 			buildAgentLifecycleScenarios().slice(0, 2),
 			() => new AgentMatrixDriver(),
 		)
+
+		const rows = [{ id: 'reads', name: 'read', zone: 'files', verdict: 'allow' }] as const
+		const fallback = { zone: 'default', verdict: 'deny' } as const
+		expect(
+			evaluateClosureFromRows(rows, fallback, {
+				call: { id: 'c1', name: 'read', arguments: {} },
+				tool: { name: 'read' },
+			}),
+		).toEqual({ zone: 'files', verdict: 'allow' })
+		expect(buildAndConclusion('files', 'ask', 'Confirm.').operands).toHaveLength(3)
+		expect(
+			evaluateWithReason(rows, fallback, [
+				{ name: 'read', pure: false, untrusted: false, consequential: false },
+				{ name: 'write', pure: false, untrusted: false, consequential: false },
+			]),
+		).toEqual(['reads', 'fallback'])
 	})
 })

@@ -24,9 +24,11 @@ import type {
 	AgentStreamInterface,
 	AgentTurn,
 	ApproverInterface,
+	AuthorityContext,
 	AuthorityDecision,
 	AuthorityOptions,
 	AuthorityRule,
+	AuthoritySubject,
 	MessageMeasure,
 	RequestMeasure,
 	ThinkHandler,
@@ -34,6 +36,7 @@ import type {
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { AuditFault, ContractInterface, JSONValue } from '@orkestrel/contract'
 import type { QueueContext, QueueOptions } from '@orkestrel/queue'
+import type { Expression, LogicalDefinition, Rule } from '@orkestrel/reason'
 import type { ToolCall, ToolDefinition, ToolManagerInterface, ToolResult } from '@orkestrel/tool'
 import { isBudget, isBudgetAmount, isBudgetError } from '@orkestrel/budget'
 import {
@@ -61,10 +64,12 @@ import {
 	schemaToParameters,
 	schemaToShape,
 } from '@orkestrel/contract'
+import { extractConclusions, isLogicalDefinition } from '@orkestrel/reason'
 import { MAX_TIMEOUT_MS } from '@orkestrel/timeout'
 import {
 	AGENT_DELEGATE_KEYS,
 	AUTHORITY_NOTES,
+	AUTHORITY_SUBJECT_FIELDS,
 	BUILTIN_LIMITS,
 	BUILTIN_NOTES,
 	BUILTIN_TOOLS,
@@ -1268,6 +1273,274 @@ export function requireRules(
 		)
 	}
 	return rules
+}
+
+/**
+ * Projects one {@link AuthorityContext} value into the four-field {@link AuthoritySubject} object
+ * evaluated by authority table rules.
+ *
+ * @remarks
+ * Requires the `context.call.name` string to be non-empty with no leading or trailing white space
+ * and a present `context.tool` object so annotation facts read as present booleans (defaulting to
+ * `false` when an annotation key is omitted) rather than unread.
+ *
+ * @param context - The call context handed to the `AuthorityInterface.evaluate` method
+ * @returns Frozen four-field authority subject
+ * @throws {AgentError} Thrown when the `context.call.name` string is invalid or the `context.tool`
+ * object is absent (code `'AUTHORITY'`)
+ *
+ * @example
+ * ```ts
+ * contextToAuthoritySubject({ call: { id: '1', name: 'read', arguments: {} }, tool: { name: 'read', annotations: { pure: true } } })
+ * // { name: 'read', pure: true, untrusted: false, consequential: false }
+ * ```
+ */
+export function contextToAuthoritySubject(context: AuthorityContext): AuthoritySubject {
+	const call = isObject(context) ? context.call : undefined
+	if (!isObject(call)) {
+		throw new AgentError('AUTHORITY', 'authority subject projection requires a call record')
+	}
+	const name = call.name
+	if (!isString(name) || name.length === 0 || name.trim() !== name) {
+		throw new AgentError(
+			'AUTHORITY',
+			'authority call name must be a non-empty string with no leading or trailing white space',
+			{ context: { name } },
+		)
+	}
+	const tool = context.tool
+	if (!isObject(tool)) {
+		throw new AgentError(
+			'AUTHORITY',
+			`authority subject facts for call "${name}" are unread because context.tool is absent`,
+			{ context: { tool: name } },
+		)
+	}
+	const rawAnnotations = tool.annotations
+	const annotations = isObject(rawAnnotations) ? rawAnnotations : undefined
+	return Object.freeze({
+		name,
+		pure: annotations?.pure === true,
+		untrusted: annotations?.untrusted === true,
+		consequential: annotations?.consequential === true,
+	})
+}
+
+/**
+ * Projects one authority rule's conclusion into a frozen {@link AuthorityDecision} record.
+ *
+ * @remarks
+ * Reads conclusions through the `extractConclusions` helper, requiring a non-empty string `zone`
+ * field, a valid `verdict` (`'allow' | 'ask' | 'deny'`), an optional string `reason` field, and no
+ * other conclusion key.
+ *
+ * @param rule - A logical rule from an authority table definition
+ * @returns Frozen authority decision concluded by the `rule` parameter
+ * @throws {AgentError} Thrown when the rule's conclusion omits or misshapes the `zone`, `verdict`, or
+ * `reason` fields (code `'AUTHORITY'`)
+ *
+ * @example
+ * ```ts
+ * ruleToAuthorityDecision({
+ * 	id: 'reads',
+ * 	name: 'reads',
+ * 	premises: [{ form: 'atom', check: { field: 'name', operator: 'equals', value: 'read' } }],
+ * 	conclusion: {
+ * 		form: 'compound',
+ * 		operator: 'and',
+ * 		operands: [
+ * 			{ form: 'atom', check: { field: 'zone', operator: 'equals', value: 'files' } },
+ * 			{ form: 'atom', check: { field: 'verdict', operator: 'equals', value: 'allow' } },
+ * 		],
+ * 	},
+ * }) // { zone: 'files', verdict: 'allow' }
+ * ```
+ */
+export function ruleToAuthorityDecision(rule: Rule): AuthorityDecision {
+	const conclusions = extractConclusions(rule.conclusion)
+	const keys = Object.keys(conclusions)
+	const zone = conclusions.zone
+	const verdict = conclusions.verdict
+	const reason = conclusions.reason
+	const allowedKeys = keys.every((key) => key === 'zone' || key === 'verdict' || key === 'reason')
+	if (
+		!allowedKeys ||
+		!isString(zone) ||
+		zone.length === 0 ||
+		!isAuthorityVerdict(verdict) ||
+		(reason !== undefined && !isString(reason))
+	) {
+		throw new AgentError(
+			'AUTHORITY',
+			`authority rule "${rule.id}" must conclude non-empty zone, valid verdict, and optional string reason only`,
+			{ context: { rule: rule.id } },
+		)
+	}
+	return Object.freeze(reason === undefined ? { zone, verdict } : { zone, verdict, reason })
+}
+
+/**
+ * Scans an authority table's `LogicalDefinition` object for schema and vocabulary violations
+ * without throwing.
+ *
+ * @remarks
+ * Checks that the value satisfies the `isLogicalDefinition` guard, carries no `shape` member,
+ * enables every rule, constrains only `AUTHORITY_SUBJECT_FIELDS` fields through
+ * `'equals' | 'not' | 'any' | 'none'` operators with non-blank unpadded `name` strings (or
+ * `name not null`) and boolean annotation flags, and concludes only non-empty `zone`, valid
+ * `verdict`, and optional `reason` atoms combined by the `and` operator.
+ *
+ * @param definition - The logical definition to scan
+ * @returns Finding lines describing every structural or vocabulary fault; empty when clean
+ *
+ * @example
+ * ```ts
+ * scanAuthorityTable(
+ * 	compileAuthority([{ id: 'reads', name: 'read', zone: 'files', verdict: 'allow' }], {
+ * 		zone: 'default',
+ * 		verdict: 'deny',
+ * 	}),
+ * ) // []
+ * ```
+ */
+export function scanAuthorityTable(definition: LogicalDefinition): readonly string[] {
+	const outcome = attempt(() => {
+		if (!isLogicalDefinition(definition)) {
+			return ['authority definition must be a LogicalDefinition']
+		}
+		const findings: string[] = []
+		if (definition.shape !== undefined) {
+			findings.push('authority definition must not carry a shape member')
+		}
+		const allowedFields = new Set<string>(AUTHORITY_SUBJECT_FIELDS)
+		for (const rule of definition.rules) {
+			if (rule.enabled === false) {
+				findings.push(`rule "${rule.id}": disabled rules are forbidden in an authority table`)
+			}
+			const premiseStack: Expression[] = [...rule.premises].reverse()
+			while (premiseStack.length > 0) {
+				const expr = premiseStack.pop()
+				if (expr === undefined) continue
+				if (expr.form === 'compound') {
+					for (let index = expr.operands.length - 1; index >= 0; index -= 1) {
+						const operand = expr.operands[index]
+						if (operand !== undefined) premiseStack.push(operand)
+					}
+					continue
+				}
+				const { field, operator, value } = expr.check
+				if (!isString(field) || !allowedFields.has(field)) {
+					findings.push(`rule "${rule.id}": field must belong to AuthoritySubject`)
+					continue
+				}
+				if (
+					operator !== 'equals' &&
+					operator !== 'not' &&
+					operator !== 'any' &&
+					operator !== 'none'
+				) {
+					findings.push(
+						`rule "${rule.id}": field "${field}" uses unsupported operator "${operator}"`,
+					)
+					continue
+				}
+				if (field === 'name') {
+					if (operator === 'not' && value === null) continue
+					if (operator === 'equals' || operator === 'not') {
+						if (!isString(value) || value.length === 0 || value.trim() !== value) {
+							findings.push(
+								`rule "${rule.id}": field "name" with "${operator}" requires a non-empty string with no leading or trailing white space`,
+							)
+						}
+					} else if (!isArray(value) || value.length === 0) {
+						findings.push(
+							`rule "${rule.id}": field "name" with "${operator}" requires a non-empty array of tool names`,
+						)
+					} else {
+						for (let index = 0; index < value.length; index += 1) {
+							const entry = value[index]
+							if (
+								!(index in value) ||
+								!isString(entry) ||
+								entry.length === 0 ||
+								entry.trim() !== entry
+							) {
+								findings.push(
+									`rule "${rule.id}": field "name" entry at index ${index} must be a non-empty string with no leading or trailing white space`,
+								)
+							}
+						}
+					}
+				} else if (operator === 'equals' || operator === 'not') {
+					if (!isBoolean(value)) {
+						findings.push(
+							`rule "${rule.id}": flag field "${field}" with "${operator}" requires a boolean`,
+						)
+					}
+				} else if (!isArray(value) || value.length === 0) {
+					findings.push(
+						`rule "${rule.id}": flag field "${field}" with "${operator}" requires a non-empty array of booleans`,
+					)
+				} else {
+					for (let index = 0; index < value.length; index += 1) {
+						if (!(index in value) || !isBoolean(value[index])) {
+							findings.push(
+								`rule "${rule.id}": flag field "${field}" entry at index ${index} must be a boolean`,
+							)
+						}
+					}
+				}
+			}
+
+			const seenKeys = new Set<string>()
+			const conclusionStack: Expression[] = [rule.conclusion]
+			while (conclusionStack.length > 0) {
+				const expr = conclusionStack.pop()
+				if (expr === undefined) continue
+				if (expr.form === 'compound') {
+					if (expr.operator !== 'and') {
+						findings.push(
+							`rule "${rule.id}": conclusion must combine equals atoms with "and", found "${expr.operator}"`,
+						)
+						continue
+					}
+					for (let index = expr.operands.length - 1; index >= 0; index -= 1) {
+						const operand = expr.operands[index]
+						if (operand !== undefined) conclusionStack.push(operand)
+					}
+					continue
+				}
+				const { field, operator, value } = expr.check
+				if (!isString(field) || operator !== 'equals') {
+					findings.push(
+						`rule "${rule.id}": conclusion leaves must be equals atoms over string fields`,
+					)
+					continue
+				}
+				if (field !== 'zone' && field !== 'verdict' && field !== 'reason') {
+					findings.push(`rule "${rule.id}": unexpected conclusion field "${field}"`)
+					continue
+				}
+				if (seenKeys.has(field)) {
+					findings.push(`rule "${rule.id}": duplicate conclusion field "${field}"`)
+					continue
+				}
+				seenKeys.add(field)
+				if (field === 'zone' && (!isString(value) || value.length === 0)) {
+					findings.push(`rule "${rule.id}": conclusion field "zone" requires a non-empty string`)
+				} else if (field === 'verdict' && !isAuthorityVerdict(value)) {
+					findings.push(`rule "${rule.id}": conclusion field "verdict" must be allow, ask, or deny`)
+				} else if (field === 'reason' && !isString(value)) {
+					findings.push(`rule "${rule.id}": conclusion field "reason" requires a string`)
+				}
+			}
+			if (!seenKeys.has('zone') || !seenKeys.has('verdict')) {
+				findings.push(`rule "${rule.id}": conclusion must set both zone and verdict`)
+			}
+		}
+		return findings
+	})
+	return outcome.success ? outcome.value : ['authority definition could not be read']
 }
 
 /**
