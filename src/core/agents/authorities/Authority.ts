@@ -6,11 +6,11 @@ import type {
 	AuthorityOptions,
 	AuthorityOutcome,
 	AuthorityRule,
-} from './types.js'
+} from '../types.js'
 import { refuseOptionKeys } from '@orkestrel/contract'
-import { AUTHORITY_OPTION_KEYS } from './constants.js'
-import { AgentError } from './errors.js'
-import { requireFallback, requireRules } from './helpers.js'
+import { AUTHORITY_OPTION_KEYS } from '../constants.js'
+import { AgentError } from '../errors.js'
+import { requireFallback, requireRules } from '../helpers.js'
 
 /**
  * Gates the agent loop's tool calls — the synchronous policy consulted before each call runs,

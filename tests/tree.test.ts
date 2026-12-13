@@ -36,6 +36,7 @@ import {
 	collectForbiddenDependencies,
 	readAgentRuntimeDependencies,
 	resolveAgentMatrixDirectory,
+	scanAgentReasonImports,
 } from './setupServer.js'
 
 const MATRIX_DIRECTORY = resolveAgentMatrixDirectory()
@@ -165,10 +166,83 @@ describe('agent runtime dependency boundary', () => {
 		const deps = readAgentRuntimeDependencies()
 		expect(deps.length).toBeGreaterThan(0)
 		expect(deps).toContain('@orkestrel/contract')
+		expect(deps).toContain('@orkestrel/reason')
 		expect(collectForbiddenDependencies(deps)).toEqual([])
 
 		for (const forbidden of AGENT_FORBIDDEN_DEPENDENCIES) {
 			expect(collectForbiddenDependencies([...deps, forbidden])).toEqual([forbidden])
 		}
+	})
+
+	it('pins @orkestrel/reason imports to the adapter files and allowed names, detecting planted violations', () => {
+		expect(scanAgentReasonImports()).toEqual([])
+
+		const plantedFile = [
+			{
+				path: 'src/core/agents/Agent.ts',
+				content: "import { createReason } from '@orkestrel/reason'\nvoid createReason\n",
+			},
+		]
+		expect(scanAgentReasonImports(plantedFile).length).toBe(1)
+
+		const plantedTypeOnlyValue = [
+			{
+				path: 'src/core/agents/compilers.ts',
+				content: "import { createReason } from '@orkestrel/reason'\nvoid createReason\n",
+			},
+			{
+				path: 'src/core/agents/types.ts',
+				content:
+					"import { isLogicalDefinition } from '@orkestrel/reason'\nvoid isLogicalDefinition\n",
+			},
+		]
+		expect(scanAgentReasonImports(plantedTypeOnlyValue).length).toBe(2)
+
+		const plantedUnlisted = [
+			{
+				path: 'src/core/agents/authorities/AuthorityTable.ts',
+				content:
+					"import { createSubjectDoor, type Subject } from '@orkestrel/reason'\nvoid createSubjectDoor\nexport type X = Subject\n",
+			},
+		]
+		expect(scanAgentReasonImports(plantedUnlisted).length).toBe(2)
+
+		const plantedDynamicAndReexport = [
+			{
+				path: 'src/core/agents/helpers.ts',
+				content:
+					"export * from '@orkestrel/reason'\nexport async function load() { return import('@orkestrel/reason') }\n",
+			},
+		]
+		expect(scanAgentReasonImports(plantedDynamicAndReexport).length).toBe(2)
+
+		const plantedBypasses = [
+			{
+				path: 'src/core/agents/helpers.ts',
+				content: "import pkg from '@orkestrel/reason/package.json'\nvoid pkg\n",
+			},
+			{
+				path: 'src/core/agents/types.ts',
+				content: "export type Leak = import('@orkestrel/reason').Subject\n",
+			},
+			{
+				path: 'src/core/agents/authorities/AuthorityTable.ts',
+				content:
+					"import eq = require('@orkestrel/reason')\nconst c = require('@orkestrel/reason')\nvoid eq\nvoid c\n",
+			},
+			{
+				path: 'src/core/agents/helpers.ts',
+				content: 'export async function loadTemplate() { return import(`@orkestrel/reason`) }\n',
+			},
+			{
+				path: 'src/core/agents/types.ts',
+				content: "declare module '@orkestrel/reason' { export const extra: number }\n",
+			},
+			{
+				path: 'src/core/agents/Agent.ts',
+				content: 'export const broken = (\n',
+			},
+		]
+		expect(scanAgentReasonImports(plantedBypasses).length).toBe(7)
 	})
 })

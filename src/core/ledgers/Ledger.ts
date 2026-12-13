@@ -68,7 +68,7 @@ import {
 } from '@orkestrel/contract'
 import { CLOSED_PARAMETERS, createTool, createToolManager, isToolError } from '@orkestrel/tool'
 import { isTextContent } from '@orkestrel/workspace'
-import { Authority } from '../agents/Authority.js'
+import { Authority } from '../agents/authorities/Authority.js'
 import { builtinToolContracts } from '../agents/contracts.js'
 import { createAgent, createChannel } from '../agents/factories.js'
 import { AgentError } from '../agents/errors.js'

@@ -22,6 +22,7 @@ import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
 import type { ContractInterface, Result } from '@orkestrel/contract'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { QueueStoreInterface } from '@orkestrel/queue'
+import type { LogicalDefinition } from '@orkestrel/reason'
 import type {
 	ToolCall,
 	ToolContext,
@@ -1218,23 +1219,63 @@ export interface AuthorityOptions {
 }
 
 /**
- * Gates each tool call before it runs — the synchronous policy that turns one
- * {@link AuthorityContext} into an {@link AuthorityDecision}, and the optional approver that
- * answers an `ask` verdict.
+ * Holds the flat tool-call facts evaluated by an authority table rule.
  *
  * @remarks
- * Ordered first-match-wins over the configured rules, falling back to the configured
- * default when none match (see {@link AuthorityOptions}). `evaluate` is synchronous and
- * returns the verdict directly; only `ask` is async. An authority with no `ask` member reads
- * every asked call as unanswered. Event-free — no Emitter, no events.
+ * Projected from an {@link AuthorityContext} through {@link contextToAuthoritySubject}: `name`
+ * holds `context.call.name`, and `pure`, `untrusted`, and `consequential` read `context.tool`'s
+ * annotations (defaulting to `false` when an annotation is absent on a present `tool`).
+ */
+export type AuthoritySubject = {
+	readonly name: string
+	readonly pure: boolean
+	readonly untrusted: boolean
+	readonly consequential: boolean
+}
+
+/**
+ * Represents one ordered authority row compiled by {@link compileAuthority}.
+ *
+ * @remarks
+ * Matches calls whose tool `name` equals or belongs to `name` and whose `pure`, `untrusted`, and
+ * `consequential` annotations equal any specified flags; an omitted condition admits every value.
+ * Rows apply in order, first match wins, producing `{ zone, verdict, reason? }`.
+ */
+export interface AuthorityRow {
+	readonly id: string
+	readonly name?: string | readonly string[]
+	readonly pure?: boolean
+	readonly untrusted?: boolean
+	readonly consequential?: boolean
+	readonly zone: string
+	readonly verdict: AuthorityVerdict
+	readonly reason?: string
+}
+
+/**
+ * Configures {@link createAuthorityTable} and {@link AuthorityTable} with an exclusive logical
+ * definition and an optional approver handler.
+ */
+export interface AuthorityTableOptions {
+	readonly definition: LogicalDefinition
+	readonly ask?: AuthorityHandler
+}
+
+/**
+ * Decides each tool call before it runs; the seam every authority adapter implements.
+ *
+ * @remarks
+ * `evaluate` is synchronous and returns `{ zone, verdict, reason? }`; the loop reads those three
+ * members one time each, denies the call on a throw or a malformed decision, and applies scope
+ * before and the `consequential` floor after. Only `ask` is async; an authority with no `ask`
+ * member reads every asked call as unanswered. Event-free — no Emitter, no events.
  */
 export interface AuthorityInterface {
 	/**
-	 * Evaluates one tool call against the ordered rules — returns the first matching rule's
-	 * verdict, or the fallback when none match.
+	 * Decides one tool call synchronously and returns its {@link AuthorityDecision}.
 	 *
 	 * @param context - The call under consideration (see {@link AuthorityContext})
-	 * @returns The first matching rule's verdict, or the fallback when none match
+	 * @returns The adapter's decision (`{ zone, verdict, reason? }`)
 	 */
 	evaluate(context: AuthorityContext): AuthorityDecision
 	/**

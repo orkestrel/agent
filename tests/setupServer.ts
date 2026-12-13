@@ -5,11 +5,12 @@ import type { ServerInterface } from '@orkestrel/server'
 import type { RecorderInterface } from '@orkestrel/test'
 import type { FlowPacerInterface } from '@orkestrel/workflow'
 import type { ToolResult } from '@orkestrel/tool'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createLedger, isLedgerSnapshot } from '@src/core'
+import { parseSync } from 'vite'
 import { isRecord, isString, parseJSONAs } from '@orkestrel/contract'
 import { createDispatcher } from '@orkestrel/router'
 import { createServer } from '@orkestrel/server'
@@ -696,7 +697,6 @@ export const AGENT_FORBIDDEN_DEPENDENCIES = Object.freeze([
 	'@orkestrel/infer',
 	'@orkestrel/ollama',
 	'@orkestrel/intake',
-	'@orkestrel/reason',
 	'@orkestrel/interpret',
 	'@orkestrel/qualifier',
 	'@orkestrel/rater',
@@ -732,4 +732,227 @@ export function collectForbiddenDependencies(
 	forbidden: readonly string[] = AGENT_FORBIDDEN_DEPENDENCIES,
 ): readonly string[] {
 	return dependencies.filter((name) => forbidden.includes(name))
+}
+
+/** Lists the only `src/` files permitted to import `@orkestrel/reason`, frozen. */
+export const AGENT_REASON_ALLOWED_FILES = Object.freeze([
+	'src/core/agents/authorities/AuthorityTable.ts',
+	'src/core/agents/helpers.ts',
+	'src/core/agents/compilers.ts',
+	'src/core/agents/types.ts',
+] as const)
+
+/** Lists the allowed files restricted strictly to type-only `@orkestrel/reason` imports, frozen. */
+export const AGENT_REASON_TYPE_ONLY_FILES = Object.freeze([
+	'src/core/agents/compilers.ts',
+	'src/core/agents/types.ts',
+] as const)
+
+/** Lists the sole `@orkestrel/reason` runtime values permitted in `src/`, frozen. */
+export const AGENT_REASON_ALLOWED_VALUES = Object.freeze([
+	'createReason',
+	'createLogicalReasoner',
+	'extractConclusions',
+	'isLogicalDefinition',
+] as const)
+
+/** Lists the sole `@orkestrel/reason` types permitted in `src/`, frozen. */
+export const AGENT_REASON_ALLOWED_TYPES = Object.freeze([
+	'LogicalDefinition',
+	'Rule',
+	'Expression',
+] as const)
+
+/** Reads every `.ts`, `.mts`, `.cts`, and `.tsx` file beneath `src/` with forward-slash paths relative to the package root. */
+export function readAgentSourceFiles(
+	rootDir?: string,
+): ReadonlyArray<Readonly<{ path: string; content: string }>> {
+	const root = rootDir ?? fileURLToPath(resolveRoot(import.meta))
+	const files: Array<Readonly<{ path: string; content: string }>> = []
+	const pending = [join(root, 'src')]
+	while (pending.length > 0) {
+		const directory = pending.pop()
+		if (directory === undefined || !existsSync(directory)) continue
+		for (const entry of readdirSync(directory, { withFileTypes: true })) {
+			const fullPath = join(directory, entry.name)
+			if (entry.isDirectory()) pending.push(fullPath)
+			else if (entry.isFile() && /\.(?:c|m)?tsx?$/u.test(entry.name)) {
+				files.push({
+					path: relative(root, fullPath).replace(/\\/gu, '/'),
+					content: readFileSync(fullPath, 'utf8'),
+				})
+			}
+		}
+	}
+	return files.toSorted((left, right) => left.path.localeCompare(right.path))
+}
+
+/** Reads a static string specifier from an AST `Literal` or zero-expression `TemplateLiteral`. */
+export function readReasonSpecifier(node: unknown): string | undefined {
+	if (!isRecord(node)) return undefined
+	const nodeType = Reflect.get(node, 'type')
+	if (nodeType === 'Literal') {
+		const value = Reflect.get(node, 'value')
+		return isString(value) ? value : undefined
+	}
+	if (nodeType !== 'TemplateLiteral') return undefined
+	const expressions = Reflect.get(node, 'expressions')
+	const quasis = Reflect.get(node, 'quasis')
+	if (!Array.isArray(expressions) || expressions.length !== 0) return undefined
+	if (!Array.isArray(quasis) || quasis.length !== 1) return undefined
+	const element = quasis[0]
+	const elementValue = isRecord(element) ? Reflect.get(element, 'value') : undefined
+	const cooked = isRecord(elementValue) ? Reflect.get(elementValue, 'cooked') : undefined
+	return isString(cooked) ? cooked : undefined
+}
+
+/**
+ * Scans `src/` modules for violations of the restrained `@orkestrel/reason` import boundary
+ * (permitted files, type-only files, allowed value and type names, subpath blocks, and inline,
+ * dynamic, CommonJS, and module-augmentation forms).
+ *
+ * @param files - Optional source entries; defaults to {@link readAgentSourceFiles}
+ * @returns Finding lines naming every violating file and import; empty when clean
+ */
+export function scanAgentReasonImports(
+	files?: ReadonlyArray<Readonly<{ path: string; content: string }>>,
+): readonly string[] {
+	const entries = files ?? readAgentSourceFiles()
+	const allowedFiles = new Set<string>(AGENT_REASON_ALLOWED_FILES)
+	const typeOnlyFiles = new Set<string>(AGENT_REASON_TYPE_ONLY_FILES)
+	const allowedValues = new Set<string>(AGENT_REASON_ALLOWED_VALUES)
+	const allowedTypes = new Set<string>(AGENT_REASON_ALLOWED_TYPES)
+	const findings: string[] = []
+	for (const entry of entries) {
+		const normalizedPath = entry.path.replace(/\\/gu, '/')
+		const parsed = parseSync(normalizedPath, entry.content)
+		if (parsed.errors.length > 0) {
+			findings.push(`${normalizedPath}: failed to parse AST (${parsed.errors.length} error(s))`)
+			continue
+		}
+		const stack: unknown[] = [parsed.program]
+		while (stack.length > 0) {
+			const node = stack.pop()
+			if (Array.isArray(node)) {
+				for (const child of node) stack.push(child)
+				continue
+			}
+			if (!isRecord(node)) continue
+			const type = Reflect.get(node, 'type')
+			if (
+				type === 'ImportDeclaration' ||
+				type === 'ExportAllDeclaration' ||
+				type === 'ExportNamedDeclaration' ||
+				type === 'ImportExpression' ||
+				type === 'TSImportType'
+			) {
+				const specifier = readReasonSpecifier(Reflect.get(node, 'source'))
+				if (
+					specifier === '@orkestrel/reason' ||
+					(specifier !== undefined && specifier.startsWith('@orkestrel/reason/'))
+				) {
+					if (specifier !== '@orkestrel/reason') {
+						findings.push(`${normalizedPath}: subpath reference "${specifier}" is forbidden`)
+					} else if (!allowedFiles.has(normalizedPath)) {
+						findings.push(`${normalizedPath}: forbidden @orkestrel/reason reference`)
+					} else if (type === 'ImportExpression') {
+						findings.push(`${normalizedPath}: forbidden dynamic import('@orkestrel/reason')`)
+					} else if (type === 'TSImportType') {
+						findings.push(`${normalizedPath}: forbidden inline import('@orkestrel/reason') type`)
+					} else if (type !== 'ImportDeclaration') {
+						findings.push(`${normalizedPath}: forbidden re-export from '@orkestrel/reason'`)
+					} else {
+						const declarationKind = Reflect.get(node, 'importKind') === 'type' ? 'type' : 'value'
+						const specifiers = Reflect.get(node, 'specifiers')
+						if (!Array.isArray(specifiers) || specifiers.length === 0) {
+							findings.push(
+								`${normalizedPath}: side-effect import of '@orkestrel/reason' is forbidden`,
+							)
+						} else {
+							for (const specifierItem of specifiers) {
+								if (
+									!isRecord(specifierItem) ||
+									Reflect.get(specifierItem, 'type') !== 'ImportSpecifier'
+								) {
+									findings.push(
+										`${normalizedPath}: default or namespace import from '@orkestrel/reason' is forbidden`,
+									)
+									continue
+								}
+								const imported = Reflect.get(specifierItem, 'imported')
+								const importedName = isRecord(imported) ? Reflect.get(imported, 'name') : undefined
+								if (!isString(importedName)) {
+									findings.push(
+										`${normalizedPath}: unreadable specifier importing from '@orkestrel/reason'`,
+									)
+									continue
+								}
+								const kind =
+									declarationKind === 'type' || Reflect.get(specifierItem, 'importKind') === 'type'
+										? 'type'
+										: 'value'
+								if (kind === 'value') {
+									if (typeOnlyFiles.has(normalizedPath)) {
+										findings.push(
+											`${normalizedPath}: value import "${importedName}" from '@orkestrel/reason' is forbidden (type-only file)`,
+										)
+									} else if (!allowedValues.has(importedName)) {
+										findings.push(
+											`${normalizedPath}: unlisted value import "${importedName}" from '@orkestrel/reason'`,
+										)
+									}
+								} else if (!allowedTypes.has(importedName)) {
+									findings.push(
+										`${normalizedPath}: unlisted type import "${importedName}" from '@orkestrel/reason'`,
+									)
+								}
+							}
+						}
+					}
+				}
+			} else if (type === 'TSExternalModuleReference') {
+				const specifier = readReasonSpecifier(Reflect.get(node, 'expression'))
+				if (
+					specifier === '@orkestrel/reason' ||
+					(specifier !== undefined && specifier.startsWith('@orkestrel/reason/'))
+				) {
+					findings.push(`${normalizedPath}: forbidden require('${specifier}') module reference`)
+				}
+			} else if (type === 'TSModuleDeclaration') {
+				const specifier = readReasonSpecifier(Reflect.get(node, 'id'))
+				if (
+					specifier === '@orkestrel/reason' ||
+					(specifier !== undefined && specifier.startsWith('@orkestrel/reason/'))
+				) {
+					findings.push(`${normalizedPath}: forbidden module augmentation for "${specifier}"`)
+				}
+			} else if (type === 'CallExpression') {
+				const callee = Reflect.get(node, 'callee')
+				const isRequireIdentifier =
+					isRecord(callee) &&
+					Reflect.get(callee, 'type') === 'Identifier' &&
+					Reflect.get(callee, 'name') === 'require'
+				const calleeProperty = isRecord(callee) ? Reflect.get(callee, 'property') : undefined
+				const isRequireMember =
+					isRecord(callee) &&
+					Reflect.get(callee, 'type') === 'MemberExpression' &&
+					isRecord(calleeProperty) &&
+					Reflect.get(calleeProperty, 'type') === 'Identifier' &&
+					Reflect.get(calleeProperty, 'name') === 'require'
+				if (isRequireIdentifier || isRequireMember) {
+					const args = Reflect.get(node, 'arguments')
+					const first = Array.isArray(args) ? args[0] : undefined
+					const specifier = readReasonSpecifier(first)
+					if (
+						specifier === '@orkestrel/reason' ||
+						(specifier !== undefined && specifier.startsWith('@orkestrel/reason/'))
+					) {
+						findings.push(`${normalizedPath}: forbidden require('${specifier}') call`)
+					}
+				}
+			}
+			for (const child of Object.values(node)) stack.push(child)
+		}
+	}
+	return findings
 }

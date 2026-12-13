@@ -5,13 +5,13 @@ import {
 	createAuthorityContext,
 	buildOptionDoors,
 	readDoorRefusal,
-} from '../../../setup.js'
+} from '../../../../setup.js'
 import { captureError } from '@orkestrel/test'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import { Authority, createAuthority, isAgentError } from '@src/core'
 
 // Deterministic, Ollama-free unit tests for the Authority policy gate (the mirror of
-// src/core/agents/Authority.ts). The gate in ISOLATION: ordered first-match-wins, a
+// src/core/agents/authorities/Authority.ts). The gate in ISOLATION: ordered first-match-wins, a
 // matched rule carries its required verdict, the required no-match fallback (an allowlist or a
 // denylist), that `match` sees the `{ call }` context (so a rule can branch on the call's name AND
 // its arguments), and the approver behind `ask`. The gate wired into the loop is covered in
