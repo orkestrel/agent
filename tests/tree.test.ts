@@ -318,10 +318,15 @@ describe('agent runtime dependency boundary', () => {
 				content: "declare module '@orkestrel/reason' { export const extra: number }\n",
 			},
 			{
+				path: 'src/core/agents/authorities/AuthorityTable.ts',
+				content:
+					"import * as ns from '@orkestrel/reason'\nimport { createReason as r, type LogicalDefinition as LD } from '@orkestrel/reason'\nvoid ns\nvoid r\nexport type X = LD\n",
+			},
+			{
 				path: 'src/core/agents/Agent.ts',
 				content: 'export const broken = (\n',
 			},
 		]
-		expect(scanAgentReasonImports(plantedBypasses).length).toBe(7)
+		expect(scanAgentReasonImports(plantedBypasses).length).toBe(10)
 	})
 })

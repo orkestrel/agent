@@ -149,6 +149,13 @@ export class AuthorityTable implements AuthorityInterface {
 		this.#handler = resolved.ask
 	}
 
+	/**
+	 * Looks up the frozen `AuthorityDecision` record precomputed at construction for one call without calling the `@orkestrel/reason` package.
+	 *
+	 * @param context - The tool call and advertised tool definition to evaluate
+	 * @returns Frozen authority decision for the call's name and active annotation flags
+	 * @throws {AgentError} Thrown when the call name is blank or padded, or an inspected tool flag is unread (with the `'AUTHORITY'` code)
+	 */
 	evaluate(context: AuthorityContext): AuthorityDecision {
 		const call = isObject(context) ? context.call : undefined
 		if (!isObject(call)) {
@@ -188,6 +195,15 @@ export class AuthorityTable implements AuthorityInterface {
 		return decision
 	}
 
+	/**
+	 * Resolves a `true` outcome or an `{ approved: true }` outcome to approve one asked call through the bound handler; absent, rejects with an `AgentError` instance carrying the `'APPROVER'` code.
+	 *
+	 * @param context - The tool call and advertised tool definition awaiting approval
+	 * @param decision - The `ask` decision returned by the `evaluate` method
+	 * @param signal - Abort signal bounded by the run lifecycle
+	 * @returns Approval outcome resolved by the host handler
+	 * @throws {AgentError} Thrown when no `ask` handler was provided at construction (with the `'APPROVER'` code)
+	 */
 	async ask(
 		context: AuthorityContext,
 		decision: AuthorityDecision,

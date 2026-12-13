@@ -8,6 +8,8 @@ import type {
 	AgentJobInput,
 	AgentResult,
 	ApproverInterface,
+	AuthorityContext,
+	AuthorityVerdict,
 	ConversationManagerInterface,
 	ConversationSnapshot,
 	JudgeAnswer,
@@ -30,6 +32,7 @@ import type {
 	SelectionHandler,
 } from '@src/core'
 import type { JSONValue } from '@orkestrel/contract'
+import type { MatrixCase } from '@orkestrel/test'
 import type { ToolDefinition } from '@orkestrel/tool'
 import { GuideCommand } from '@orkestrel/guide/server'
 import { createNDJSONParser, isNDJSONError } from '@orkestrel/ndjson'
@@ -133,8 +136,26 @@ await new GuideCommand({
 		createGuideContactWrite,
 		createMeasuredGuideProvider,
 	} = await import('./setup.js')
-	const { captureError, createRecorder, requireValue, waitForCondition, waitForDelay } =
-		await import('@orkestrel/test')
+	const {
+		appendMatrixConflict,
+		buildMatrixDefinition,
+		buildMatrixSubjects,
+		captureError,
+		createRecorder,
+		dropMatrixRow,
+		parseMatrix,
+		renderMatrixFindings,
+		replaceMatrixOutcome,
+		requireValue,
+		scanMatrix,
+		scanMatrixCases,
+		scanMatrixIdle,
+		scanMatrixReason,
+		scanMatrixSilent,
+		waitForCondition,
+		waitForDelay,
+	} = await import('@orkestrel/test')
+	const { createLogicalReasoner, createReason } = await import('@orkestrel/reason')
 	const { createAbort } = await import('@orkestrel/abort')
 	const { createTool, createToolManager } = await import('@orkestrel/tool')
 	const { createInMemoryDriver } = await import('@orkestrel/database')
@@ -149,15 +170,21 @@ await new GuideCommand({
 		AgentFanout,
 		AgentJudge,
 		AgentProvider,
+		AuthorityTable,
 		Classifier,
+		compileAuthority,
+		contextToAuthoritySubject,
 		isProviderError,
 		measureAnswer,
 		createAgent,
+		createAuthorityTable,
 		createConversation,
 		createConversationManager,
 		createDatabaseConversationStore,
 		createInstructionManager,
 		createLedger,
+		ruleToAuthorityDecision,
+		scanAuthorityTable,
 		createInMemoryConversationStore,
 		createRelay,
 		createRelayProvider,
@@ -8068,6 +8095,356 @@ await new GuideCommand({
 			expect(guideText).toContain(
 				"The opening sends a statement whole, the request copy carries the request verbatim, and `recall` lists a message's or a lookup's text verbatim",
 			)
+		})
+
+		it('runs custom AuthorityInterface and ordered table adapters from Plugging in an authority', async () => {
+			const confirmed: string[] = []
+			const ran: string[] = []
+			const tools = createToolManager()
+			tools.add(
+				createTool({
+					name: 'read',
+					annotations: { pure: true },
+					execute: () => {
+						ran.push('read')
+						return 'file text'
+					},
+				}),
+			)
+			tools.add(
+				createTool({
+					name: 'write',
+					execute: () => {
+						ran.push('write')
+						return 'wrote file'
+					},
+				}),
+			)
+			tools.add(
+				createTool({
+					name: 'boom',
+					execute: () => {
+						ran.push('boom')
+						return 'skipped'
+					},
+				}),
+			)
+			const customAgent = createAgent(
+				createScriptedProvider(
+					[
+						{
+							content: '',
+							tools: [
+								{ id: 'c1', name: 'read', arguments: {} },
+								{ id: 'c2', name: 'write', arguments: {} },
+								{ id: 'c3', name: 'boom', arguments: {} },
+							],
+						},
+						{ content: 'Done.' },
+					],
+					{ recorded: true },
+				),
+				{
+					tools,
+					authority: {
+						evaluate: (context) => {
+							if (context.call.name === 'boom') throw new Error('policy unavailable')
+							return context.tool?.annotations?.pure === true
+								? { zone: 'reads', verdict: 'allow' }
+								: { zone: 'effects', verdict: 'ask', reason: 'This tool changes state.' }
+						},
+						ask: (context, _decision, signal) => {
+							confirmed.push(`${context.call.name}:${String(signal.aborted)}`)
+							return context.call.name === 'write'
+						},
+					},
+				},
+			)
+			const customDenials: Array<readonly [string, string | undefined]> = []
+			customAgent.emitter.on('deny', (call, reason) => {
+				customDenials.push([call.name, reason])
+			})
+			customAgent.context.messages.add({ role: 'user', content: 'Run read, write, and boom.' })
+			const customResult = await customAgent.generate()
+
+			expect(customResult.content).toBe('Done.')
+			expect(ran).toEqual(['read', 'write'])
+			expect(confirmed).toEqual(['write:false'])
+			expect(customDenials).toEqual([['boom', 'policy unavailable']])
+
+			const approver = barrel.createApprover()
+			const definition = compileAuthority(
+				[
+					{ id: 'reads', name: ['read', 'list'], zone: 'files', verdict: 'allow' },
+					{
+						id: 'writes',
+						name: 'write',
+						zone: 'files',
+						verdict: 'ask',
+						reason: 'Writing changes a file.',
+					},
+					{ id: 'effects', consequential: true, zone: 'effects', verdict: 'ask' },
+				],
+				{ zone: 'default', verdict: 'deny', reason: 'No row covers this tool.' },
+			)
+			const tableAuthority = createAuthorityTable({ definition, ask: approver.ask })
+
+			expect(scanAuthorityTable(definition)).toEqual([])
+			expect(
+				ruleToAuthorityDecision(requireValue(definition.rules[0], 'Missing compiled first rule')),
+			).toEqual({ zone: 'files', verdict: 'allow' })
+			const probeContext: AuthorityContext = {
+				call: { id: 'probe-1', name: 'read', arguments: {} },
+				tool: { name: 'read', annotations: { pure: true } },
+			}
+			expect(contextToAuthoritySubject(probeContext)).toEqual({
+				name: 'read',
+				pure: true,
+				untrusted: false,
+				consequential: false,
+			})
+			const directTable = new AuthorityTable({ definition, ask: () => true })
+			expect(directTable.evaluate(probeContext)).toEqual({ zone: 'files', verdict: 'allow' })
+			await expect(
+				directTable.ask(probeContext, { zone: 'files', verdict: 'allow' }, createAbort().signal),
+			).resolves.toBe(true)
+
+			expect(
+				tableAuthority.evaluate({
+					call: { id: 'p1', name: 'write', arguments: {} },
+					tool: { name: 'write' },
+				}),
+			).toEqual({ zone: 'files', verdict: 'ask', reason: 'Writing changes a file.' })
+			expect(
+				tableAuthority.evaluate({
+					call: { id: 'p2', name: 'rm', arguments: {} },
+					tool: { name: 'rm' },
+				}),
+			).toEqual({ zone: 'default', verdict: 'deny', reason: 'No row covers this tool.' })
+			expect(
+				tableAuthority.evaluate({
+					call: { id: 'p3', name: 'deploy', arguments: {} },
+					tool: { name: 'deploy', annotations: { consequential: true } },
+				}),
+			).toEqual({ zone: 'effects', verdict: 'ask' })
+			expect(guideText).toContain(
+				'An `AuthorityTable` instance refuses at construction a definition that leaves a subject with no rule, with two rules, or unread, or that holds a rule no subject meets, and its `evaluate` method calls no `@orkestrel/reason` function.',
+			)
+		})
+
+		it('proves matrix conformance, buildMatrixDefinition round-trip, composition, and async ask gating', async () => {
+			const deskMarkdown = [
+				'# Desk authority matrix',
+				'',
+				'## Reading',
+				'',
+				'Every row matches when all non-blank condition cells hold.',
+				'',
+				'## Axes',
+				'',
+				'| column | part | from |',
+				'| --- | --- | --- |',
+				'| name | condition | Tool call name |',
+				'| consequential | condition | Advertised consequential annotation |',
+				'| verdict | outcome | Authority verdict |',
+				'| zone | outcome | Policy zone |',
+				'| reason | outcome | Denial or ask reason |',
+				'',
+				'## Rows',
+				'',
+				'| id | name | consequential | verdict | zone | reason | why | state | today |',
+				'| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+				'| desk-1 | read \\| list | | allow | files | | Reading changes nothing. | holds | |',
+				'| desk-2 | write | | ask | files | "Writing changes a file." | A person confirms a write. | holds | |',
+				'| desk-3 | none read \\| list \\| write | true | ask | effects | | Effects need confirmation. | holds | |',
+				'| desk-4 | none read \\| list \\| write | false | deny | default | "No row covers this tool." | Unlisted tools do not run. | holds | |',
+				'',
+			].join('\n')
+			const matrix = parseMatrix('desk', deskMarkdown)
+			const matrixAuthority = createAuthorityTable({
+				definition: buildMatrixDefinition(matrix, 'ruled'),
+			})
+			const subjects = buildMatrixSubjects({
+				name: ['read', 'list', 'write', 'delete', 'unlisted'],
+				consequential: [true, false],
+			})
+			const cases: readonly MatrixCase[] = subjects.map((subject) => {
+				const name = String(subject.name)
+				const { verdict, zone, reason } = matrixAuthority.evaluate({
+					call: { id: 'case', name, arguments: {} },
+					tool: { name, annotations: { consequential: subject.consequential === true } },
+				})
+				return {
+					subject,
+					observed: reason === undefined ? { verdict, zone } : { verdict, zone, reason },
+				}
+			})
+
+			expect(renderMatrixFindings(scanMatrix(matrix))).toBe('')
+			expect(renderMatrixFindings(scanMatrixCases(matrix, cases, 'ruled'))).toBe('')
+			expect(renderMatrixFindings(scanMatrixSilent(matrix, subjects, 'verdict'))).toBe('')
+			expect(renderMatrixFindings(scanMatrixIdle(matrix, subjects))).toBe('')
+
+			const engine = createReason({ reasoners: [createLogicalReasoner()], bail: false })
+			try {
+				expect(renderMatrixFindings(scanMatrixReason(matrix, subjects, engine, 'ruled'))).toBe('')
+			} finally {
+				engine.destroy()
+			}
+			expect(
+				scanMatrixSilent(dropMatrixRow(matrix, 'desk-1'), subjects, 'verdict').length,
+			).toBeGreaterThan(0)
+			expect(
+				scanMatrixCases(replaceMatrixOutcome(matrix, 'desk-1', 'verdict', 'deny'), cases, 'ruled')
+					.length,
+			).toBeGreaterThan(0)
+			expect(
+				scanMatrix(appendMatrixConflict(matrix, 'desk-1', 'verdict', 'deny')).length,
+			).toBeGreaterThan(0)
+
+			const approver = barrel.createApprover()
+			const limits = barrel.createAuthority({
+				rules: [
+					{
+						match: (context) =>
+							context.call.name === 'write' && context.call.arguments.path === '/etc',
+						verdict: 'deny',
+						zone: 'paths',
+						reason: 'Protected path.',
+					},
+				],
+				fallback: { zone: 'limits', verdict: 'allow' },
+			})
+			const rank: Readonly<Record<AuthorityVerdict, number>> = { allow: 0, ask: 1, deny: 2 }
+			const gateEntered = Promise.withResolvers<void>()
+			const gateRelease = Promise.withResolvers<void>()
+			const gateAuthority = createAuthorityTable({
+				definition: compileAuthority(
+					[
+						{ id: 'worker', name: 'worker', zone: 'delegates', verdict: 'allow' },
+						{
+							id: 'writes',
+							name: 'write',
+							zone: 'files',
+							verdict: 'ask',
+							reason: 'Confirm write.',
+						},
+					],
+					{ zone: 'default', verdict: 'deny', reason: 'Unlisted tool.' },
+				),
+				ask: approver.ask,
+			})
+
+			expect(
+				[gateAuthority, limits]
+					.map((member) =>
+						member.evaluate({
+							call: { id: 't1', name: 'write', arguments: { path: '/etc' } },
+							tool: { name: 'write' },
+						}),
+					)
+					.reduce((held, next) => (rank[next.verdict] > rank[held.verdict] ? next : held)),
+			).toEqual({ verdict: 'deny', zone: 'paths', reason: 'Protected path.' })
+			expect(
+				[gateAuthority, limits]
+					.map((member) =>
+						member.evaluate({
+							call: { id: 't2', name: 'write', arguments: { path: '/tmp/ok' } },
+							tool: { name: 'write' },
+						}),
+					)
+					.reduce((held, next) => (rank[next.verdict] > rank[held.verdict] ? next : held)),
+			).toEqual({ zone: 'files', verdict: 'ask', reason: 'Confirm write.' })
+
+			const childProvider = createScriptedProvider(
+				[
+					{
+						content: '',
+						tools: [{ id: 'cw1', name: 'write', arguments: { path: '/tmp/child' } }],
+					},
+					{ content: 'Child denied.' },
+				],
+				{ recorded: true },
+			)
+			const tools = createToolManager()
+			tools.add(
+				createTool({
+					name: 'write',
+					parameters: {
+						type: 'object',
+						properties: { path: { type: 'string' } },
+						required: ['path'],
+					},
+					execute: () => 'written safely',
+				}),
+			)
+			const parent = createAgent(
+				createScriptedProvider([
+					{
+						content: '',
+						tools: [
+							{ id: 'd1', name: 'worker', arguments: { task: 'Write one file.' } },
+							{ id: 'p1', name: 'write', arguments: { path: '/tmp/ok' } },
+						],
+					},
+					{ content: 'Finished.' },
+				]),
+				{
+					tools,
+					authority: {
+						evaluate: (context) =>
+							[gateAuthority, limits]
+								.map((member) => member.evaluate(context))
+								.reduce((held, next) => (rank[next.verdict] > rank[held.verdict] ? next : held)),
+						ask: approver.gate(async () => {
+							gateEntered.resolve()
+							await gateRelease.promise
+							return { verdict: 'allow' }
+						}),
+					},
+					delegates: [
+						{
+							name: 'worker',
+							description: 'Runs write in a child agent.',
+							scope: { tools: ['write'] },
+							provider: childProvider,
+						},
+					],
+				},
+			)
+			const askEvents: string[] = []
+			parent.emitter.on('ask', (call) => askEvents.push(call.id))
+			parent.context.messages.add({ role: 'user', content: 'Run delegate and write.' })
+			const stream = parent.stream()
+			const observedChunks: string[] = []
+			await gateEntered.promise
+			const iterator = stream.events[Symbol.asyncIterator]()
+			while (observedChunks.at(-1) !== 'ask' && observedChunks.at(-1) !== 'done') {
+				const step = await iterator.next()
+				observedChunks.push(step.done ? 'done' : step.value.category)
+			}
+			expect(observedChunks).toContain('ask')
+			expect(askEvents).toEqual(['p1'])
+			gateRelease.resolve()
+			while (observedChunks.at(-1) !== 'done') {
+				const step = await iterator.next()
+				observedChunks.push(step.done ? 'done' : step.value.category)
+			}
+			const finalResult = await stream.result
+
+			expect(finalResult.content).toBe('Finished.')
+			const childToolReply = requireValue(
+				childProvider.calls[1]?.messages.find((message) => message.role === 'tool'),
+				'Missing child tool refusal message',
+			)
+			expect(childToolReply.content).toContain('"write" did not run:')
+			const parentToolMessages = parent.context.messages
+				.messages()
+				.filter((message) => message.role === 'tool')
+			expect(parentToolMessages.map((message) => message.content)).toEqual([
+				'Child denied.',
+				'written safely',
+			])
 		})
 	})
 })

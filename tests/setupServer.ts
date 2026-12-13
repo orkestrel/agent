@@ -881,9 +881,17 @@ export function scanAgentReasonImports(
 								}
 								const imported = Reflect.get(specifierItem, 'imported')
 								const importedName = isRecord(imported) ? Reflect.get(imported, 'name') : undefined
-								if (!isString(importedName)) {
+								const local = Reflect.get(specifierItem, 'local')
+								const localName = isRecord(local) ? Reflect.get(local, 'name') : undefined
+								if (!isString(importedName) || !isString(localName)) {
 									findings.push(
 										`${normalizedPath}: unreadable specifier importing from '@orkestrel/reason'`,
+									)
+									continue
+								}
+								if (localName !== importedName) {
+									findings.push(
+										`${normalizedPath}: aliased import "${importedName} as ${localName}" from '@orkestrel/reason' is forbidden`,
 									)
 									continue
 								}
