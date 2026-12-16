@@ -149,8 +149,8 @@ export function requireProviderResult(value: unknown): ProviderResult {
 }
 
 /**
- * Returns the model a provider serves, read once, or throws a coded error before the agent or ledger
- * that would hold the provider is built.
+ * Returns the model a provider serves, read once, or throws a coded error before the agent,
+ * ledger, or funnel that would hold the provider is built.
  *
  * @remarks
  * A provider is a foreign implementation, so the helper reads its `model` member once and never lets
@@ -158,7 +158,7 @@ export function requireProviderResult(value: unknown): ProviderResult {
  * and the empty string all refuse. The error's `context` carries the path `['provider', 'model']`,
  * the limit `'non-empty string'`, and a preview of the value read.
  *
- * @param provider - The provider passed to `createAgent` or `createLedger`
+ * @param provider - The provider passed to `createAgent`, `createLedger`, or `createFunnel`
  * @param owner - The constructor the refusal names
  * @returns The provider's `model`
  * @throws {ContractError} Thrown when `model` is missing, not a string, or empty (code `'placement'`)
@@ -172,7 +172,7 @@ export function requireProviderResult(value: unknown): ProviderResult {
  */
 export function requireProviderModel(
 	provider: ProviderInterface,
-	owner: 'Agent' | 'Ledger',
+	owner: 'Agent' | 'Ledger' | 'Funnel',
 ): string {
 	const read = attempt(() => Reflect.get(provider, 'model'))
 	const model: unknown = read.success ? read.value : undefined

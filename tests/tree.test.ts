@@ -30,10 +30,12 @@ import {
 	AUTHORITY_RULE_SPOKEN,
 	AUTHORITY_TABLE_SPOKEN,
 	AgentMatrixDriver,
+	FUNNEL_TABLE_SPOKEN,
 	buildAgentLifecycleCases,
 	buildAgentLifecycleScenarios,
 	buildAuthorityDecisionCases,
 	buildAuthorityTableCases,
+	buildFunnelTableCases,
 } from './setup.js'
 import {
 	AGENT_FORBIDDEN_DEPENDENCIES,
@@ -47,12 +49,18 @@ const MATRIX_DIRECTORY = resolveAgentMatrixDirectory()
 
 describe('agent matrix inventory', () => {
 	it('discovers and parses every tracked matrix with zero static or owed findings', () => {
-		expect(listMatrices(MATRIX_DIRECTORY)).toStrictEqual(['agent', 'authority', 'authorityTable'])
+		expect(listMatrices(MATRIX_DIRECTORY)).toStrictEqual([
+			'agent',
+			'authority',
+			'authorityTable',
+			'funnelTable',
+		])
 		const matrices = readMatrices(MATRIX_DIRECTORY)
 		expect(matrices.map((matrix) => matrix.scope)).toStrictEqual([
 			'agent',
 			'authority',
 			'authorityTable',
+			'funnelTable',
 		])
 		const findings = matrices.flatMap((matrix) => scanMatrix(matrix))
 		expect(renderMatrixFindings(findings)).toBe('')
@@ -168,6 +176,53 @@ describe('authority table decision matrix', () => {
 		} finally {
 			engine.destroy()
 		}
+	})
+})
+
+describe('funnel table decision matrix', () => {
+	const funnelTable = readMatrix(MATRIX_DIRECTORY, 'funnelTable')
+	const cases = buildFunnelTableCases()
+	const subjects = cases.map((entry) => entry.subject)
+
+	it('passes static conflict, spoken grounding, and idle-row scans', () => {
+		expect(renderMatrixFindings(scanMatrix(funnelTable))).toBe('')
+		expect(renderMatrixFindings(scanMatrixSpoken(funnelTable, FUNNEL_TABLE_SPOKEN))).toBe('')
+		expect(renderMatrixFindings(scanMatrixIdle(funnelTable, subjects))).toBe('')
+	})
+
+	it('matches live FunnelTable and @orkestrel/reason evaluations without silent subjects', () => {
+		expect(renderMatrixFindings(scanMatrixCases(funnelTable, cases, 'ruled'))).toBe('')
+		expect(renderMatrixFindings(scanMatrixSilent(funnelTable, subjects, 'action'))).toBe('')
+		const engine = createReason({ reasoners: [createLogicalReasoner()], bail: false })
+		try {
+			expect(renderMatrixFindings(scanMatrixReason(funnelTable, subjects, engine, 'ruled'))).toBe(
+				'',
+			)
+		} finally {
+			engine.destroy()
+		}
+	})
+
+	it('detects planted row drops, outcome mutations, conflicts, ungrounded prose, and idle rows', () => {
+		const dropped = dropMatrixRow(funnelTable, 'funnelTable-1')
+		expect(scanMatrixSilent(dropped, subjects, 'action').length).toBeGreaterThan(0)
+		expect(scanMatrixCases(dropped, cases, 'ruled').length).toBeGreaterThan(0)
+
+		const mutated = replaceMatrixOutcome(funnelTable, 'funnelTable-7', 'action', 'defer')
+		expect(scanMatrixCases(mutated, cases, 'ruled').length).toBeGreaterThan(0)
+
+		const conflicted = appendMatrixConflict(funnelTable, 'funnelTable-6', 'action', 'abstain')
+		expect(scanMatrix(conflicted).length).toBeGreaterThan(0)
+
+		const ungrounded = replaceMatrixWhy(
+			replaceMatrixRow(funnelTable, 'funnelTable-6', (row) => ({ ...row, checks: [] })),
+			'funnelTable-6',
+			'Returns answer unconditionally without naming phase or outcome.',
+		)
+		expect(scanMatrixSpoken(ungrounded, FUNNEL_TABLE_SPOKEN).length).toBeGreaterThan(0)
+
+		const missingBefore = subjects.filter((subject) => subject.phase === 'after')
+		expect(scanMatrixIdle(funnelTable, missingBefore).length).toBeGreaterThan(0)
 	})
 })
 

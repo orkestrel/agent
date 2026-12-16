@@ -52,6 +52,7 @@ describe('requireProviderModel — the model a provider serves', () => {
 		const provider = createScriptedProvider([], { model: 'qwen3:4b' })
 		expect(requireProviderModel(provider, 'Agent')).toBe('qwen3:4b')
 		expect(requireProviderModel(provider, 'Ledger')).toBe('qwen3:4b')
+		expect(requireProviderModel(provider, 'Funnel')).toBe('qwen3:4b')
 	})
 
 	it('refuses each provider whose model it cannot read as a non-empty string, naming its owner', () => {

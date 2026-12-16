@@ -55,6 +55,7 @@ const cases = [
 	['AgentJobError', ['failure', { content: '', partial: true }]],
 	['AgentError', ['LIMIT', 'failure', { context: {} }]],
 	['LedgerError', ['GAUGE', 'failure']],
+	['FunnelError', ['STAGES', 'failure', { context: {} }]],
 ]
 for (const [name, args] of cases) {
 	assert.equal(new Set(copies.map((copy) => copy[name])).size, copies.length)

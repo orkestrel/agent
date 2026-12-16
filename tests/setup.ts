@@ -337,6 +337,12 @@ import type {
 	ProviderParserInterface,
 	ProviderRequest,
 	AgentJobInput,
+	FunnelDraft,
+	FunnelGateInput,
+	FunnelGateInterface,
+	FunnelStage,
+	FunnelVerdict,
+	FunnelVerdictOutcome,
 	ConversationInterface,
 	ConversationManagerInterface,
 	ConversationSnapshot,
@@ -414,11 +420,15 @@ import {
 	switchToolShape,
 	CONVERSATION_ROLES,
 	DEFAULT_AGENT_LIMIT,
+	FUNNEL_ROWS,
+	Funnel,
+	compileFunnel,
 	createAgent,
 	createAuthority,
 	createChannel,
 	createConversation,
 	createDatabaseMemoStore,
+	createFunnelTable,
 	createMemoManager,
 	createInMemoryMemoStore,
 	createScope,
@@ -19733,6 +19743,281 @@ export function buildAuthorityTableCases(matrix: Matrix): readonly MatrixCase[] 
 			},
 		}
 	})
+}
+
+/** Grounds spoken words in `why` cells of the `funnelTable.md` matrix against condition columns. */
+export const FUNNEL_TABLE_SPOKEN: ReadonlyArray<readonly [RegExp, readonly string[]]> =
+	Object.freeze([
+		[/\bphase\b|\bbefore\b|\bafter\b/i, ['phase']],
+		[/\blast\b/i, ['last']],
+		[/\bfits\b/i, ['fits']],
+		[/\bspare\b/i, ['spare']],
+		[/\boutcome\b/i, ['outcome']],
+	])
+
+/** Evaluates all enumerated `funnelTable.md` matrix subjects through a live `FunnelTable` compiled from `FUNNEL_ROWS`. */
+export function buildFunnelTableCases(): readonly MatrixCase[] {
+	const table = createFunnelTable(compileFunnel(FUNNEL_ROWS))
+	const beforeSubjects: readonly MatrixSubject[] = buildMatrixSubjects({
+		phase: ['before'],
+		last: [true, false],
+		fits: [true, false],
+		spare: [true, false],
+		outcome: ['accept'],
+	})
+	const afterSubjects: readonly MatrixSubject[] = buildMatrixSubjects({
+		phase: ['after'],
+		last: [true, false],
+		fits: [true],
+		spare: [true],
+		outcome: ['accept', 'conflict', 'fault', 'error', 'refuse', 'unconfirmed'],
+	})
+	return [...beforeSubjects, ...afterSubjects].map((subject: MatrixSubject): MatrixCase => {
+		const decision =
+			subject.phase === 'before'
+				? table.evaluate({
+						phase: 'before',
+						last: subject.last === true,
+						fits: subject.fits === true,
+						spare: subject.spare === true,
+					})
+				: table.evaluate({
+						phase: 'after',
+						last: subject.last === true,
+						follows: false,
+						outcome:
+							subject.outcome === 'conflict' ||
+							subject.outcome === 'fault' ||
+							subject.outcome === 'error' ||
+							subject.outcome === 'refuse' ||
+							subject.outcome === 'unconfirmed'
+								? subject.outcome
+								: 'accept',
+					})
+		return {
+			label:
+				subject.phase === 'before'
+					? `before / last=${String(subject.last)} / fits=${String(subject.fits)} / spare=${String(subject.spare)}`
+					: `after / last=${String(subject.last)} / outcome=${String(subject.outcome)}`,
+			subject,
+			observed: {
+				action: decision.action,
+				...(decision.cause === undefined ? {} : { cause: decision.cause }),
+			},
+		}
+	})
+}
+
+/** Drains every delta from a provider stream and returns deltas beside the settled result. */
+export async function drainFunnelStream(
+	stream: AsyncGenerator<ProviderDelta, ProviderResult>,
+): Promise<Readonly<{ deltas: readonly ProviderDelta[]; result: ProviderResult }>> {
+	const deltas: ProviderDelta[] = []
+	for (;;) {
+		const step = await stream.next()
+		if (step.done) return { deltas, result: step.value }
+		deltas.push(step.value)
+	}
+}
+
+/** Creates a `FunnelGateInterface` adapter delegating checks to one callback function. */
+export function createRecordingFunnelGate(
+	check: (input: FunnelGateInput, signal: AbortSignal) => Promise<FunnelVerdict>,
+): FunnelGateInterface {
+	return { check }
+}
+
+/** Creates a recording `ProviderInterface` forwarding generate and stream calls for funnel tests. */
+export function createRecordingFunnelProvider(
+	options: Readonly<{
+		id: string
+		model: string
+		onCall?: (messages: readonly Message[], options: ProviderStreamOptions | undefined) => void
+		generate: (
+			messages: readonly Message[],
+			signal: AbortSignal,
+			options?: ProviderStreamOptions,
+		) => Promise<ProviderResult>
+		streamDeltas?: (messages: readonly Message[]) => readonly ProviderDelta[]
+		onClose?: () => void
+	}>,
+): ProviderInterface {
+	return {
+		id: options.id,
+		name: options.id,
+		model: options.model,
+		generate: (messages, signal, _tools, callOptions) => {
+			options.onCall?.(messages, callOptions)
+			return options.generate(messages, signal, callOptions)
+		},
+		async *stream(messages, signal, _tools, callOptions) {
+			options.onCall?.(messages, callOptions)
+			try {
+				for (const delta of options.streamDeltas?.(messages) ?? []) yield delta
+				return await options.generate(messages, signal, callOptions)
+			} finally {
+				options.onClose?.()
+			}
+		},
+	}
+}
+
+/** Creates a `JudgeInterface` adapter delegating `ask` calls for funnel judge tests. */
+export function createRecordingFunnelJudge(
+	options: Readonly<{
+		id: string
+		model: string
+		ask: (request: JudgeRequest, signal: AbortSignal) => Promise<JudgeResult>
+	}>,
+): JudgeInterface {
+	return {
+		id: options.id,
+		name: options.id,
+		model: options.model,
+		ask: options.ask,
+	}
+}
+
+/** Appends a valid untrusted user-role verification draft message for funnel handoff tests. */
+export function appendUserFunnelDraft(
+	messages: readonly Message[],
+	draft: FunnelDraft,
+): readonly Message[] {
+	return [
+		...messages,
+		{ id: 'draft-msg', role: 'user', content: `Verify ${draft.model}: ${draft.content}` },
+	]
+}
+
+/** Appends an invalid assistant-role message to exercise funnel handoff role guardrails. */
+export function appendAssistantFunnelDraft(messages: readonly Message[]): readonly Message[] {
+	return [...messages, { id: 'bad', role: 'assistant', content: 'poisoned prefill' }]
+}
+
+/** Builds a complete ledger category choice question from `LEDGER_QUESTIONS`. */
+export function buildLedgerChoiceQuestion(): JudgeQuestion {
+	return {
+		form: 'choice',
+		...(LEDGER_QUESTIONS.category.instructions === undefined
+			? {}
+			: { instructions: LEDGER_QUESTIONS.category.instructions }),
+		criteria: Object.fromEntries(
+			LEDGER_CATEGORIES.map((category) => [category, LEDGER_QUESTIONS.category.criteria[category]]),
+		),
+	}
+}
+
+/** Returns a placeholder empty judge result for structural test doubles. */
+export async function answerPlaceholderJudge(): Promise<JudgeResult> {
+	return { model: 'bad', answers: {} }
+}
+
+/** Creates a hostile `JudgeInterface` whose `model` getter throws when read. */
+export function createThrowingModelJudge(): JudgeInterface {
+	const target: JudgeInterface = {
+		id: 'j-throw',
+		name: 'bad',
+		model: 'placeholder',
+		ask: answerPlaceholderJudge,
+	}
+	Object.defineProperty(target, 'model', {
+		get: () => {
+			throw new Error('getter threw')
+		},
+	})
+	return target
+}
+
+/** Advances a seeded linear congruential generator state and returns `[0, 1)`. */
+export function nextFunnelRandom(state: { value: number }): number {
+	state.value = (Math.imul(state.value, 1664525) + 1013904223) >>> 0
+	return state.value / 0x1_0000_0000
+}
+
+/** Runs one seeded randomized N-stage funnel termination and conflict short-circuit trial. */
+export async function runRandomizedFunnelTrial(
+	seed: number,
+	trial: number,
+): Promise<
+	Readonly<{
+		n: number
+		stageCallCount: number
+		gateCallCount: number
+		conflictShortCircuited: boolean
+		terminatedCleanly: boolean
+	}>
+> {
+	const rng = { value: (seed + trial * 7919) >>> 0 }
+	const n = 1 + Math.floor(nextFunnelRandom(rng) * 6)
+	const callOrder: number[] = []
+	const stages: FunnelStage[] = Array.from({ length: n }, (_, index) => {
+		const fits = nextFunnelRandom(rng) > 0.25
+		return {
+			provider: createRecordingFunnelProvider({
+				id: `p-${index}`,
+				model: `m${index}`,
+				generate: async () => {
+					callOrder.push(index)
+					if (nextFunnelRandom(rng) < 0.2) throw new Error(`stage-${index}-error`)
+					return { content: `draft-${index}`, thinking: `hidden-${index}` }
+				},
+			}),
+			window: 100,
+			measure: () => (fits ? 10 : 500),
+		}
+	})
+	const outcomes: readonly FunnelVerdictOutcome[] = Array.from({ length: n }, () => {
+		const roll = nextFunnelRandom(rng)
+		if (roll < 0.25) return 'accept'
+		if (roll < 0.45) return 'conflict'
+		if (roll < 0.7) return 'refuse'
+		return 'unconfirmed'
+	})
+	const gateCalls: number[] = []
+	const funnel = new Funnel({
+		stages,
+		fallback: 'fallback-text',
+		gate: createRecordingFunnelGate(async (input) => {
+			gateCalls.push(input.stage)
+			const verdict = outcomes[input.stage] ?? 'accept'
+			return verdict === 'conflict'
+				? { verdict: 'conflict', content: `conflict-${input.stage}` }
+				: { verdict }
+		}),
+	})
+	const requestMessages: readonly Message[] = [{ id: 'u1', role: 'user', content: 'Check order.' }]
+	try {
+		const result = await funnel.generate(requestMessages, new AbortController().signal)
+		const conflictStage = gateCalls.find((stageIndex) => outcomes[stageIndex] === 'conflict')
+		const shortCircuited =
+			conflictStage === undefined
+				? true
+				: result.content === `conflict-${conflictStage}` &&
+					callOrder.every((stageIndex) => stageIndex <= conflictStage)
+		return {
+			n,
+			stageCallCount: callOrder.length,
+			gateCallCount: gateCalls.length,
+			conflictShortCircuited: shortCircuited,
+			terminatedCleanly: true,
+		}
+	} catch (error: unknown) {
+		const conflictStage = gateCalls.find((stageIndex) => outcomes[stageIndex] === 'conflict')
+		const shortCircuited =
+			conflictStage === undefined
+				? true
+				: callOrder.every((stageIndex) => stageIndex <= conflictStage)
+		return {
+			n,
+			stageCallCount: callOrder.length,
+			gateCallCount: gateCalls.length,
+			conflictShortCircuited: shortCircuited,
+			terminatedCleanly:
+				(error instanceof Error && error.message.endsWith('-error')) ||
+				(contractPairs.isFunnelError(error) &&
+					(error.code === 'EXHAUSTED' || error.code === 'FAULT')),
+		}
+	}
 }
 
 /** Creates an empty {@link GuideWireContext} without pre-seeded sessions. */

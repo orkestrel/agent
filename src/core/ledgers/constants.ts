@@ -2,6 +2,8 @@ import type {
 	ClassifierOptions,
 	GaugeOptions,
 	LedgerAgentOptions,
+	LedgerBandMargin,
+	LedgerBandOptions,
 	LedgerCategory,
 	LedgerNote,
 	LedgerOptions,
@@ -350,3 +352,19 @@ export const GAUGE_OPTION_KEYS = Object.freeze([
  * `capacity` apart from a template's few tokens for an added message.
  */
 export const LEDGER_SAMPLE_BYTES = 3
+
+/** Lists the members `LedgerBandMargin` declares, frozen. */
+export const LEDGER_BAND_MARGIN_KEYS = Object.freeze([
+	'category',
+	'correction',
+	'topic',
+	'amends',
+	'supersedes',
+] as const) satisfies ReadonlyArray<keyof LedgerBandMargin>
+
+/** Lists the members `LedgerBandOptions` declares, frozen. */
+export const LEDGER_BAND_KEYS = Object.freeze([
+	'thresholds',
+	'margin',
+	'questions',
+] as const) satisfies ReadonlyArray<keyof LedgerBandOptions>

@@ -10,6 +10,7 @@ The following table maps each concept to its guide, source, and tests:
 | ---------------------------------------------------------------------------------------- | ---------------------- | ------------------------- | ------------------------------------- |
 | `Agent`, `AgentProvider`, `AgentJudge`, `RelayProvider`, `RelayStream`, `SystemOneJudge` | [`agent.md`](agent.md) | [`src/core`](../src/core) | [`tests/src/core`](../tests/src/core) |
 | `Ledger`, `Classifier`, `Gauge`                                                          | [`agent.md`](agent.md) | [`src/core`](../src/core) | [`tests/src/core`](../tests/src/core) |
+| `Funnel`, `FunnelJudge`, `FunnelTable`                                                   | [`agent.md`](agent.md) | [`src/core`](../src/core) | [`tests/src/core`](../tests/src/core) |
 
 The `Agent` class is the conversation loop, the `AgentProvider` class the host-independent HTTP
 engine a concrete provider extends, the `AgentJudge` class the engine a judge wire extends with the
@@ -18,8 +19,10 @@ the browser end and the server end of the relay hop the `createRelay` function m
 The `Ledger` class serves one conversation through records it projects from what a judge
 filed and writes into a copy of each request turn, the `Classifier` class files messages
 through that judge, and the `Gauge` class prices the prompt.
+The `Funnel` and `FunnelJudge` classes route provider turns and judge questions across ordered
+stages governed by compiled `@orkestrel/reason` transition tables validated by `FunnelTable`.
 
-The `providers`, `conversations`, `contexts`, `agents`, and `ledgers` modules under `src/core` are
+The `providers`, `conversations`, `contexts`, `agents`, `ledgers`, and `funnels` modules under `src/core` are
 one layer concept, the conversation runtime, so `agent.md` is the one guide over all of them. The root files of
 `src/core` hold the declarations two or more of those modules import — the `Message` and
 `MessageInput` types, `filterAllowList`, `joinThinking`, `sanitizeUsage`, and `sumUsage` — beside
@@ -39,6 +42,7 @@ The following table maps each source directory to its guide:
 | `src/core/contexts`      | [`agent.md`](agent.md) |
 | `src/core/agents`        | [`agent.md`](agent.md) |
 | `src/core/ledgers`       | [`agent.md`](agent.md) |
+| `src/core/funnels`       | [`agent.md`](agent.md) |
 
 ## Dependency reference
 

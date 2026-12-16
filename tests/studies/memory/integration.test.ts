@@ -114,7 +114,7 @@ describe('study memory topology', () => {
 		}
 	})
 
-	it('refuses Ollama import when its installed Agent root is omitted in a fresh recommended native topology worker', async () => {
+	it('discovers the physically contained installed Agent root transitively and still refuses loading an unselected dependency entry', async () => {
 		const scratch = createScratch({ prefix: 'study-memory-omitted-root-' })
 		try {
 			const profile = parseStudyProfile(
@@ -125,8 +125,7 @@ describe('study memory topology', () => {
 				profile.roots.filter((root) => root !== 'node_modules/@orkestrel/agent'),
 			)
 			expect(result.code).toBe(1)
-			expect(result.stderr).toContain('Artifact dependency is not admitted ESM:')
-			expect(result.stderr).toContain('node_modules/@orkestrel/agent/dist/src/core/index.js')
+			expect(result.stderr).toContain('Artifact entry was not selected')
 			const rows = result.stdout
 				.split(/\r\n|\n/)
 				.filter((line) => line !== '')
@@ -140,7 +139,26 @@ describe('study memory topology', () => {
 						isRecord(entry) &&
 						entry.path === realpathSync('node_modules/@orkestrel/agent/dist/src/core/index.js'),
 				),
-			).toBe(false)
+			).toBe(true)
+			expect(rows).toContainEqual({ event: 'subject', loaded: true })
+			expect(rows.some((row) => isRecord(row) && row.event === 'loaded')).toBe(false)
+		} finally {
+			await destroyScratch(scratch)
+		}
+	})
+
+	it('refuses Ollama import when its installed Agent entry is excluded in a fresh recommended native topology worker', async () => {
+		const scratch = createScratch({ prefix: 'study-memory-excluded-entry-' })
+		try {
+			const installedEntry = realpathSync('node_modules/@orkestrel/agent/dist/src/core/index.js')
+			const result = await executeStudyTopology(scratch, undefined, [installedEntry])
+			expect(result.code).toBe(1)
+			expect(result.stderr).toContain('Artifact module is excluded:')
+			expect(result.stderr).toContain(installedEntry)
+			const rows = result.stdout
+				.split(/\r\n|\n/)
+				.filter((line) => line !== '')
+				.map(parseJSON)
 			expect(rows).toContainEqual({ event: 'subject', loaded: true })
 			expect(rows.some((row) => isRecord(row) && row.event === 'loaded')).toBe(false)
 		} finally {

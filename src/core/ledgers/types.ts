@@ -1587,3 +1587,30 @@ export interface LedgerScanInterface {
 	 */
 	position(id: string): number | undefined
 }
+
+/**
+ * Configures per-question threshold half-widths around `LedgerThreshold` cutoffs where a stage
+ * judge answer is marked `'unconfirmed'` instead of `'accept'`.
+ */
+export interface LedgerBandMargin {
+	/** Sets the symmetric half-width around `thresholds.category` for categories, quiet weight, and decisive weight. Default: `0`. */
+	readonly category?: number
+	/** Sets the symmetric half-width around `thresholds.correction` on category answers. Default: `0`. */
+	readonly correction?: number
+	/** Sets the symmetric half-width around `thresholds.topic` on topic noul answers. Default: `0`. */
+	readonly topic?: number
+	/** Sets the symmetric half-width around `thresholds.amends` on amendment pair noul answers. Default: `0`. */
+	readonly amends?: number
+	/** Sets the symmetric half-width around `thresholds.supersedes` on supersession pair noul answers. Default: `0`. */
+	readonly supersedes?: number
+}
+
+/** Configures the pure `FunnelBandHandler` built by `createLedgerBand`. */
+export interface LedgerBandOptions {
+	/** Supplies the probability cutoffs fitted for the composite judge's decisions. */
+	readonly thresholds: LedgerThreshold
+	/** Sets either one uniform half-width applied to all cutoffs or a per-question `LedgerBandMargin` record. */
+	readonly margin: number | LedgerBandMargin
+	/** Overrides the exact question wording set matched before band scoring. Default: `LEDGER_QUESTIONS`. */
+	readonly questions?: LedgerQuestion
+}

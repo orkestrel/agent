@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
 	isFraction,
+	isLedgerBandMargin,
 	isLedgerFinding,
 	isLedgerQuestion,
 	isLedgerSnapshot,
+	isLedgerThreshold,
 } from '../../../../src/core/ledgers/validators.js'
 import { createLedger, isLedgerError, LEDGER_QUESTIONS, ledgerSnapshotContract } from '@src/core'
 import { captureError } from '@orkestrel/test'
@@ -279,5 +281,32 @@ describe('isLedgerSnapshot is exact, in lockstep with its shape', () => {
 		expect(isLedgerError(error) && error.context?.faults).toEqual([
 			{ reason: 'extra', path: ['extra'] },
 		])
+	})
+})
+
+describe('isLedgerBandMargin and isLedgerThreshold', () => {
+	it('accepts valid threshold fractions and non-negative band margins while refusing invalid keys', () => {
+		expect(
+			isLedgerThreshold({
+				category: 0.7,
+				topic: 0.7,
+				amends: 0.8,
+				supersedes: 0.85,
+				correction: 0.6,
+			}),
+		).toBe(true)
+		expect(
+			isLedgerThreshold({
+				category: 0,
+				topic: 0.7,
+				amends: 0.8,
+				supersedes: 0.85,
+				correction: 0.6,
+			}),
+		).toBe(false)
+		expect(isLedgerBandMargin({})).toBe(true)
+		expect(isLedgerBandMargin({ category: 0.1, correction: 0 })).toBe(true)
+		expect(isLedgerBandMargin({ category: -0.01 })).toBe(false)
+		expect(isLedgerBandMargin({ extra: 0.1 })).toBe(false)
 	})
 })

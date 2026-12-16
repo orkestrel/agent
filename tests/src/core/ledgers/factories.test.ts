@@ -1,11 +1,25 @@
-import type { LedgerAgentOptions, LedgerLookup, LedgerOptions, LedgerTopic } from '@src/core'
-import { Classifier, Gauge, Ledger, createLedger } from '@src/core'
+import type {
+	JudgeQuestion,
+	LedgerAgentOptions,
+	LedgerLookup,
+	LedgerOptions,
+	LedgerTopic,
+} from '@src/core'
+import {
+	Classifier,
+	Gauge,
+	LEDGER_QUESTIONS,
+	Ledger,
+	createLedger,
+	createLedgerBand,
+} from '@src/core'
 import { isContractError } from '@orkestrel/contract'
 import { captureError, invokeUnchecked } from '@orkestrel/test'
 import { createTool } from '@orkestrel/tool'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
 	LEDGER_INVALID_LIMITS,
+	buildLedgerChoiceQuestion,
 	buildLedgerOptions,
 	buildProviderModelRefusals,
 	createEmptyLedgerLookup,
@@ -216,5 +230,146 @@ describe('createLedger', () => {
 			expect(() =>
 				createLedger(createScriptedProvider([]), { ...options, gauge: { scale: 1, overhead } }),
 			).toThrow(expect.objectContaining({ code: 'GAUGE' }))
+	})
+})
+
+describe('createLedgerBand', () => {
+	const thresholds = Object.freeze({
+		category: 0.7,
+		topic: 0.75,
+		amends: 0.8,
+		supersedes: 0.85,
+		correction: 0.6,
+	})
+	const categoryQuestion: JudgeQuestion = buildLedgerChoiceQuestion()
+	const topicQuestion: JudgeQuestion = {
+		form: 'noul',
+		instructions: LEDGER_QUESTIONS.topic,
+		criteria: {
+			true: 'The message concerns shipping',
+			false: 'The message does not concern shipping',
+		},
+	}
+
+	it('classifies category single, quiet, decisive, and correction cutoffs against symmetric margins', () => {
+		const band = createLedgerBand({ thresholds, margin: { category: 0.1, correction: 0.15 } })
+
+		expect(
+			band(categoryQuestion, {
+				form: 'choice',
+				probabilities: {
+					fact: 0.95,
+					rule: 0.01,
+					correction: 0.01,
+					request: 0.01,
+					opinion: 0.01,
+					chatter: 0.005,
+					distractor: 0.005,
+				},
+			}),
+		).toBe('accept')
+
+		expect(
+			band(categoryQuestion, {
+				form: 'choice',
+				probabilities: {
+					fact: 0.68,
+					rule: 0.1,
+					correction: 0.05,
+					request: 0.1,
+					opinion: 0.05,
+					chatter: 0.01,
+					distractor: 0.01,
+				},
+			}),
+		).toBe('unconfirmed')
+
+		expect(
+			band(categoryQuestion, {
+				form: 'choice',
+				probabilities: {
+					fact: 0.05,
+					rule: 0.05,
+					correction: 0.05,
+					request: 0.15,
+					opinion: 0.05,
+					chatter: 0.4,
+					distractor: 0.25,
+				},
+			}),
+		).toBe('unconfirmed')
+
+		expect(
+			band(categoryQuestion, {
+				form: 'choice',
+				probabilities: {
+					fact: 0.35,
+					rule: 0.3,
+					correction: 0.05,
+					request: 0.25,
+					opinion: 0.03,
+					chatter: 0.01,
+					distractor: 0.01,
+				},
+			}),
+		).toBe('unconfirmed')
+
+		expect(
+			band(categoryQuestion, {
+				form: 'choice',
+				probabilities: {
+					fact: 0.05,
+					rule: 0.05,
+					correction: 0.55,
+					request: 0.3,
+					opinion: 0.03,
+					chatter: 0.01,
+					distractor: 0.01,
+				},
+			}),
+		).toBe('unconfirmed')
+	})
+
+	it('evaluates topic, amends, supersedes, margin=1 full escalation, and wording mismatches', () => {
+		const band = createLedgerBand({ thresholds, margin: 0.1 })
+		expect(band(topicQuestion, { form: 'noul', noul: 0.95 })).toBe('accept')
+		expect(band(topicQuestion, { form: 'noul', noul: 0.7 })).toBe('unconfirmed')
+		expect(band(LEDGER_QUESTIONS.amends, { form: 'noul', noul: 0.78 })).toBe('unconfirmed')
+		expect(band(LEDGER_QUESTIONS.supersedes, { form: 'noul', noul: 0.99 })).toBe('accept')
+		expect(band(LEDGER_QUESTIONS.amends, { form: 'choice', probabilities: { a: 1, b: 0 } })).toBe(
+			'refuse',
+		)
+		expect(
+			band({ form: 'noul', instructions: 'Different question?' }, { form: 'noul', noul: 0.9 }),
+		).toBe('refuse')
+
+		const alwaysEscalate = createLedgerBand({ thresholds, margin: 1 })
+		expect(alwaysEscalate(topicQuestion, { form: 'noul', noul: 0 })).toBe('unconfirmed')
+		expect(alwaysEscalate(topicQuestion, { form: 'noul', noul: 1 })).toBe('unconfirmed')
+
+		expect(band(LEDGER_QUESTIONS.category, { form: 'choice', probabilities: {} })).toBe('refuse')
+		expect(
+			band(LEDGER_QUESTIONS.category, {
+				form: 'choice',
+				probabilities: { fact: 1.5, rule: -0.5 },
+			}),
+		).toBe('refuse')
+	})
+
+	it('refuses invalid thresholds, margins, or extra option keys with ContractError', () => {
+		expect(
+			isContractError(
+				captureError(() =>
+					invokeUnchecked(undefined, createLedgerBand, [{ thresholds, margin: -0.1 }]),
+				),
+			),
+		).toBe(true)
+		expect(
+			isContractError(
+				captureError(() =>
+					invokeUnchecked(undefined, createLedgerBand, [{ thresholds, margin: 0.1, extra: true }]),
+				),
+			),
+		).toBe(true)
 	})
 })

@@ -19,11 +19,12 @@ Each study on the `memory` driver schedules records beside one control. `capacit
 
 The following table lists each driver bundle:
 
-| Bundle            | What it's for                                                                                |
-| ----------------- | -------------------------------------------------------------------------------------------- |
-| `studies/memory/` | The records and full-conversation arms over a support desk, with their session and profiles. |
-| `studies/chat/`   | The sealed chat battery over fresh ledgers at three ledger capacities, with no judge model.  |
-| `studies/desk/`   | The desk catalog's two disclosure arms over bare agents, with its one `screen` profile.      |
+| Bundle            | What it's for                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `studies/memory/` | The records and full-conversation arms over a support desk, with their session and profiles.                                                                                                                                                                                                                                                                               |
+| `studies/chat/`   | The sealed chat battery over fresh ledgers at three ledger capacities, with no judge model.                                                                                                                                                                                                                                                                                |
+| `studies/desk/`   | The desk catalog's two disclosure arms over bare agents, with its one `screen` profile.                                                                                                                                                                                                                                                                                    |
+| `studies/funnel/` | Standalone CPU mechanism study dynamically loading `@orkestrel/infer` with `createSerialExecutor()` (zero package dependency) to verify `Funnel`, `FunnelJudge`, `createLedgerBand`, and single-model `Ledger` snapshot filing through `--infer`, `--tiny`, `--small`, `--medium`, `--agent`, and `--out` (or `AGENT_INFER_DIR` / `AGENT_FUNNEL_*` environment variables). |
 
 The following table lists the memory profiles under `studies/memory/profiles/`. Each names, as its `qualification`, the capacity result its quality study pairs with:
 

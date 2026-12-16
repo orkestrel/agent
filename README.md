@@ -67,7 +67,7 @@ const result = await stream.result // { content, usage?, partial }
 
 See [Agent](guides/agent.md) for the agent-owned surface:
 the provider boundary, the `AgentProvider` HTTP engine, the relay, conversations,
-instructions, scopes, authority, durable jobs, the loop, `AgentContext`, and the
+instructions, scopes, authority, durable jobs, the loop, `AgentContext`, funnels, and the
 ledger. The packages it consumes are mirrored alongside it; see
 [Tool](guides/tool.md) for callable tools and [Workspace](guides/workspace.md) for files.
 

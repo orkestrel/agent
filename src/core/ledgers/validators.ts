@@ -1,6 +1,12 @@
-import type { LedgerLookupFinding, LedgerQuestion, LedgerSnapshot } from './types.js'
+import type {
+	LedgerBandMargin,
+	LedgerLookupFinding,
+	LedgerQuestion,
+	LedgerSnapshot,
+	LedgerThreshold,
+} from './types.js'
 import { arrayOf, holds, isFiniteNumber, isRecord, isString } from '@orkestrel/contract'
-import { LEDGER_CATEGORIES } from './constants.js'
+import { LEDGER_BAND_MARGIN_KEYS, LEDGER_CATEGORIES } from './constants.js'
 import { isConversationSnapshot } from '../conversations/validators.js'
 import { isJudgeEntry, isJudgeQuestion } from '../validators.js'
 
@@ -138,5 +144,45 @@ export function isLedgerFinding(value: unknown): value is LedgerLookupFinding {
 			return isRecord(owner) && isString(owner.id) && arrayOf(isString)(owner.names)
 		})
 		return arrayOf(isString)(result.ids) && isOwner(result.owners)
+	})
+}
+
+/**
+ * Checks whether a value is a valid {@link LedgerBandMargin}: a plain record declaring only keys
+ * in `LEDGER_BAND_MARGIN_KEYS`, each with a finite nonnegative number when defined; total.
+ *
+ * @param value - The value to inspect
+ * @returns True if every own member is a declared margin key with a finite nonnegative number; false otherwise
+ */
+export function isLedgerBandMargin(value: unknown): value is LedgerBandMargin {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		const allowed = new Set<string>(LEDGER_BAND_MARGIN_KEYS)
+		for (const key of Object.keys(value)) {
+			if (!allowed.has(key)) return false
+			const entry = Reflect.get(value, key)
+			if (!isFiniteNumber(entry) || entry < 0) return false
+		}
+		return true
+	})
+}
+
+/**
+ * Checks whether a value is a valid {@link LedgerThreshold} record with all five cutoffs in `(0, 1]`; total.
+ *
+ * @param value - The value to inspect
+ * @returns True if `category`, `topic`, `amends`, `supersedes`, and `correction` are valid fractions; false otherwise
+ */
+export function isLedgerThreshold(value: unknown): value is LedgerThreshold {
+	return holds(() => {
+		if (!isRecord(value)) return false
+		if (Object.keys(value).length !== 5) return false
+		return (
+			isFraction(value.category) &&
+			isFraction(value.topic) &&
+			isFraction(value.amends) &&
+			isFraction(value.supersedes) &&
+			isFraction(value.correction)
+		)
 	})
 }

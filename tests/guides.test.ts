@@ -135,6 +135,7 @@ await new GuideCommand({
 		createGuideOrderLookup,
 		createGuideContactWrite,
 		createMeasuredGuideProvider,
+		drainFunnelStream,
 	} = await import('./setup.js')
 	const {
 		appendMatrixConflict,
@@ -8445,6 +8446,94 @@ await new GuideCommand({
 				'Child denied.',
 				'written safely',
 			])
+		})
+
+		it('executes the createLedgerBand, FunnelTable, validateFunnelHandoff, Funnel, and FunnelJudge fences', async () => {
+			const abort = createAbort()
+			const band = barrel.createLedgerBand({
+				thresholds: LEDGER_DESK_THRESHOLDS,
+				margin: { category: 0.05, correction: 0.05, topic: 0.05 },
+			})
+			expect(barrel.isLedgerThreshold(LEDGER_DESK_THRESHOLDS)).toBe(true)
+			expect(barrel.isLedgerBandMargin({ category: 0.05, correction: 0.05, topic: 0.05 })).toBe(
+				true,
+			)
+			expect(
+				band(
+					{ form: 'noul', instructions: LEDGER_QUESTIONS.topic },
+					{ form: 'noul', noul: LEDGER_DESK_THRESHOLDS.topic },
+				),
+			).toBe('unconfirmed')
+
+			const definitions = barrel.compileFunnel(barrel.FUNNEL_ROWS)
+			const table = new barrel.FunnelTable(definitions)
+			expect(
+				table.evaluate({ phase: 'after', last: false, follows: true, outcome: 'unconfirmed' }),
+			).toEqual({ action: 'defer', cause: 'unconfirmed' })
+
+			const base: readonly Message[] = [{ id: 'm1', role: 'user', content: 'hi' }]
+			expect(
+				barrel.validateFunnelHandoff(base, [
+					...base,
+					{ id: 'm2', role: 'user', content: 'Draft follow-up' },
+				]),
+			).toHaveLength(2)
+
+			const funnel = new barrel.Funnel({
+				stages: [
+					{ provider: createScriptedProvider([{ content: 'Draft answer.' }]) },
+					{ provider: createScriptedProvider([{ content: 'Verified answer.' }]) },
+				],
+				gate: {
+					check: async ({ stage }) => ({ verdict: stage === 0 ? 'unconfirmed' : 'accept' }),
+				},
+				fallback: 'Unable to answer cleanly.',
+			})
+			const messages: readonly Message[] = [
+				{ id: 'm1', role: 'user', content: 'Summarize policy BW-12.' },
+			]
+			const generated = await funnel.generate(messages, abort.signal)
+			expect(generated.content).toBe('Verified answer.')
+			const drained = await drainFunnelStream(funnel.stream(messages, abort.signal))
+			expect(drained.result).toEqual(generated)
+			expect(drained.deltas).toEqual([{ channel: 'content', text: 'Verified answer.' }])
+
+			const judge = new barrel.FunnelJudge({
+				stages: [
+					{
+						judge: {
+							id: 'j0',
+							name: 'j0',
+							model: 'judge-16m',
+							ask: async () => ({
+								model: 'judge-16m',
+								answers: { q1: { form: 'noul', noul: 0.5 } },
+							}),
+						},
+						band,
+					},
+					{
+						judge: {
+							id: 'j1',
+							name: 'j1',
+							model: 'judge-4b',
+							ask: async () => ({
+								model: 'judge-4b',
+								answers: { q1: { form: 'noul', noul: 0.92 } },
+							}),
+						},
+					},
+				],
+			})
+			const judged = await judge.ask(
+				{
+					state: 'Customer requests refund under BW-12.',
+					questions: { q1: { form: 'noul', instructions: 'Eligible for refund?' } },
+				},
+				abort.signal,
+			)
+			expect(judged.model).toBe(judge.model)
+			expect(judged.answers['q1']).toEqual({ form: 'noul', noul: 0.92 })
 		})
 	})
 })

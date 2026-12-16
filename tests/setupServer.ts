@@ -740,12 +740,18 @@ export const AGENT_REASON_ALLOWED_FILES = Object.freeze([
 	'src/core/agents/helpers.ts',
 	'src/core/agents/compilers.ts',
 	'src/core/agents/types.ts',
+	'src/core/funnels/FunnelTable.ts',
+	'src/core/funnels/helpers.ts',
+	'src/core/funnels/compilers.ts',
+	'src/core/funnels/types.ts',
 ] as const)
 
 /** Lists the allowed files restricted strictly to type-only `@orkestrel/reason` imports, frozen. */
 export const AGENT_REASON_TYPE_ONLY_FILES = Object.freeze([
 	'src/core/agents/compilers.ts',
 	'src/core/agents/types.ts',
+	'src/core/funnels/compilers.ts',
+	'src/core/funnels/types.ts',
 ] as const)
 
 /** Lists the sole `@orkestrel/reason` runtime values permitted in `src/`, frozen. */

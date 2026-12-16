@@ -380,12 +380,14 @@ export function executeStudyProcess(
 /** Captures and loads the actual recommended dependency topology in one disposable CPU process.
  * @param scratch - Exclusive worker-file owner, cleaned by the caller in finally.
  * @param roots - Optional root selection for admission refusal controls; defaults to recommended roots.
+ * @param excluded - Optional canonical file paths excluded from import resolution inside the worker.
  * @returns Native exit and JSON observations without instantiating sessions or providers.
  * @remarks Package imports remain at their installed native locations. No package bytes are copied.
  */
 export function executeStudyTopology(
 	scratch: ScratchInterface,
 	roots?: readonly string[],
+	excluded?: readonly string[],
 ): Promise<StudyLaunchResult> {
 	const entry = scratch.write(
 		'topology.ts',
@@ -397,10 +399,15 @@ import { parseStudyProfile } from ${JSON.stringify(pathToFileURL(resolve('node_m
 import { ArtifactLoader, hashStudyBytes } from ${JSON.stringify(pathToFileURL(resolve('node_modules/@orkestrel/study/dist/src/server/index.js')).href)}
 
 const profile = parseStudyProfile(parseJSON(readFileSync('studies/memory/profiles/recommended.json', 'utf8')))
-const selection = parseJSON(readFileSync(${JSON.stringify(scratch.write('roots.json', JSON.stringify({ roots })))}, 'utf8'))
-if (!isRecord(selection) || (selection.roots !== undefined && (!isArray(selection.roots) || !selection.roots.every((root) => typeof root === 'string'))))
+const selection = parseJSON(readFileSync(${JSON.stringify(scratch.write('roots.json', JSON.stringify({ roots, excluded })))}, 'utf8'))
+if (
+	!isRecord(selection) ||
+	(selection.roots !== undefined && (!isArray(selection.roots) || !selection.roots.every((root) => typeof root === 'string'))) ||
+	(selection.excluded !== undefined && (!isArray(selection.excluded) || !selection.excluded.every((item) => typeof item === 'string')))
+)
 	throw new Error('Invalid topology root selection')
 const roots = (selection.roots ?? profile.roots).map((root) => realpathSync(root))
+const excluded = selection.excluded === undefined ? undefined : selection.excluded.map((item) => realpathSync(item))
 const subject = realpathSync(profile.subject)
 if (profile.provider === undefined) throw new Error('Missing recommended provider')
 const provider = realpathSync(profile.provider.entry)
@@ -412,7 +419,7 @@ const identities = [subject, dependency, provider].map((path) => ({
 	digest: hashStudyBytes(readFileSync(path)),
 }))
 console.log(JSON.stringify({ event: 'selection', roots, entries, subject, provider, dependency, identities }))
-const artifacts = new ArtifactLoader({ roots, entries })
+const artifacts = new ArtifactLoader({ roots, entries, ...(excluded === undefined ? {} : { excluded }) })
 const inventory = artifacts.inspect()
 console.log(JSON.stringify({ event: 'inventory', ...inventory }))
 const selected = await artifacts.load(subject)
