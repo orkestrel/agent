@@ -1,7 +1,8 @@
 import type { StudyAttempt, StudyManifest, StudyObservation } from '@orkestrel/study'
+import type { FunnelStudyInferRuntime } from '../../../studies/funnel/index.ts'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { compileFunnel, createFunnelTable } from '@orkestrel/agent'
+import { LEDGER_QUESTIONS, compileFunnel, createFunnelTable } from '@orkestrel/agent'
 import { canonicalStringify } from '@orkestrel/contract'
 import { buildStudySchedule, validateStudyInputs } from '@orkestrel/study'
 import {
@@ -20,17 +21,151 @@ import {
 	FUNNEL_STUDY_RUBRIC,
 	FUNNEL_STUDY_SCENARIO_IDS,
 	FUNNEL_STUDY_SCENARIOS,
+	executeFunnelStudyScenarios,
 	gradeFunnelStudyCriterion,
 	isFunnelStudyBackbone,
 	isFunnelStudyInferCore,
 	isFunnelStudyInferServer,
 	isFunnelStudyOptions,
+	isFunnelStudyOrderRecord,
 	isFunnelStudyScenarioAssertion,
 	resolveFunnelStudyOptions,
 } from '../../../studies/funnel/index.ts'
 
 function noop(): undefined {
 	return undefined
+}
+
+function encodeScriptedWords(text: string): readonly number[] {
+	return text
+		.trim()
+		.split(/\s+/)
+		.filter((part) => part.length > 0)
+		.map((_part, index) => index + 1)
+}
+
+function createScriptedInferRuntime(): FunnelStudyInferRuntime {
+	return {
+		server: {
+			createFileSource: async (path) => ({
+				size: path.includes('tiny')
+					? 100
+					: path.includes('small')
+						? 200
+						: path.includes('medium')
+							? 300
+							: 400,
+			}),
+		},
+		core: {
+			createSerialExecutor: () => ({ shared: false, destroy: async () => undefined }),
+			createBackbone: async (source, input) => ({
+				architecture: { family: 'scripted', layers: 4 },
+				digest: `scripted-${String(source.size)}`,
+				limit: input.limit ?? 512,
+				tokenizer: { encode: encodeScriptedWords },
+				destroy: async () => undefined,
+			}),
+			createQwen35Format: () => ({
+				render: (messages) => JSON.stringify(messages),
+				parse: (messages) => messages,
+			}),
+			compileSchemaGrammar: () => ({ compiled: true }),
+			createSchemaMask: () => ({
+				clear: () => ({ fresh: true }),
+				accepts: () => false,
+			}),
+			createInferProvider: (options) => ({
+				id: `provider-${options.backbone.digest}`,
+				name: 'scripted-infer',
+				model: `scripted:${options.backbone.digest}`,
+				generate: async (messages, _signal, tools, callOptions) => {
+					const last = messages.at(-1)?.content ?? ''
+					const charLength = messages.map((m) => m.content).join('\n').length
+					const toolTokens = (tools?.length ?? 0) * 40
+					const promptTokens = 20 + Math.ceil(charLength / 4) + toolTokens
+					const content =
+						callOptions?.schema !== undefined
+							? last.includes('ORD-9922')
+								? '{"orderId":"ORD-9922","verified":false}'
+								: '{"orderId":"ORD-9921","verified":true}'
+							: last.includes('ORD-9921')
+								? 'Order ORD-9921 processed.'
+								: '9182'
+					return {
+						content,
+						usage: { prompt: promptTokens, completion: 6, total: promptTokens + 6 },
+					}
+				},
+				async *stream(messages, _signal, tools) {
+					const last = messages.at(-1)?.content ?? ''
+					const charLength = messages.map((m) => m.content).join('\n').length
+					const toolTokens = (tools?.length ?? 0) * 40
+					const promptTokens = 20 + Math.ceil(charLength / 4) + toolTokens
+					const first = last.includes('Summarize')
+						? 'Order ORD-9921 for Dana Reyes '
+						: last.includes('ORD-9921')
+							? 'Order ORD-9921 '
+							: '91'
+					const second = last.includes('Summarize')
+						? 'ships Friday from Tacoma depot.'
+						: last.includes('ORD-9921')
+							? 'processed.'
+							: '82'
+					yield { channel: 'content', text: first }
+					yield { channel: 'content', text: second }
+					return {
+						content: `${first}${second}`,
+						usage: { prompt: promptTokens, completion: 10, total: promptTokens + 10 },
+					}
+				},
+			}),
+			createInferJudge: (options) => ({
+				id: `judge-${options.backbone.digest}`,
+				name: 'scripted-judge',
+				model: `judge:${options.backbone.digest}`,
+				ask: async (request) => {
+					const entries = Object.entries(request.questions).map(([id, question]) => {
+						if (question.form === 'choice') {
+							const uncertain =
+								options.backbone.digest === 'scripted-100' &&
+								question.instructions === LEDGER_QUESTIONS.category.instructions
+							return [
+								id,
+								{
+									form: 'choice' as const,
+									probabilities: uncertain
+										? {
+												fact: 0.45,
+												rule: 0.35,
+												correction: 0.05,
+												request: 0.05,
+												opinion: 0.04,
+												chatter: 0.03,
+												distractor: 0.03,
+											}
+										: {
+												fact: 0.9,
+												rule: 0.04,
+												correction: 0.02,
+												request: 0.01,
+												opinion: 0.01,
+												chatter: 0.01,
+												distractor: 0.01,
+											},
+								},
+							] as const
+						}
+						return [id, { form: 'noul' as const, noul: 0.9 }] as const
+					})
+					return {
+						model: `judge:${options.backbone.digest}`,
+						answers: Object.fromEntries(entries),
+					}
+				},
+			}),
+		},
+	}
 }
 
 function createCustodyFixtureManifest(directory: string): StudyManifest {
@@ -133,9 +268,20 @@ describe('the CPU funnel study', () => {
 			createInferProvider: noop,
 			createInferJudge: noop,
 			createQwen35Format: noop,
+			compileSchemaGrammar: noop,
+			createSchemaMask: noop,
 		}
 		expect(isFunnelStudyInferCore(coreCandidate)).toBe(true)
 		expect(isFunnelStudyInferCore({ ...coreCandidate, createInferJudge: undefined })).toBe(false)
+		expect(isFunnelStudyInferCore({ ...coreCandidate, compileSchemaGrammar: undefined })).toBe(
+			false,
+		)
+		expect(isFunnelStudyInferCore({ ...coreCandidate, createSchemaMask: undefined })).toBe(false)
+		expect(isFunnelStudyOrderRecord({ orderId: 'ORD-9921', verified: true })).toBe(true)
+		expect(isFunnelStudyOrderRecord({ orderId: '', verified: true })).toBe(false)
+		expect(isFunnelStudyOrderRecord({ orderId: 'ORD-12345678901234', verified: true })).toBe(false)
+		expect(isFunnelStudyOrderRecord({ orderId: 'ORD-9921', verified: true, extra: 1 })).toBe(false)
+		expect(isFunnelStudyOrderRecord({ orderId: 'ORD-9921' })).toBe(false)
 		expect(isFunnelStudyInferServer({ createFileSource: noop })).toBe(true)
 		expect(isFunnelStudyInferServer({})).toBe(false)
 		expect(
@@ -180,7 +326,7 @@ describe('the CPU funnel study', () => {
 			action: 'abstain',
 			cause: 'fault',
 		})
-		expect(FUNNEL_STUDY_SCENARIO_IDS).toHaveLength(8)
+		expect(FUNNEL_STUDY_SCENARIO_IDS).toHaveLength(13)
 		expect(() =>
 			validateStudyInputs(FUNNEL_STUDY_DEFINITION, FUNNEL_STUDY_SCENARIOS, FUNNEL_STUDY_RUBRIC, {
 				name: 'cpu',
@@ -243,12 +389,41 @@ describe('the CPU funnel study', () => {
 				},
 				gradeFunnelStudyCriterion,
 			)
-			expect(judgments).toHaveLength(8)
-			expect(judgments.filter((entry) => entry.verdict === 'achieved')).toHaveLength(7)
+			expect(judgments).toHaveLength(13)
+			expect(judgments.filter((entry) => entry.verdict === 'achieved')).toHaveLength(12)
 			const planted = judgments.find(
 				(entry) => entry.criterion === 'funnel-conflict-terminal-state',
 			)
 			expect(planted?.verdict).toBe('unsuccessful')
+		} finally {
+			await destroyScratch(scratch)
+		}
+	})
+
+	it('executes all thirteen three-stage scenarios end-to-end through sealed custody', async () => {
+		const scratch = createScratch({ prefix: 'funnel-study-e2e-' })
+		try {
+			const report = await executeFunnelStudyScenarios(
+				createScriptedInferRuntime(),
+				{
+					infer: scratch.path,
+					models: {
+						tiny: join(scratch.path, 'tiny.gguf'),
+						small: join(scratch.path, 'small.gguf'),
+						medium: join(scratch.path, 'medium.gguf'),
+						agent: join(scratch.path, 'agent.gguf'),
+					},
+					out: join(scratch.path, 'out'),
+					timeout: 30000,
+				},
+				new AbortController().signal,
+			)
+			expect(report.status).toBe('sealed')
+			expect(report.total).toBe(13)
+			expect(report.achieved).toBe(13)
+			expect(report.scenarios).toHaveLength(13)
+			expect(report.scenarios.every((scenario) => scenario.passed)).toBe(true)
+			expect(report.judgments.every((judgment) => judgment.verdict === 'achieved')).toBe(true)
 		} finally {
 			await destroyScratch(scratch)
 		}

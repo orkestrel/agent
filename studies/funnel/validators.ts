@@ -3,6 +3,7 @@ import type {
 	FunnelStudyInferCore,
 	FunnelStudyInferServer,
 	FunnelStudyOptions,
+	FunnelStudyOrderRecord,
 } from './types.ts'
 import {
 	isBoolean,
@@ -21,7 +22,9 @@ export function isFunnelStudyInferCore(value: unknown): value is FunnelStudyInfe
 		isFunction(Reflect.get(value, 'createBackbone')) &&
 		isFunction(Reflect.get(value, 'createInferProvider')) &&
 		isFunction(Reflect.get(value, 'createInferJudge')) &&
-		isFunction(Reflect.get(value, 'createQwen35Format'))
+		isFunction(Reflect.get(value, 'createQwen35Format')) &&
+		isFunction(Reflect.get(value, 'compileSchemaGrammar')) &&
+		isFunction(Reflect.get(value, 'createSchemaMask'))
 	)
 }
 
@@ -75,5 +78,17 @@ export function isFunnelStudyScenarioAssertion(
 		isString(value.scenario) &&
 		value.scenario.length > 0 &&
 		isBoolean(value.passed)
+	)
+}
+
+/** Verifies a parsed closed order record against `FUNNEL_STUDY_ORDER_SCHEMA`. */
+export function isFunnelStudyOrderRecord(value: unknown): value is FunnelStudyOrderRecord {
+	return (
+		isRecord(value) &&
+		Object.keys(value).length === 2 &&
+		isString(value.orderId) &&
+		value.orderId.length > 0 &&
+		value.orderId.length <= 16 &&
+		isBoolean(value.verified)
 	)
 }

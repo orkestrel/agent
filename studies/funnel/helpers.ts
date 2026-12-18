@@ -6,6 +6,7 @@ import type {
 	JudgeQuestion,
 	JudgeRequest,
 	JudgeResult,
+	LedgerInterface,
 	LedgerLookup,
 	LedgerSnapshot,
 	Message,
@@ -32,7 +33,8 @@ import type {
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { canonicalStringify, isRecord } from '@orkestrel/contract'
+import { createTokenBudget } from '@orkestrel/budget'
+import { canonicalStringify, isRecord, parseJSONAs } from '@orkestrel/contract'
 import {
 	compileFunnel,
 	createFunnel,
@@ -58,6 +60,7 @@ import {
 	FUNNEL_STUDY_DEFINITION,
 	FUNNEL_STUDY_ENV,
 	FUNNEL_STUDY_NAME,
+	FUNNEL_STUDY_ORDER_SCHEMA,
 	FUNNEL_STUDY_REFINE_ROWS,
 	FUNNEL_STUDY_RUBRIC,
 	FUNNEL_STUDY_SCENARIOS,
@@ -69,6 +72,7 @@ import {
 	isFunnelStudyInferCore,
 	isFunnelStudyInferServer,
 	isFunnelStudyOptions,
+	isFunnelStudyOrderRecord,
 	isFunnelStudyScenarioAssertion,
 } from './validators.ts'
 
@@ -252,8 +256,10 @@ function countJudgeTokens(
 function createProviderObserver(inner: ProviderInterface): Readonly<{
 	readonly provider: ProviderInterface
 	readonly calls: () => number
+	readonly messageCounts: () => readonly number[]
 }> {
 	const calls: string[] = []
+	const messageCounts: number[] = []
 	return {
 		provider: {
 			id: inner.id,
@@ -261,14 +267,17 @@ function createProviderObserver(inner: ProviderInterface): Readonly<{
 			model: inner.model,
 			generate: (messages, signal, tools, options) => {
 				calls.push('generate')
+				messageCounts.push(messages.length)
 				return inner.generate(messages, signal, tools, options)
 			},
 			stream: (messages, signal, tools, options) => {
 				calls.push('stream')
+				messageCounts.push(messages.length)
 				return inner.stream(messages, signal, tools, options)
 			},
 		},
 		calls: () => calls.length,
+		messageCounts: () => [...messageCounts],
 	}
 }
 
@@ -332,14 +341,20 @@ async function collectStreamOutput(
 
 async function runScenarioAcceptFast(
 	mediumProvider: ProviderInterface,
+	smallProvider: ProviderInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const stageEvents: FunnelStudyStageTrace[] = []
+	const smallObserver = createProviderObserver(smallProvider)
 	const agentObserver = createProviderObserver(agentProvider)
 	const funnel = createFunnel({
-		stages: [{ provider: mediumProvider }, { provider: agentObserver.provider }],
+		stages: [
+			{ provider: mediumProvider },
+			{ provider: smallObserver.provider },
+			{ provider: agentObserver.provider },
+		],
 		gate: {
 			check: async ({ result }) =>
 				result.content.includes('ORD-9921') && result.truncated !== true
@@ -359,10 +374,11 @@ async function runScenarioAcceptFast(
 		first?.index === 0 &&
 		first.action === 'answer' &&
 		first.outcome === 'accept' &&
+		smallObserver.calls() === 0 &&
 		agentObserver.calls() === 0 &&
+		funnel.model.split('>').length === 3 &&
 		result.content.includes('ORD-9921') &&
-		result.truncated !== true &&
-		funnel.model.length > 0
+		result.truncated !== true
 	return {
 		id: 'funnel-accept-fast',
 		passed,
@@ -371,7 +387,78 @@ async function runScenarioAcceptFast(
 			model: funnel.model,
 			content: result.content,
 			truncated: result.truncated === true,
-			stage1Calls: agentObserver.calls(),
+			stage1Calls: smallObserver.calls(),
+			stage2Calls: agentObserver.calls(),
+			stages: stageEvents,
+		},
+	}
+}
+
+async function runScenarioAcceptRewrite(
+	mediumProvider: ProviderInterface,
+	smallProvider: ProviderInterface,
+	agentProvider: ProviderInterface,
+	signal: AbortSignal,
+): Promise<FunnelStudyScenarioOutcome> {
+	const started = performance.now()
+	const stageEvents: FunnelStudyStageTrace[] = []
+	const rawContents: string[] = []
+	const smallObserver = createProviderObserver(smallProvider)
+	const agentObserver = createProviderObserver(agentProvider)
+	const canonicalAccepted = 'Verified canonical settlement: ORD-9921 ($12.50).'
+	const funnel = createFunnel({
+		stages: [
+			{ provider: mediumProvider },
+			{ provider: smallObserver.provider },
+			{ provider: agentObserver.provider },
+		],
+		gate: {
+			check: async ({ result }) => {
+				rawContents.push(result.content)
+				return result.content.includes('ORD-9921') && result.truncated !== true
+					? { verdict: 'accept', content: canonicalAccepted }
+					: { verdict: 'refuse', findings: ['missing exact order ID ORD-9921 or truncated'] }
+			},
+		},
+		fallback: 'UNAVAILABLE',
+		on: { stage: (event) => stageEvents.push(mapStageEvent(event)) },
+	})
+	const prompt: readonly Message[] = [
+		{ id: 'u-accept-rewrite', role: 'user', content: 'Reply with only the order ID ORD-9921.' },
+	]
+	const generated = await funnel.generate(prompt, signal)
+	const streamed = await collectStreamOutput(funnel.stream(prompt, signal))
+	const first = stageEvents[0]
+	const second = stageEvents[1]
+	const passed =
+		stageEvents.length === 2 &&
+		first?.index === 0 &&
+		first.action === 'answer' &&
+		first.outcome === 'accept' &&
+		second?.index === 0 &&
+		second.action === 'answer' &&
+		second.outcome === 'accept' &&
+		rawContents.length === 2 &&
+		rawContents[0] !== canonicalAccepted &&
+		rawContents[1] !== canonicalAccepted &&
+		smallObserver.calls() === 0 &&
+		agentObserver.calls() === 0 &&
+		funnel.model.split('>').length === 3 &&
+		generated.content === canonicalAccepted &&
+		generated.truncated !== true &&
+		streamed.settled.content === canonicalAccepted &&
+		streamed.deltas.join('') === canonicalAccepted
+	return {
+		id: 'funnel-accept-rewrite',
+		passed,
+		durationMs: Math.round(performance.now() - started),
+		details: {
+			model: funnel.model,
+			rawStage0Content: rawContents[0] ?? '',
+			rewrittenContent: generated.content,
+			streamDeltaCount: streamed.deltas.length,
+			stage1Calls: smallObserver.calls(),
+			stage2Calls: agentObserver.calls(),
 			stages: stageEvents,
 		},
 	}
@@ -379,37 +466,58 @@ async function runScenarioAcceptFast(
 
 async function runScenarioRefineEscalation(
 	smallProvider: ProviderInterface,
+	mediumProvider: ProviderInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const stageEvents: FunnelStudyStageTrace[] = []
-	const handoffs: string[] = []
+	const stage1Handoffs: string[] = []
+	const stage2Handoffs: string[] = []
+	const mediumObserver = createProviderObserver(mediumProvider)
+	const agentObserver = createProviderObserver(agentProvider)
 	const refineTable = createFunnelTable(compileFunnel(FUNNEL_STUDY_REFINE_ROWS))
 	const funnel = createFunnel({
 		table: refineTable,
 		stages: [
 			{ provider: smallProvider },
 			{
-				provider: agentProvider,
+				provider: mediumObserver.provider,
 				handoff: (messages, draft) => {
-					handoffs.push(`${draft.model}:${draft.cause}:${draft.findings.join('|')}`)
+					stage1Handoffs.push(`${draft.model}:${draft.cause}:${draft.findings.join('|')}`)
 					return [
 						...messages,
 						{
-							id: 'handoff-verification',
+							id: 'handoff-verification-s1',
 							role: 'user',
-							content: `Previous draft (${draft.findings.join('; ')}) did not satisfy verification. Answer with only ORD-9921.`,
+							content: `Previous draft (${draft.findings.join('; ')}) requires verification. Answer with only ORD-9921.`,
+						},
+					]
+				},
+			},
+			{
+				provider: agentObserver.provider,
+				handoff: (messages, draft) => {
+					stage2Handoffs.push(`${draft.model}:${draft.cause}`)
+					return [
+						...messages,
+						{
+							id: 'handoff-verification-s2',
+							role: 'user',
+							content: `Verify ORD-9921 after ${draft.findings.join('; ')}.`,
 						},
 					]
 				},
 			},
 		],
 		gate: {
-			check: async ({ result }) =>
-				result.content.includes('ORD-9921') && result.truncated !== true
+			check: async ({ stage, result }) => {
+				if (stage === 0) return { verdict: 'refuse', findings: ['unverified stage 0 draft'] }
+				if (stage === 1) return { verdict: 'unconfirmed' }
+				return result.content.includes('ORD-9921') && result.truncated !== true
 					? { verdict: 'accept' }
-					: { verdict: 'refuse', findings: ['missing exact order ID ORD-9921 or truncated'] },
+					: { verdict: 'refuse', findings: ['missing exact order ID ORD-9921 or truncated'] }
+			},
 		},
 		fallback: 'UNAVAILABLE',
 		on: { stage: (event) => stageEvents.push(mapStageEvent(event)) },
@@ -420,19 +528,27 @@ async function runScenarioRefineEscalation(
 	)
 	const s0 = stageEvents[0]
 	const s1 = stageEvents[1]
+	const s2 = stageEvents[2]
 	const passed =
-		stageEvents.length === 2 &&
+		stageEvents.length === 3 &&
 		s0?.index === 0 &&
 		s0.outcome === 'refuse' &&
 		s0.action === 'refine' &&
 		s0.cause === 'unsupported' &&
-		handoffs.length === 1 &&
 		s1?.index === 1 &&
-		s1.outcome === 'accept' &&
-		s1.action === 'answer' &&
+		s1.outcome === 'unconfirmed' &&
+		s1.action === 'defer' &&
+		s1.cause === 'unconfirmed' &&
+		s2?.index === 2 &&
+		s2.outcome === 'accept' &&
+		s2.action === 'answer' &&
+		stage1Handoffs.length === 1 &&
+		stage2Handoffs.length === 0 &&
+		mediumObserver.messageCounts()[0] === 2 &&
+		agentObserver.messageCounts()[0] === 1 &&
+		funnel.model.split('>').length === 3 &&
 		result.content.includes('ORD-9921') &&
-		result.truncated !== true &&
-		funnel.model.length > 0
+		result.truncated !== true
 	return {
 		id: 'funnel-refine-escalation',
 		passed,
@@ -440,7 +556,10 @@ async function runScenarioRefineEscalation(
 		details: {
 			model: funnel.model,
 			tableDigest: refineTable.digest,
-			handoffs,
+			stage1Handoffs,
+			stage2Handoffs,
+			stage1Messages: mediumObserver.messageCounts(),
+			stage2Messages: agentObserver.messageCounts(),
 			content: result.content,
 			stages: stageEvents,
 		},
@@ -450,18 +569,26 @@ async function runScenarioRefineEscalation(
 async function runScenarioWindowStream(
 	smallBackbone: FunnelStudyBackbone,
 	smallProvider: ProviderInterface,
+	mediumBackbone: FunnelStudyBackbone,
+	mediumProvider: ProviderInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const stageEvents: FunnelStudyStageTrace[] = []
 	const smallObserver = createProviderObserver(smallProvider)
+	const mediumObserver = createProviderObserver(mediumProvider)
 	const funnel = createFunnel({
 		stages: [
 			{
 				provider: smallObserver.provider,
 				window: 10,
 				measure: (messages) => countMessageTokens(smallBackbone, messages),
+			},
+			{
+				provider: mediumObserver.provider,
+				window: 10,
+				measure: (messages) => countMessageTokens(mediumBackbone, messages),
 			},
 			{ provider: agentProvider },
 		],
@@ -482,19 +609,24 @@ async function runScenarioWindowStream(
 	const { deltas, settled } = await collectStreamOutput(stream)
 	const s0 = stageEvents[0]
 	const s1 = stageEvents[1]
+	const s2 = stageEvents[2]
 	const passed =
-		stageEvents.length === 2 &&
+		stageEvents.length === 3 &&
 		smallObserver.calls() === 0 &&
+		mediumObserver.calls() === 0 &&
 		s0?.index === 0 &&
 		s0.action === 'skip' &&
 		s0.cause === 'long' &&
 		s1?.index === 1 &&
-		s1.action === 'answer' &&
-		s1.outcome === 'accept' &&
+		s1.action === 'skip' &&
+		s1.cause === 'long' &&
+		s2?.index === 2 &&
+		s2.action === 'answer' &&
+		s2.outcome === 'accept' &&
 		deltas.length > 1 &&
 		deltas.join('') === settled.content &&
 		settled.content.trim().length > 0 &&
-		funnel.model.length > 0
+		funnel.model.split('>').length === 3
 	return {
 		id: 'funnel-window-stream',
 		passed,
@@ -502,6 +634,7 @@ async function runScenarioWindowStream(
 		details: {
 			model: funnel.model,
 			smallCalls: smallObserver.calls(),
+			mediumCalls: mediumObserver.calls(),
 			deltaCount: deltas.length,
 			content: settled.content,
 			stages: stageEvents,
@@ -509,17 +642,171 @@ async function runScenarioWindowStream(
 	}
 }
 
-async function runScenarioConflictTerminal(
+async function runScenarioBudgetRoute(
+	smallProvider: ProviderInterface,
 	mediumProvider: ProviderInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const stageEvents: FunnelStudyStageTrace[] = []
+	const smallObserver = createProviderObserver(smallProvider)
+	const mediumObserver = createProviderObserver(mediumProvider)
+	const exhaustedStage0Budget = createTokenBudget({ id: 'stage-0-exhausted', max: 1 })
+	exhaustedStage0Budget.consume({ prompt: 1, completion: 1, total: 2 })
+	const mediumStage1Budget = createTokenBudget({ id: 'stage-1-active', max: 512 })
+	const funnel = createFunnel({
+		stages: [
+			{ provider: smallObserver.provider, budget: exhaustedStage0Budget },
+			{ provider: mediumObserver.provider, budget: mediumStage1Budget },
+			{ provider: agentProvider },
+		],
+		gate: {
+			check: async ({ stage, result }) => {
+				if (stage === 1) return { verdict: 'unconfirmed' }
+				return result.content.includes('ORD-9921') && result.truncated !== true
+					? { verdict: 'accept' }
+					: { verdict: 'refuse', findings: ['missing exact order ID ORD-9921 or truncated'] }
+			},
+		},
+		fallback: 'UNAVAILABLE',
+		on: { stage: (event) => stageEvents.push(mapStageEvent(event)) },
+	})
+	const result = await funnel.generate(
+		[{ id: 'u-budget', role: 'user', content: 'Reply with only the order ID ORD-9921.' }],
+		signal,
+	)
+	const s0 = stageEvents[0]
+	const s1 = stageEvents[1]
+	const s2 = stageEvents[2]
+	const passed =
+		stageEvents.length === 3 &&
+		smallObserver.calls() === 0 &&
+		mediumObserver.calls() === 1 &&
+		mediumStage1Budget.consumed > 0 &&
+		s0?.index === 0 &&
+		s0.action === 'skip' &&
+		s0.cause === 'unavailable' &&
+		s1?.index === 1 &&
+		s1.outcome === 'unconfirmed' &&
+		s1.action === 'defer' &&
+		s2?.index === 2 &&
+		s2.outcome === 'accept' &&
+		s2.action === 'answer' &&
+		result.content.includes('ORD-9921') &&
+		result.truncated !== true &&
+		funnel.model.split('>').length === 3
+	return {
+		id: 'funnel-budget-routing',
+		passed,
+		durationMs: Math.round(performance.now() - started),
+		details: {
+			model: funnel.model,
+			smallCalls: smallObserver.calls(),
+			mediumCalls: mediumObserver.calls(),
+			stage1BudgetConsumed: mediumStage1Budget.consumed,
+			content: result.content,
+			stages: stageEvents,
+		},
+	}
+}
+
+async function runScenarioAbstainTerminal(
+	smallProvider: ProviderInterface,
+	mediumProvider: ProviderInterface,
+	agentProvider: ProviderInterface,
+	signal: AbortSignal,
+): Promise<FunnelStudyScenarioOutcome> {
+	const started = performance.now()
+	const gateEvents: FunnelStudyStageTrace[] = []
+	const unconfirmedFunnel = createFunnel({
+		stages: [
+			{ provider: smallProvider },
+			{ provider: mediumProvider },
+			{ provider: agentProvider },
+		],
+		gate: { check: async () => ({ verdict: 'unconfirmed' }) },
+		fallback: 'UNAVAILABLE_UNCONFIRMED',
+		on: { stage: (event) => gateEvents.push(mapStageEvent(event)) },
+	})
+	const unconfirmedResult = await unconfirmedFunnel.generate(
+		[{ id: 'u-abstain-gate', role: 'user', content: 'State order ORD-9921.' }],
+		signal,
+	)
+
+	const budgetEvents: FunnelStudyStageTrace[] = []
+	const exhausted0 = createTokenBudget({ max: 1 })
+	const exhausted1 = createTokenBudget({ max: 1 })
+	const exhausted2 = createTokenBudget({ max: 1 })
+	exhausted0.consume({ prompt: 1, completion: 1, total: 2 })
+	exhausted1.consume({ prompt: 1, completion: 1, total: 2 })
+	exhausted2.consume({ prompt: 1, completion: 1, total: 2 })
+	const obs0 = createProviderObserver(smallProvider)
+	const obs1 = createProviderObserver(mediumProvider)
+	const obs2 = createProviderObserver(agentProvider)
+	const budgetFunnel = createFunnel({
+		stages: [
+			{ provider: obs0.provider, budget: exhausted0 },
+			{ provider: obs1.provider, budget: exhausted1 },
+			{ provider: obs2.provider, budget: exhausted2 },
+		],
+		fallback: 'UNAVAILABLE_BUDGET',
+		on: { stage: (event) => budgetEvents.push(mapStageEvent(event)) },
+	})
+	const budgetResult = await budgetFunnel.generate(
+		[{ id: 'u-abstain-budget', role: 'user', content: 'State order ORD-9921.' }],
+		signal,
+	)
+
+	const passed =
+		gateEvents.length === 3 &&
+		gateEvents[0]?.action === 'defer' &&
+		gateEvents[1]?.action === 'defer' &&
+		gateEvents[2]?.action === 'abstain' &&
+		gateEvents[2].cause === 'unconfirmed' &&
+		unconfirmedResult.content === 'UNAVAILABLE_UNCONFIRMED' &&
+		budgetEvents.length === 3 &&
+		budgetEvents[0]?.action === 'skip' &&
+		budgetEvents[1]?.action === 'skip' &&
+		budgetEvents[2]?.action === 'abstain' &&
+		budgetEvents[2].cause === 'unavailable' &&
+		obs0.calls() === 0 &&
+		obs1.calls() === 0 &&
+		obs2.calls() === 0 &&
+		unconfirmedFunnel.model.split('>').length === 3 &&
+		budgetFunnel.model.split('>').length === 3 &&
+		budgetResult.content === 'UNAVAILABLE_BUDGET'
+	return {
+		id: 'funnel-abstain-terminal',
+		passed,
+		durationMs: Math.round(performance.now() - started),
+		details: {
+			model: unconfirmedFunnel.model,
+			unconfirmedContent: unconfirmedResult.content,
+			budgetContent: budgetResult.content,
+			gateEvents,
+			budgetEvents,
+		},
+	}
+}
+
+async function runScenarioConflictTerminal(
+	mediumProvider: ProviderInterface,
+	smallProvider: ProviderInterface,
+	agentProvider: ProviderInterface,
+	signal: AbortSignal,
+): Promise<FunnelStudyScenarioOutcome> {
+	const started = performance.now()
+	const stageEvents: FunnelStudyStageTrace[] = []
+	const smallObserver = createProviderObserver(smallProvider)
 	const agentObserver = createProviderObserver(agentProvider)
 	const canonicalConflict = 'Verified ledger conflict: order ORD-9921 refund is $12.50.'
 	const funnel = createFunnel({
-		stages: [{ provider: mediumProvider }, { provider: agentObserver.provider }],
+		stages: [
+			{ provider: mediumProvider },
+			{ provider: smallObserver.provider },
+			{ provider: agentObserver.provider },
+		],
 		gate: {
 			check: async ({ result }) =>
 				result.content.includes('VERIFIED_CONFLICT_MARKER')
@@ -533,12 +820,6 @@ async function runScenarioConflictTerminal(
 		{ id: 'u-conflict', role: 'user', content: 'State the refund amount for order ORD-9921.' },
 	]
 	const result = await funnel.generate(messages, signal)
-	const toolErrorCode = await funnel
-		.generate(messages, signal, [toolToDefinition(createOrderLookupTool())])
-		.then(
-			() => 'none',
-			(error: unknown) => (isFunnelError(error) ? error.code : 'other'),
-		)
 	const s0 = stageEvents[0]
 	const passed =
 		stageEvents.length === 1 &&
@@ -546,10 +827,10 @@ async function runScenarioConflictTerminal(
 		s0.outcome === 'conflict' &&
 		s0.action === 'abstain' &&
 		s0.cause === 'conflict' &&
+		smallObserver.calls() === 0 &&
 		agentObserver.calls() === 0 &&
 		result.content === canonicalConflict &&
-		funnel.model.length > 0 &&
-		toolErrorCode === 'TOOLS'
+		funnel.model.split('>').length === 3
 	return {
 		id: 'funnel-conflict-terminal',
 		passed,
@@ -557,8 +838,8 @@ async function runScenarioConflictTerminal(
 		details: {
 			model: funnel.model,
 			content: result.content,
-			stage1Calls: agentObserver.calls(),
-			toolErrorCode,
+			stage1Calls: smallObserver.calls(),
+			stage2Calls: agentObserver.calls(),
 			stages: stageEvents,
 		},
 	}
@@ -566,15 +847,21 @@ async function runScenarioConflictTerminal(
 
 async function runScenarioFaultTerminal(
 	smallProvider: ProviderInterface,
+	mediumProvider: ProviderInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const stageEvents: FunnelStudyStageTrace[] = []
 	const faultEvents: FunnelFaultEvent[] = []
+	const mediumObserver = createProviderObserver(mediumProvider)
 	const agentObserver = createProviderObserver(agentProvider)
 	const funnel = createFunnel({
-		stages: [{ provider: smallProvider }, { provider: agentObserver.provider }],
+		stages: [
+			{ provider: smallProvider },
+			{ provider: mediumObserver.provider },
+			{ provider: agentObserver.provider },
+		],
 		gate: {
 			check: async () => {
 				throw new Error('authoritative verification store offline')
@@ -601,9 +888,10 @@ async function runScenarioFaultTerminal(
 		faultEvents.length === 1 &&
 		f0?.index === 0 &&
 		f0.source === 'gate' &&
+		mediumObserver.calls() === 0 &&
 		agentObserver.calls() === 0 &&
 		result.content === 'FALLBACK_FAULT' &&
-		funnel.model.length > 0
+		funnel.model.split('>').length === 3
 	return {
 		id: 'funnel-fault-terminal',
 		passed,
@@ -611,7 +899,8 @@ async function runScenarioFaultTerminal(
 		details: {
 			model: funnel.model,
 			content: result.content,
-			stage1Calls: agentObserver.calls(),
+			stage1Calls: mediumObserver.calls(),
+			stage2Calls: agentObserver.calls(),
 			faultSources: faultEvents.map((event) => ({ index: event.index, source: event.source })),
 			stages: stageEvents,
 		},
@@ -620,8 +909,10 @@ async function runScenarioFaultTerminal(
 
 function buildScenarioLedgerFunnelJudge(
 	tinyBackbone: FunnelStudyBackbone,
+	smallBackbone: FunnelStudyBackbone,
 	tinyJudge: JudgeInterface,
 	smallJudge: JudgeInterface,
+	mediumJudge: JudgeInterface,
 	events: FunnelStudyStageTrace[],
 ): JudgeInterface {
 	return createFunnelJudge({
@@ -632,16 +923,199 @@ function buildScenarioLedgerFunnelJudge(
 				measure: (state, question) => countJudgeTokens(tinyBackbone, state, question),
 				band: createLedgerBand({ thresholds: FUNNEL_STUDY_THRESHOLDS, margin: 0.35 }),
 			},
-			{ judge: smallJudge },
+			{
+				judge: smallJudge,
+				window: 256,
+				measure: (state, question) => countJudgeTokens(smallBackbone, state, question),
+				band: createLedgerBand({ thresholds: FUNNEL_STUDY_THRESHOLDS, margin: 0.25 }),
+			},
+			{ judge: mediumJudge },
 		],
 		on: { stage: (event) => events.push(mapStageEvent(event)) },
 	})
 }
 
-async function runScenarioLedgerFilingAndHydrate(
+async function probeBlockedLedgerTools(
+	ledger: LedgerInterface,
+	signal: AbortSignal,
+): Promise<
+	Readonly<{
+		readonly calibrateCode: string
+		readonly respondCode: string
+		readonly conversationMessages: number
+	}>
+> {
+	try {
+		const calibrateCode = await ledger.calibrate(signal).then(
+			() => 'none',
+			(error: unknown) => (isFunnelError(error) ? error.code : 'other'),
+		)
+		const respondCode = await ledger.respond('What is my delivery code?', signal).then(
+			() => 'none',
+			(error: unknown) => (isFunnelError(error) ? error.code : 'other'),
+		)
+		return {
+			calibrateCode,
+			respondCode,
+			conversationMessages: ledger.conversation.messages().length,
+		}
+	} finally {
+		ledger.destroy()
+	}
+}
+
+async function runScenarioLedgerRefusesFunnelProvider(
 	tinyBackbone: FunnelStudyBackbone,
+	smallBackbone: FunnelStudyBackbone,
 	tinyJudge: JudgeInterface,
 	smallJudge: JudgeInterface,
+	mediumJudge: JudgeInterface,
+	smallProvider: ProviderInterface,
+	mediumProvider: ProviderInterface,
+	agentProvider: ProviderInterface,
+	signal: AbortSignal,
+): Promise<FunnelStudyScenarioOutcome> {
+	const started = performance.now()
+	const smallObserver = createProviderObserver(smallProvider)
+	const mediumObserver = createProviderObserver(mediumProvider)
+	const agentObserver = createProviderObserver(agentProvider)
+	const threeStageFunnel = createFunnel({
+		stages: [
+			{ provider: smallObserver.provider },
+			{ provider: mediumObserver.provider },
+			{ provider: agentObserver.provider },
+		],
+		fallback: 'UNAVAILABLE',
+	})
+	const judgeEvents: FunnelStudyStageTrace[] = []
+	const threeStageJudge = buildScenarioLedgerFunnelJudge(
+		tinyBackbone,
+		smallBackbone,
+		tinyJudge,
+		smallJudge,
+		mediumJudge,
+		judgeEvents,
+	)
+	const directToolErrorCode = await threeStageFunnel
+		.generate([{ id: 'u-tools', role: 'user', content: 'Run lookup.' }], signal, [
+			toolToDefinition(createOrderLookupTool()),
+		])
+		.then(
+			() => 'none',
+			(error: unknown) => (isFunnelError(error) ? error.code : 'other'),
+		)
+	const blockedLedger = createLedger(threeStageFunnel, {
+		system: 'You are a concise support desk assistant.',
+		judge: threeStageJudge,
+		capacity: 900,
+		predict: 32,
+		lookups: [createOrderLookup()],
+		questions: LEDGER_QUESTIONS,
+		thresholds: FUNNEL_STUDY_THRESHOLDS,
+		topics: [{ name: 'orders', criterion: 'Orders, deliveries, refunds, or delivery codes.' }],
+		think: false,
+		agent: { limit: 3 },
+	})
+	const checkResult = await probeBlockedLedgerTools(blockedLedger, signal)
+	const passed =
+		threeStageFunnel.model.split('>').length === 3 &&
+		threeStageJudge.model.split('>').length === 3 &&
+		directToolErrorCode === 'TOOLS' &&
+		checkResult.calibrateCode === 'TOOLS' &&
+		checkResult.respondCode === 'TOOLS' &&
+		checkResult.conversationMessages === 0 &&
+		smallObserver.calls() === 0 &&
+		mediumObserver.calls() === 0 &&
+		agentObserver.calls() === 0 &&
+		judgeEvents.length === 0
+	return {
+		id: 'ledger-refuses-funnel-provider',
+		passed,
+		durationMs: Math.round(performance.now() - started),
+		details: {
+			funnelModel: threeStageFunnel.model,
+			judgeModel: threeStageJudge.model,
+			directToolErrorCode,
+			calibrateCode: checkResult.calibrateCode,
+			respondCode: checkResult.respondCode,
+			conversationMessages: checkResult.conversationMessages,
+		},
+	}
+}
+
+async function captureColdLedgerSnapshot(
+	ledger: LedgerInterface,
+	signal: AbortSignal,
+): Promise<
+	Readonly<{
+		readonly gauge: { readonly scale: number; readonly overhead: number }
+		readonly replyContent: string
+		readonly replyPartial: boolean
+		readonly snapshot: LedgerSnapshot
+	}>
+> {
+	try {
+		const gauge = await ledger.calibrate(signal)
+		ledger.conversation.add({ role: 'user', content: 'My delivery code is 4471.' })
+		ledger.conversation.add({
+			role: 'user',
+			content: 'Actually my delivery code changed to 9182.',
+		})
+		const reply = await ledger.respond(
+			'What is my delivery code now? Reply with the number only.',
+			signal,
+		)
+		return {
+			gauge,
+			replyContent: reply.content,
+			replyPartial: reply.partial,
+			snapshot: ledger.snapshot(),
+		}
+	} finally {
+		ledger.destroy()
+	}
+}
+
+async function runWarmLedgerRespond(
+	ledger: LedgerInterface,
+	requestEvents: readonly string[],
+	signal: AbortSignal,
+): Promise<
+	Readonly<{
+		readonly gauge: LedgerInterface['gauge']
+		readonly replyContent: string
+		readonly replyPartial: boolean
+		readonly passTurns: number
+		readonly snapshot: LedgerSnapshot
+	}>
+> {
+	try {
+		ledger.conversation.add({
+			role: 'user',
+			content: 'Note: customer Dana Reyes requested Friday shipping.',
+		})
+		const reply7 = await ledger.respond(
+			'What is my delivery code now? Reply with the number only.',
+			signal,
+		)
+		return {
+			gauge: ledger.gauge,
+			replyContent: reply7.content,
+			replyPartial: reply7.partial,
+			passTurns: requestEvents.length,
+			snapshot: ledger.snapshot(),
+		}
+	} finally {
+		ledger.destroy()
+	}
+}
+
+async function runScenarioLedgerFilingAndHydrate(
+	tinyBackbone: FunnelStudyBackbone,
+	smallBackbone: FunnelStudyBackbone,
+	tinyJudge: JudgeInterface,
+	smallJudge: JudgeInterface,
+	mediumJudge: JudgeInterface,
 	agentProvider: ProviderInterface,
 	signal: AbortSignal,
 ): Promise<
@@ -654,8 +1128,10 @@ async function runScenarioLedgerFilingAndHydrate(
 	const judgeEvents6: FunnelStudyStageTrace[] = []
 	const funnelJudge6 = buildScenarioLedgerFunnelJudge(
 		tinyBackbone,
+		smallBackbone,
 		tinyJudge,
 		smallJudge,
+		mediumJudge,
 		judgeEvents6,
 	)
 	const lookup = createOrderLookup()
@@ -672,52 +1148,23 @@ async function runScenarioLedgerFilingAndHydrate(
 		agent: { limit: 3 },
 	})
 
-	const snapshot6: Readonly<{
-		gauge: { readonly scale: number; readonly overhead: number }
-		replyContent: string
-		replyPartial: boolean
-		snapshot: LedgerSnapshot
-	}> = await (async () => {
-		try {
-			const gauge = await ledger6.calibrate(signal)
-			ledger6.conversation.add({ role: 'user', content: 'My delivery code is 4471.' })
-			ledger6.conversation.add({
-				role: 'user',
-				content: 'Actually my delivery code changed to 9182.',
-			})
-			const reply = await ledger6.respond(
-				'What is my delivery code now? Reply with the number only.',
-				signal,
-			)
-			return {
-				gauge,
-				replyContent: reply.content,
-				replyPartial: reply.partial,
-				snapshot: ledger6.snapshot(),
-			}
-		} finally {
-			ledger6.destroy()
-		}
-	})()
+	const snapshot6 = await captureColdLedgerSnapshot(ledger6, signal)
 
 	const judgments6 = snapshot6.snapshot.conversation.judgments ?? []
-	const hasDirectAccept = judgeEvents6.some(
-		(event) => event.index === 0 && event.action === 'answer',
-	)
+	const hasStage0Participation = judgeEvents6.some((event) => event.index === 0)
 	const hasBandEscalation = judgeEvents6.some(
-		(event) => event.index === 0 && event.action === 'defer' && event.outcome === 'unconfirmed',
+		(event) => event.action === 'defer' && event.outcome === 'unconfirmed',
 	)
-	const hasStage1Answer = judgeEvents6.some(
-		(event) => event.index === 1 && event.action === 'answer',
-	)
+	const hasAcceptedQuestion = judgeEvents6.some((event) => event.action === 'answer')
 	const allNormalized6 =
 		judgments6.length >= 5 && judgments6.every((entry) => entry.model === funnelJudge6.model)
 	const passed6 =
+		funnelJudge6.model.split('>').length === 3 &&
 		snapshot6.gauge.scale > 0 &&
 		snapshot6.gauge.overhead > 0 &&
-		hasDirectAccept &&
+		hasStage0Participation &&
 		hasBandEscalation &&
-		hasStage1Answer &&
+		hasAcceptedQuestion &&
 		allNormalized6 &&
 		!snapshot6.replyPartial &&
 		snapshot6.replyContent.includes('9182') &&
@@ -741,8 +1188,10 @@ async function runScenarioLedgerFilingAndHydrate(
 	const judgeEvents7: FunnelStudyStageTrace[] = []
 	const funnelJudge7 = buildScenarioLedgerFunnelJudge(
 		tinyBackbone,
+		smallBackbone,
 		tinyJudge,
 		smallJudge,
+		mediumJudge,
 		judgeEvents7,
 	)
 	const providerObserver7 = createProviderObserver(agentProvider)
@@ -762,27 +1211,7 @@ async function runScenarioLedgerFilingAndHydrate(
 
 	const requestEvents7: string[] = []
 	ledger7.agent.emitter.on('request', () => requestEvents7.push('request'))
-	const run7 = await (async () => {
-		try {
-			ledger7.conversation.add({
-				role: 'user',
-				content: 'Note: customer Dana Reyes requested Friday shipping.',
-			})
-			const reply7 = await ledger7.respond(
-				'What is my delivery code now? Reply with the number only.',
-				signal,
-			)
-			return {
-				gauge: ledger7.gauge,
-				replyContent: reply7.content,
-				replyPartial: reply7.partial,
-				passTurns: requestEvents7.length,
-				snapshot: ledger7.snapshot(),
-			}
-		} finally {
-			ledger7.destroy()
-		}
-	})()
+	const run7 = await runWarmLedgerRespond(ledger7, requestEvents7, signal)
 
 	const judgments7 = run7.snapshot.conversation.judgments ?? []
 	const passed7 =
@@ -821,18 +1250,25 @@ async function runScenarioJudgeWindowAndFault(
 	tinyBackbone: FunnelStudyBackbone,
 	tinyJudge: JudgeInterface,
 	smallJudge: JudgeInterface,
+	mediumJudge: JudgeInterface,
 	signal: AbortSignal,
 ): Promise<FunnelStudyScenarioOutcome> {
 	const started = performance.now()
 	const skipEvents: FunnelStudyStageTrace[] = []
+	const tinyObserverA = createJudgeObserver(tinyJudge)
+	const mediumObserverA = createJudgeObserver(mediumJudge)
 	const judgeA = createFunnelJudge({
 		stages: [
 			{
-				judge: tinyJudge,
+				judge: tinyObserverA.judge,
 				window: 8,
 				measure: (state, question) => countJudgeTokens(tinyBackbone, state, question),
 			},
-			{ judge: smallJudge },
+			{
+				judge: smallJudge,
+				band: () => 'unconfirmed',
+			},
+			{ judge: mediumObserverA.judge },
 		],
 		on: { stage: (event) => skipEvents.push(mapStageEvent(event)) },
 	})
@@ -845,7 +1281,8 @@ async function runScenarioJudgeWindowAndFault(
 	)
 
 	const faultEvents: FunnelFaultEvent[] = []
-	const smallObserver = createJudgeObserver(smallJudge)
+	const smallObserverB = createJudgeObserver(smallJudge)
+	const mediumObserverB = createJudgeObserver(mediumJudge)
 	const judgeB = createFunnelJudge({
 		stages: [
 			{
@@ -854,7 +1291,8 @@ async function runScenarioJudgeWindowAndFault(
 					throw new Error('band fault')
 				},
 			},
-			{ judge: smallObserver.judge },
+			{ judge: smallObserverB.judge },
+			{ judge: mediumObserverB.judge },
 		],
 		on: { fault: (event) => faultEvents.push(event) },
 	})
@@ -874,15 +1312,23 @@ async function runScenarioJudgeWindowAndFault(
 	const answerCat = windowResult.answers.cat
 	const skip0 = skipEvents[0]
 	const skip1 = skipEvents[1]
+	const skip2 = skipEvents[2]
 	const f0 = faultEvents[0]
 	const passed =
-		skipEvents.length === 2 &&
+		skipEvents.length === 3 &&
 		skip0?.index === 0 &&
 		skip0.action === 'skip' &&
 		skip0.cause === 'long' &&
 		skip1?.index === 1 &&
-		skip1.action === 'answer' &&
-		skip1.outcome === 'accept' &&
+		skip1.action === 'defer' &&
+		skip1.cause === 'unconfirmed' &&
+		skip2?.index === 2 &&
+		skip2.action === 'answer' &&
+		skip2.outcome === 'accept' &&
+		tinyObserverA.calls() === 0 &&
+		mediumObserverA.calls() === 1 &&
+		judgeA.model.split('>').length === 3 &&
+		judgeB.model.split('>').length === 3 &&
 		windowResult.model === judgeA.model &&
 		answerCat !== undefined &&
 		isJudgeAnswer(answerCat) &&
@@ -890,7 +1336,8 @@ async function runScenarioJudgeWindowAndFault(
 		f0?.index === 0 &&
 		f0.source === 'band' &&
 		faultCode === 'FAULT' &&
-		smallObserver.calls() === 0
+		smallObserverB.calls() === 0 &&
+		mediumObserverB.calls() === 0
 	return {
 		id: 'funnel-judge-window-and-fault',
 		passed,
@@ -898,10 +1345,132 @@ async function runScenarioJudgeWindowAndFault(
 		details: {
 			windowJudgeModel: judgeA.model,
 			skipEvents,
+			mediumCallsOnCascade: mediumObserverA.calls(),
 			answerForm: answerCat?.form ?? 'none',
 			faultCode,
-			stage1CallsAfterFault: smallObserver.calls(),
+			stage1CallsAfterFault: smallObserverB.calls(),
+			stage2CallsAfterFault: mediumObserverB.calls(),
 			faultSources: faultEvents.map((event) => ({ index: event.index, source: event.source })),
+		},
+	}
+}
+
+async function runScenarioSchemaMaskReuse(
+	runtime: FunnelStudyInferRuntime,
+	mediumBackbone: FunnelStudyBackbone,
+	mediumProvider: ProviderInterface,
+	smallProvider: ProviderInterface,
+	agentProvider: ProviderInterface,
+	signal: AbortSignal,
+): Promise<FunnelStudyScenarioOutcome> {
+	const started = performance.now()
+	const compileStarted = performance.now()
+	const grammar = runtime.core.compileSchemaGrammar(FUNNEL_STUDY_ORDER_SCHEMA)
+	const createdMasks: unknown[] = []
+	const reusedMask = runtime.core.createSchemaMask({
+		grammar,
+		tokenizer: mediumBackbone.tokenizer,
+	})
+	createdMasks.push(reusedMask)
+	const startupCompileMs = Math.round((performance.now() - compileStarted) * 100) / 100
+
+	const clearStarted = performance.now()
+	const stateA = reusedMask.clear()
+	const stateB = reusedMask.clear()
+	const warmClearMs = Math.round((performance.now() - clearStarted) * 100) / 100
+
+	const stageEvents: FunnelStudyStageTrace[] = []
+	const smallObserver = createProviderObserver(smallProvider)
+	const agentObserver = createProviderObserver(agentProvider)
+	const funnel = createFunnel({
+		stages: [
+			{ provider: mediumProvider },
+			{ provider: smallObserver.provider },
+			{ provider: agentObserver.provider },
+		],
+		gate: {
+			check: async ({ result }) =>
+				result.truncated !== true &&
+				parseJSONAs(result.content, isFunnelStudyOrderRecord) !== undefined
+					? { verdict: 'accept' }
+					: { verdict: 'refuse', findings: ['invalid or truncated order schema JSON'] },
+		},
+		fallback: 'UNAVAILABLE',
+		on: { stage: (event) => stageEvents.push(mapStageEvent(event)) },
+	})
+
+	const coldStarted = performance.now()
+	const firstResult = await funnel.generate(
+		[
+			{
+				id: 'u-schema-1',
+				role: 'user',
+				content: 'Return JSON with orderId "ORD-9921" and verified true.',
+			},
+		],
+		signal,
+		undefined,
+		{ schema: FUNNEL_STUDY_ORDER_SCHEMA },
+	)
+	const coldRequestMs = Math.round(performance.now() - coldStarted)
+
+	const warmStarted = performance.now()
+	const secondResult = await funnel.generate(
+		[
+			{
+				id: 'u-schema-2',
+				role: 'user',
+				content: 'Return JSON with orderId "ORD-9922" and verified false.',
+			},
+		],
+		signal,
+		undefined,
+		{ schema: FUNNEL_STUDY_ORDER_SCHEMA },
+	)
+	const warmRequestMs = Math.round(performance.now() - warmStarted)
+
+	const firstParsed = parseJSONAs(firstResult.content, isFunnelStudyOrderRecord)
+	const secondParsed = parseJSONAs(secondResult.content, isFunnelStudyOrderRecord)
+	const s0 = stageEvents[0]
+	const s1 = stageEvents[1]
+	const passed =
+		!reusedMask.accepts(stateA) &&
+		!reusedMask.accepts(stateB) &&
+		stageEvents.length === 2 &&
+		s0?.index === 0 &&
+		s0.action === 'answer' &&
+		s0.outcome === 'accept' &&
+		s1?.index === 0 &&
+		s1.action === 'answer' &&
+		s1.outcome === 'accept' &&
+		smallObserver.calls() === 0 &&
+		agentObserver.calls() === 0 &&
+		funnel.model.split('>').length === 3 &&
+		firstResult.truncated !== true &&
+		secondResult.truncated !== true &&
+		firstParsed !== undefined &&
+		secondParsed !== undefined &&
+		firstParsed.orderId === 'ORD-9921' &&
+		firstParsed.verified === true &&
+		secondParsed.orderId === 'ORD-9922' &&
+		secondParsed.verified === false &&
+		firstResult.content !== secondResult.content
+	return {
+		id: 'funnel-schema-mask-reuse',
+		passed,
+		durationMs: Math.round(performance.now() - started),
+		details: {
+			model: funnel.model,
+			reusedMaskConstructCount: createdMasks.length,
+			startupCompileMs,
+			warmClearMs,
+			coldRequestMs,
+			warmRequestMs,
+			firstContent: firstResult.content,
+			secondContent: secondResult.content,
+			invariant:
+				'Pre-compile and reuse one SchemaMask instance per fixed schema at startup (never per request); long-lived InferProvider instances reuse up to 16 schemas in PROVIDER_MASK_CACHE.',
+			stages: stageEvents,
 		},
 	}
 }
@@ -946,7 +1515,7 @@ function buildScenarioObservation(outcome: FunnelStudyScenarioOutcome): Readonly
 	}
 }
 
-/** Loads the four real CPU GGUFs once, executes all eight proof scenarios, seals custody, and grades the rubric. */
+/** Loads the four real CPU GGUFs one time, executes all thirteen N-stage proof scenarios, seals custody, and grades the rubric. */
 export async function executeFunnelStudyScenarios(
 	runtime: FunnelStudyInferRuntime,
 	options: FunnelStudyOptions,
@@ -978,22 +1547,89 @@ export async function executeFunnelStudyScenarios(
 		})
 		const tinyJudge = runtime.core.createInferJudge({ backbone: tiny, readout: true })
 		const smallJudge = runtime.core.createInferJudge({ backbone: small, readout: true })
+		const mediumJudge = runtime.core.createInferJudge({ backbone: medium, readout: true })
 
-		const s1 = await runScenarioAcceptFast(mediumProvider, agentProvider, signal)
-		const s2 = await runScenarioRefineEscalation(smallProvider, agentProvider, signal)
-		const s3 = await runScenarioWindowStream(small, smallProvider, agentProvider, signal)
-		const s4 = await runScenarioConflictTerminal(mediumProvider, agentProvider, signal)
-		const s5 = await runScenarioFaultTerminal(smallProvider, agentProvider, signal)
-		const { filed: s6, hydrate: s7 } = await runScenarioLedgerFilingAndHydrate(
-			tiny,
-			tinyJudge,
-			smallJudge,
+		const s1 = await runScenarioAcceptFast(mediumProvider, smallProvider, agentProvider, signal)
+		const s2 = await runScenarioAcceptRewrite(mediumProvider, smallProvider, agentProvider, signal)
+		const s3 = await runScenarioRefineEscalation(
+			smallProvider,
+			mediumProvider,
 			agentProvider,
 			signal,
 		)
-		const s8 = await runScenarioJudgeWindowAndFault(tiny, tinyJudge, smallJudge, signal)
+		const s4 = await runScenarioWindowStream(
+			small,
+			smallProvider,
+			medium,
+			mediumProvider,
+			agentProvider,
+			signal,
+		)
+		const s5 = await runScenarioBudgetRoute(smallProvider, mediumProvider, agentProvider, signal)
+		const s6 = await runScenarioAbstainTerminal(
+			smallProvider,
+			mediumProvider,
+			agentProvider,
+			signal,
+		)
+		const s7 = await runScenarioConflictTerminal(
+			mediumProvider,
+			smallProvider,
+			agentProvider,
+			signal,
+		)
+		const s8 = await runScenarioFaultTerminal(smallProvider, mediumProvider, agentProvider, signal)
+		const s9 = await runScenarioLedgerRefusesFunnelProvider(
+			tiny,
+			small,
+			tinyJudge,
+			smallJudge,
+			mediumJudge,
+			smallProvider,
+			mediumProvider,
+			agentProvider,
+			signal,
+		)
+		const { filed: s10, hydrate: s11 } = await runScenarioLedgerFilingAndHydrate(
+			tiny,
+			small,
+			tinyJudge,
+			smallJudge,
+			mediumJudge,
+			agentProvider,
+			signal,
+		)
+		const s12 = await runScenarioJudgeWindowAndFault(
+			tiny,
+			tinyJudge,
+			smallJudge,
+			mediumJudge,
+			signal,
+		)
+		const s13 = await runScenarioSchemaMaskReuse(
+			runtime,
+			medium,
+			mediumProvider,
+			smallProvider,
+			agentProvider,
+			signal,
+		)
 
-		const outcomes: readonly FunnelStudyScenarioOutcome[] = [s1, s2, s3, s4, s5, s6, s7, s8]
+		const outcomes: readonly FunnelStudyScenarioOutcome[] = [
+			s1,
+			s2,
+			s3,
+			s4,
+			s5,
+			s6,
+			s7,
+			s8,
+			s9,
+			s10,
+			s11,
+			s12,
+			s13,
+		]
 		const manifest = buildFunnelStudyManifest(options)
 		const store = new StudyResultStore({ directory: options.out, manifest })
 		await store.create()

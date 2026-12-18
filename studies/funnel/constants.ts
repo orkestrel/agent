@@ -16,7 +16,7 @@ export const FUNNEL_STUDY_ENV = Object.freeze({
 } as const)
 
 /** Bounds the default CPU study timeout in milliseconds. */
-export const FUNNEL_STUDY_TIMEOUT_MS = 240000
+export const FUNNEL_STUDY_TIMEOUT_MS = 360000
 
 /** Supplies prospective filing cutoffs used with readout judges and `createLedgerBand`. */
 export const FUNNEL_STUDY_THRESHOLDS: LedgerThreshold = Object.freeze({
@@ -44,19 +44,35 @@ export const FUNNEL_STUDY_REFINE_ROWS: FunnelRowSet = Object.freeze({
 	]),
 })
 
-/** Lists the ordered scenario identifiers executed by the CPU funnel study. */
+/** Defines the fixed closed schema pre-compiled and reused across requests in `funnel-schema-mask-reuse`. */
+export const FUNNEL_STUDY_ORDER_SCHEMA = Object.freeze({
+	type: 'object',
+	properties: Object.freeze({
+		orderId: Object.freeze({ type: 'string', minLength: 1, maxLength: 16 }),
+		verified: Object.freeze({ type: 'boolean' }),
+	}),
+	required: Object.freeze(['orderId', 'verified']),
+	additionalProperties: false,
+})
+
+/** Lists the thirteen ordered scenario identifiers executed by the N-stage CPU funnel study. */
 export const FUNNEL_STUDY_SCENARIO_IDS: readonly string[] = Object.freeze([
 	'funnel-accept-fast',
+	'funnel-accept-rewrite',
 	'funnel-refine-escalation',
 	'funnel-window-stream',
+	'funnel-budget-routing',
+	'funnel-abstain-terminal',
 	'funnel-conflict-terminal',
 	'funnel-fault-terminal',
+	'ledger-refuses-funnel-provider',
 	'ledger-funnel-judge-filing',
 	'ledger-hydrate-cache-reuse',
 	'funnel-judge-window-and-fault',
+	'funnel-schema-mask-reuse',
 ])
 
-/** Declares the eight public CPU proof scenarios consumed by `@orkestrel/study` custody. */
+/** Declares the thirteen public CPU proof scenarios consumed by `@orkestrel/study` custody. */
 export const FUNNEL_STUDY_SCENARIOS: readonly StudyScenario[] = Object.freeze(
 	FUNNEL_STUDY_SCENARIO_IDS.map((id) =>
 		Object.freeze({
@@ -76,7 +92,7 @@ export const FUNNEL_STUDY_DEFINITION: StudyDefinition = Object.freeze({
 	name: FUNNEL_STUDY_NAME,
 	version: '1',
 	question:
-		'Do Funnel and FunnelJudge compose real CPU infer stages with opt-in refinement, confirmed terminal stops, and Ledger snapshot filing coherence?',
+		'Do three-stage Funnel and FunnelJudge pipelines compose real CPU infer models across rewritten accept gates, escalation, refinement, window and budget skips, terminal abstention and conflict stops, Ledger provider separation, hydrated filing reuse, and pre-compiled SchemaMask reuse?',
 	purpose: 'mechanism',
 	driver: 'funnel',
 	arms: Object.freeze(['cpu']),
@@ -103,10 +119,10 @@ export const FUNNEL_STUDY_RUBRIC: StudyRubric = Object.freeze({
 	),
 })
 
-/** Supplies conservative study allowances covering all eight CPU scenarios in one custody store. */
+/** Supplies conservative study allowances covering all thirteen CPU scenarios in one custody store. */
 export const FUNNEL_STUDY_ALLOWANCE: StudyAllowance = Object.freeze({
-	request: Object.freeze({ duration: 240000, calls: 1, tokens: 65536, bytes: 1048576 }),
-	goal: Object.freeze({ duration: 240000, calls: 64, tokens: 131072, bytes: 2097152 }),
-	trial: Object.freeze({ duration: 240000, calls: 128, tokens: 262144, bytes: 4194304 }),
-	series: Object.freeze({ duration: 240000, calls: 1024, tokens: 2097152, bytes: 16777216 }),
+	request: Object.freeze({ duration: 360000, calls: 1, tokens: 65536, bytes: 1048576 }),
+	goal: Object.freeze({ duration: 360000, calls: 64, tokens: 131072, bytes: 2097152 }),
+	trial: Object.freeze({ duration: 360000, calls: 128, tokens: 262144, bytes: 4194304 }),
+	series: Object.freeze({ duration: 360000, calls: 1024, tokens: 2097152, bytes: 16777216 }),
 })

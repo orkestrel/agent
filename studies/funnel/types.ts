@@ -38,6 +38,18 @@ export interface FunnelStudyChatFormat {
 	parse(messages: readonly unknown[], options?: unknown): unknown
 }
 
+/** Enforces a compiled JSON Schema grammar across stateless `clear()` resets. */
+export interface FunnelStudySchemaMask {
+	clear(): unknown
+	accepts(state: unknown): boolean
+}
+
+/** Represents a parsed closed order record conforming to `FUNNEL_STUDY_ORDER_SCHEMA`. */
+export interface FunnelStudyOrderRecord {
+	readonly orderId: string
+	readonly verified: boolean
+}
+
 /** Declares the subset of dynamic infer core factories consumed by the CPU funnel study. */
 export interface FunnelStudyInferCore {
 	createSerialExecutor(): FunnelStudyExecutor
@@ -65,6 +77,13 @@ export interface FunnelStudyInferCore {
 		}>,
 	): JudgeInterface
 	createQwen35Format(): FunnelStudyChatFormat
+	compileSchemaGrammar(schema: unknown): unknown
+	createSchemaMask(
+		options: Readonly<{
+			readonly grammar: unknown
+			readonly tokenizer: FunnelStudyTokenizer
+		}>,
+	): FunnelStudySchemaMask
 }
 
 /** Declares the subset of dynamic infer server factories consumed by the CPU funnel study. */
