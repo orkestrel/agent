@@ -163,7 +163,15 @@ export const FUNNEL_JUDGE_OPTION_KEYS = Object.freeze([
 	'error',
 ] as const) satisfies ReadonlyArray<keyof FunnelJudgeOptions>
 
-/** Provides the default ordered transition rows compiled for `Funnel` provider composites. */
+/**
+ * Provides the default ordered transition rows compiled for `Funnel` provider composites.
+ *
+ * @remarks
+ * Default rules intentionally route recoverable inner-stage failures (`refuse`, `unconfirmed`, and
+ * `error`) through `defer`, forwarding the original caller messages verbatim to stage `i + 1`
+ * without upstream draft or refusal priming. Single-hop `refine` handoffs stay opt-in through a
+ * custom `FunnelTable` and stage `handoff` handler.
+ */
 export const FUNNEL_ROWS: FunnelRowSet = Object.freeze({
 	before: Object.freeze([
 		Object.freeze({ id: 'skip-long', fits: false, last: false, action: 'skip', cause: 'long' }),

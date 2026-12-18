@@ -13,6 +13,18 @@ import { FunnelTable } from './FunnelTable.js'
 /**
  * Creates a `Funnel` composite implementing `ProviderInterface` over ordered escalation stages.
  *
+ * @remarks
+ * Rejects any request carrying non-empty `tools` with `FunnelError` coded `'TOOLS'`. Pairs
+ * toolless providers only; tool-calling agents and `createLedger` workflows supply a tool-capable
+ * `ProviderInterface` instead and compose `createFunnelJudge` with `createLedgerBand` on `judge`.
+ *
+ * Default `FUNNEL_ROWS` routes recoverable inner-stage failures (`error`, `refuse`, `unconfirmed`)
+ * through `defer`, delivering the caller's untouched messages without a synthetic `user` draft turn
+ * so downstream single-turn completion stages stay intact. Opt-in `refine` (requiring a custom
+ * `FunnelTable` row concluding `'refine'`, a downstream `FunnelStage.handoff`, and non-empty gate
+ * `findings`) targets downstream chat or handoff-trained stages and degrades to `defer` plus a
+ * `'handoff'` fault on error, contract violation, or window overflow.
+ *
  * @param options - Ordered stages, fallback content, optional verification gate, table, and listeners
  * @returns Composite provider exposed behind `ProviderInterface`
  *

@@ -20,6 +20,14 @@ import { isLedgerBandMargin, isLedgerQuestion, isLedgerThreshold } from './valid
 
 /**
  * Creates a conversation ledger after checking its thresholds, allocation, and tool names.
+ *
+ * @remarks
+ * Advertises `recall` together with configured `lookups` and `writes` during calibration and tool
+ * passes, so `provider` must accept tool definitions. Passing a `Funnel` composite as `provider`
+ * rejects calibration and tool-bearing passes with `FunnelError` coded `'TOOLS'`; compose
+ * multi-stage filing through `options.judge` using `createFunnelJudge` and `createLedgerBand`
+ * instead.
+ *
  * @param provider - The provider that answers requests
  * @param options - The judge, projection policy, capacity, and agent bounds
  * @returns The ledger and its owned conversation and agent

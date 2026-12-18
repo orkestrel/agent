@@ -198,7 +198,13 @@ export interface FunnelGateInterface {
 	check(input: FunnelGateInput, signal: AbortSignal): Promise<FunnelVerdict>
 }
 
-/** Carries a sanitized, untrusted upstream candidate draft forwarded into an opt-in `refine` handoff. */
+/**
+ * Carries a sanitized, untrusted upstream candidate draft forwarded into an opt-in `refine` handoff.
+ *
+ * @remarks
+ * Measure opt-in `refine` against default `defer` on a held-out evaluation slice before enabling
+ * it, because upstream refusal diagnostics can anchor downstream stages toward over-abstention.
+ */
 export interface FunnelDraft {
 	/** Holds the zero-based index of the refusing upstream stage. */
 	readonly stage: number
@@ -212,7 +218,14 @@ export interface FunnelDraft {
 	readonly findings: readonly string[]
 }
 
-/** Appends one verified untrusted user-role verification message from a `FunnelDraft`. */
+/**
+ * Appends one verified untrusted user-role verification message from a `FunnelDraft`.
+ *
+ * @remarks
+ * Under opt-in `refine`, `messages` always holds the original caller messages verbatim rather
+ * than an earlier stage's appended handoff turn, keeping refinement strictly single-hop. Any
+ * invalid output or window overflow degrades cleanly to `defer` plus a `'handoff'` fault event.
+ */
 export type FunnelHandoffHandler = (
 	messages: readonly Message[],
 	draft: FunnelDraft,
@@ -227,7 +240,14 @@ export type FunnelJudgeMeasureHandler = (state: JudgeEntry, question: JudgeQuest
 /** Evaluates whether one stage judge answer stands, needs escalation, or is refused. */
 export type FunnelBandHandler = (question: JudgeQuestion, answer: JudgeAnswer) => FunnelBandVerdict
 
-/** Configures one ordered provider stage inside `FunnelOptions`. */
+/**
+ * Configures one ordered provider stage inside `FunnelOptions`.
+ *
+ * @remarks
+ * `handoff` executes solely under an opt-in transition table that concludes `'refine'` after a
+ * `refuse` gate outcome carrying non-empty `findings`. Under default `FUNNEL_ROWS` (`defer`),
+ * `handoff` never runs and the stage receives the original caller messages intact.
+ */
 export interface FunnelStage {
 	/** Supplies the stage provider, whose `model` must contain neither `>` nor `#`. */
 	readonly provider: ProviderInterface
@@ -235,7 +255,17 @@ export interface FunnelStage {
 	readonly window?: number
 	/** Measures prompt tokens before running this stage; required when `window` is set. */
 	readonly measure?: FunnelMeasureHandler
-	/** Opts this stage in to receiving an append-only user-role draft when an earlier stage concludes `refine`. */
+	/**
+	 * Opts this stage in to receiving an append-only user-role draft when an earlier stage
+	 * concludes `refine`.
+	 *
+	 * @remarks
+	 * Inactive under default `FUNNEL_ROWS`; requires a custom `FunnelTable` with a `refine` row
+	 * and non-empty gate `findings`, remains single-hop over the original caller messages, and
+	 * degrades cleanly to `defer` with a `'handoff'` fault on validation failure or window
+	 * overflow. Benchmark `refine` against `defer` before enabling it in production, because
+	 * upstream refusal context can prime weaker or shifted stages to abstain.
+	 */
 	readonly handoff?: FunnelHandoffHandler
 	/** Bounds cumulative token usage spent on this stage through the `@orkestrel/budget` package. */
 	readonly budget?: BudgetInterface<TokenUsage>
@@ -301,7 +331,17 @@ export type FunnelEventMap = {
 	readonly fault: readonly [event: FunnelFaultEvent]
 }
 
-/** Configures a `Funnel` provider composite over ordered stages. */
+/**
+ * Configures a `Funnel` provider composite over ordered stages.
+ *
+ * @remarks
+ * Default `table` (`FUNNEL_ROWS`) escalates recoverable inner-stage outcomes (`error`, `refuse`,
+ * `unconfirmed`) with `'defer'` so downstream single-turn completion stages receive only untouched
+ * caller messages. Set an explicit `table` concluding `'refine'` together with target-stage
+ * `handoff` handlers only for downstream stages trained to consume an appended `user` draft turn.
+ * `Funnel` refuses tool-bearing requests with `FunnelError` `'TOOLS'`; tool-using workflows such
+ * as `createLedger` pair a tool-capable `ProviderInterface` with `createFunnelJudge` instead.
+ */
 export interface FunnelOptions {
 	/** Holds the ordered escalation stages from cheapest to strongest (`length >= 1`). */
 	readonly stages: readonly FunnelStage[]

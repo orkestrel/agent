@@ -1,4 +1,5 @@
 import type {
+	FunnelDraft,
 	FunnelFaultEvent,
 	FunnelRowSet,
 	FunnelStageEvent,
@@ -10,20 +11,31 @@ import type {
 import {
 	FUNNEL_ROWS,
 	Funnel,
+	LEDGER_QUESTIONS,
 	ProviderAbortError,
 	compileFunnel,
+	createAgent,
+	createAuthority,
+	createFunnelJudge,
 	createFunnelTable,
+	createLedger,
+	createLedgerBand,
 	isFunnelError,
 	isProviderAbortError,
 } from '@src/core'
 import { createTokenBudget } from '@orkestrel/budget'
 import { isContractError } from '@orkestrel/contract'
 import { captureError, createRecorder, waitForAbort } from '@orkestrel/test'
+import { createTool, createToolManager } from '@orkestrel/tool'
 import { describe, expect, it } from 'vitest'
 import {
+	LEDGER_DESK_THRESHOLDS,
 	appendAssistantFunnelDraft,
 	appendUserFunnelDraft,
+	createEmptyLedgerLookup,
+	createGuideLedgerJudge,
 	createRecordingFunnelGate,
+	createRecordingFunnelJudge,
 	createRecordingFunnelProvider,
 	createScriptedProvider,
 	drainFunnelStream,
@@ -33,6 +45,21 @@ import {
 const BASE_MESSAGES: readonly Message[] = Object.freeze([
 	{ id: 'u1', role: 'user', content: 'Summarize invoice 42.' },
 ])
+
+const OPT_IN_REFINE_ROWS: FunnelRowSet = Object.freeze({
+	before: FUNNEL_ROWS.before,
+	after: Object.freeze([
+		Object.freeze({
+			id: 'refine-inner',
+			last: false,
+			follows: true,
+			outcome: 'refuse',
+			action: 'refine',
+			cause: 'unsupported',
+		}),
+		...FUNNEL_ROWS.after,
+	]),
+})
 
 const TEST_SCHEMA = Object.freeze({
 	type: 'object',
@@ -549,5 +576,506 @@ describe('Funnel', () => {
 		if (!isProviderAbortError(lateErr)) throw new Error('expected ProviderAbortError on late abort')
 		expect(lateErr.partial.usage).toEqual({ prompt: 11, completion: 4, total: 15 })
 		expect(lateBudget.consumed).toBe(4)
+	})
+
+	it('keeps default FUNNEL_ROWS on clean defer even when a downstream stage declares handoff', async () => {
+		const stageEvents = createRecorder<readonly [event: FunnelStageEvent]>()
+		const faultEvents = createRecorder<readonly [event: FunnelFaultEvent]>()
+		const handoffRecorder =
+			createRecorder<readonly [messages: readonly Message[], draft: FunnelDraft]>()
+		const stage1Messages: Array<readonly Message[]> = []
+
+		const p0 = createScriptedProvider([{ content: 'draft-0' }], { model: 'm0' })
+		const p1 = createRecordingFunnelProvider({
+			id: 'p1',
+			model: 'm1',
+			generate: async (messages) => {
+				stage1Messages.push(messages)
+				return { content: 'p1-clean-answer' }
+			},
+		})
+
+		const funnel = new Funnel({
+			stages: [
+				{ provider: p0 },
+				{
+					provider: p1,
+					handoff: (messages, draft) => {
+						handoffRecorder.handler(messages, draft)
+						return appendUserFunnelDraft(messages, draft)
+					},
+				},
+			],
+			gate: createRecordingFunnelGate(async (input) =>
+				input.stage === 0 ? { verdict: 'refuse', findings: ['mismatch'] } : { verdict: 'accept' },
+			),
+			fallback: 'fallback',
+			on: { stage: stageEvents.handler, fault: faultEvents.handler },
+		})
+
+		const result = await funnel.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(result.content).toBe('p1-clean-answer')
+		expect(handoffRecorder.calls).toEqual([])
+		expect(stageEvents.calls[0]?.[0].action).toBe('defer')
+		expect(stage1Messages[0]).toEqual(BASE_MESSAGES)
+		expect(faultEvents.calls).toEqual([])
+	})
+
+	it('degrades invalid, throwing, or overflowing refine handoffs cleanly to original messages with a handoff fault', async () => {
+		const table = createFunnelTable(compileFunnel(OPT_IN_REFINE_ROWS))
+		const p0 = createScriptedProvider(
+			[
+				{ content: 'd0' },
+				{ content: 'd1' },
+				{ content: 'd2' },
+				{ content: 'd3' },
+				{ content: 'd4' },
+			],
+			{ model: 'm0' },
+		)
+
+		const kinds = ['throw', 'overflow', 'mutatePrefix', 'twoMessages', 'duplicateId'] as const
+
+		for (const kind of kinds) {
+			const faultEvents = createRecorder<readonly [event: FunnelFaultEvent]>()
+			const seen: Array<readonly Message[]> = []
+			const p1 = createRecordingFunnelProvider({
+				id: `p1-${kind}`,
+				model: 'm1',
+				generate: async (messages) => {
+					seen.push(messages)
+					return { content: `recovered:${kind}` }
+				},
+			})
+			const funnel = new Funnel({
+				table,
+				stages: [
+					{ provider: p0 },
+					{
+						provider: p1,
+						window: kind === 'overflow' ? 1 : 10,
+						measure: (messages) => messages.length,
+						handoff: (messages) => {
+							if (kind === 'throw') throw new Error('handoff boom')
+							if (kind === 'overflow') {
+								return [
+									...messages,
+									{ id: 'too-long', role: 'user', content: 'long appended draft' },
+								]
+							}
+							if (kind === 'mutatePrefix') {
+								return [
+									{ id: 'u1', role: 'user', content: 'Rewritten prompt.' },
+									{ id: 'h1', role: 'user', content: 'Diagnostic draft.' },
+								]
+							}
+							if (kind === 'twoMessages') {
+								return [
+									...messages,
+									{ id: 'h1', role: 'user', content: 'First' },
+									{ id: 'h2', role: 'user', content: 'Second' },
+								]
+							}
+							return [...messages, { id: 'u1', role: 'user', content: 'Duplicate id diagnostic.' }]
+						},
+					},
+				],
+				gate: createRecordingFunnelGate(async (input) =>
+					input.stage === 0
+						? { verdict: 'refuse', findings: ['needs check'] }
+						: { verdict: 'accept' },
+				),
+				fallback: 'fallback',
+				on: { fault: faultEvents.handler },
+			})
+
+			const res = await funnel.generate(BASE_MESSAGES, new AbortController().signal)
+			expect(res.content).toBe(`recovered:${kind}`)
+			expect(seen[0]).toEqual(BASE_MESSAGES)
+			expect(faultEvents.calls).toHaveLength(1)
+			expect(faultEvents.calls[0]?.[0].source).toBe('handoff')
+			expect(faultEvents.calls[0]?.[0].index).toBe(1)
+		}
+	})
+
+	it('keeps opt-in refine strictly single-hop across 3 stages without chaining prior handoffs', async () => {
+		const table = createFunnelTable(compileFunnel(OPT_IN_REFINE_ROWS))
+		const handoffInputs: Array<{
+			readonly stage: number
+			readonly messages: readonly Message[]
+			readonly draft: FunnelDraft
+		}> = []
+		const stageCalls: Array<readonly Message[]> = []
+
+		const funnel = new Funnel({
+			table,
+			stages: [
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's0',
+						model: 'm0',
+						generate: async (messages) => {
+							stageCalls.push(messages)
+							return { content: 'draft-s0' }
+						},
+					}),
+				},
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's1',
+						model: 'm1',
+						generate: async (messages) => {
+							stageCalls.push(messages)
+							return { content: 'draft-s1' }
+						},
+					}),
+					handoff: (messages, draft) => {
+						handoffInputs.push({ stage: 1, messages, draft })
+						return [
+							...messages,
+							{ id: 'diag-s0', role: 'user', content: `S0 finding: ${draft.findings.join(',')}` },
+						]
+					},
+				},
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's2',
+						model: 'm2',
+						generate: async (messages) => {
+							stageCalls.push(messages)
+							return { content: 'final-s2' }
+						},
+					}),
+					handoff: (messages, draft) => {
+						handoffInputs.push({ stage: 2, messages, draft })
+						return [
+							...messages,
+							{ id: 'diag-s1', role: 'user', content: `S1 finding: ${draft.findings.join(',')}` },
+						]
+					},
+				},
+			],
+			gate: createRecordingFunnelGate(async (input) => {
+				if (input.stage === 0) return { verdict: 'refuse', findings: ['s0-miss'] }
+				if (input.stage === 1) return { verdict: 'refuse', findings: ['s1-miss'] }
+				return { verdict: 'accept' }
+			}),
+			fallback: 'fallback',
+		})
+
+		const res = await funnel.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(res.content).toBe('final-s2')
+		expect(handoffInputs).toHaveLength(2)
+		expect(handoffInputs[0]?.messages).toEqual(BASE_MESSAGES)
+		expect(handoffInputs[0]?.draft.stage).toBe(0)
+		expect(handoffInputs[1]?.messages).toEqual(BASE_MESSAGES)
+		expect(handoffInputs[1]?.draft.stage).toBe(1)
+		expect(stageCalls[2]?.[0]).toEqual(BASE_MESSAGES[0])
+		expect(stageCalls[2]?.[1]?.id).toBe('diag-s1')
+	})
+
+	it('isolates defer answers from priming-sensitive stage 1 providers where refine triggers abstention on generate and stream', async () => {
+		const refineTable = createFunnelTable(compileFunnel(OPT_IN_REFINE_ROWS))
+		const primingSensitiveP1 = createRecordingFunnelProvider({
+			id: 'sensitive-p1',
+			model: 'm1',
+			generate: async (messages) => ({
+				content: messages.length === 1 ? 'grounded-answer' : 'primed-abstain',
+			}),
+		})
+		const gate = createRecordingFunnelGate(async (input) => {
+			if (input.stage === 0) return { verdict: 'refuse', findings: ['ungrounded'] }
+			if (input.result.content === 'grounded-answer') return { verdict: 'accept' }
+			return { verdict: 'conflict', content: 'abstained' }
+		})
+		const stages = [
+			{ provider: createScriptedProvider([{ content: 'draft' }], { model: 'm0' }) },
+			{ provider: primingSensitiveP1, handoff: appendUserFunnelDraft },
+		]
+
+		const deferFunnel = new Funnel({ stages, gate, fallback: 'fallback' })
+		const refineFunnel = new Funnel({ table: refineTable, stages, gate, fallback: 'fallback' })
+
+		const deferGen = await deferFunnel.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(deferGen.content).toBe('grounded-answer')
+
+		const deferStream = await drainFunnelStream(
+			deferFunnel.stream(BASE_MESSAGES, new AbortController().signal),
+		)
+		expect(deferStream.result.content).toBe('grounded-answer')
+		expect(deferStream.deltas.map((delta) => delta.text).join('')).toBe('grounded-answer')
+
+		const refineGen = await refineFunnel.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(refineGen.content).toBe('abstained')
+
+		const refineStream = await drainFunnelStream(
+			refineFunnel.stream(BASE_MESSAGES, new AbortController().signal),
+		)
+		expect(refineStream.result.content).toBe('abstained')
+	})
+
+	it('clears stale refine draft across a before-skipped middle stage and ignores handoff on unconfirmed or error outcomes', async () => {
+		const refineTable = createFunnelTable(compileFunnel(OPT_IN_REFINE_ROWS))
+		const stage1HandoffCalls: number[] = []
+		const stage2HandoffCalls: number[] = []
+		const stage2Seen: Array<readonly Message[]> = []
+		const skippedDraftFunnel = new Funnel({
+			table: refineTable,
+			stages: [
+				{
+					provider: createScriptedProvider([{ content: 'draft-0' }], { model: 'm0' }),
+				},
+				{
+					provider: createScriptedProvider([{ content: 'never-called' }], { model: 'm1' }),
+					window: 1,
+					measure: () => 5,
+					handoff: (messages, draft) => {
+						stage1HandoffCalls.push(draft.stage)
+						return appendUserFunnelDraft(messages, draft)
+					},
+				},
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's2-clean',
+						model: 'm2',
+						generate: async (messages) => {
+							stage2Seen.push(messages)
+							return { content: 's2-clean-answer' }
+						},
+					}),
+					handoff: (messages, draft) => {
+						stage2HandoffCalls.push(draft.stage)
+						return appendUserFunnelDraft(messages, draft)
+					},
+				},
+			],
+			gate: createRecordingFunnelGate(async (input) =>
+				input.stage === 0 ? { verdict: 'refuse', findings: ['needs-s1'] } : { verdict: 'accept' },
+			),
+			fallback: 'fallback',
+		})
+
+		const skippedRes = await skippedDraftFunnel.generate(
+			BASE_MESSAGES,
+			new AbortController().signal,
+		)
+		expect(skippedRes.content).toBe('s2-clean-answer')
+		expect(stage1HandoffCalls).toEqual([0])
+		expect(stage2HandoffCalls).toEqual([])
+		expect(stage2Seen[0]).toEqual(BASE_MESSAGES)
+
+		const unconfirmedHandoffCalls: number[] = []
+		const unconfirmedSeen: Array<readonly Message[]> = []
+		const unconfirmedFunnel = new Funnel({
+			table: refineTable,
+			stages: [
+				{ provider: createScriptedProvider([{ content: 'draft-u0' }], { model: 'm0' }) },
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's1-unconfirmed',
+						model: 'm1',
+						generate: async (messages) => {
+							unconfirmedSeen.push(messages)
+							return { content: 's1-unconfirmed-answer' }
+						},
+					}),
+					handoff: (messages, draft) => {
+						unconfirmedHandoffCalls.push(draft.stage)
+						return appendUserFunnelDraft(messages, draft)
+					},
+				},
+			],
+			gate: createRecordingFunnelGate(async (input) =>
+				input.stage === 0 ? { verdict: 'unconfirmed' } : { verdict: 'accept' },
+			),
+			fallback: 'fallback',
+		})
+
+		const unconfirmedRes = await unconfirmedFunnel.generate(
+			BASE_MESSAGES,
+			new AbortController().signal,
+		)
+		expect(unconfirmedRes.content).toBe('s1-unconfirmed-answer')
+		expect(unconfirmedHandoffCalls).toEqual([])
+		expect(unconfirmedSeen[0]).toEqual(BASE_MESSAGES)
+
+		const errorHandoffCalls: number[] = []
+		const errorSeen: Array<readonly Message[]> = []
+		const errorFunnel = new Funnel({
+			table: refineTable,
+			stages: [
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's0-boom',
+						model: 'm0',
+						generate: async () => {
+							throw new Error('stage-0-boom')
+						},
+					}),
+				},
+				{
+					provider: createRecordingFunnelProvider({
+						id: 's1-after-error',
+						model: 'm1',
+						generate: async (messages) => {
+							errorSeen.push(messages)
+							return { content: 's1-after-error-answer' }
+						},
+					}),
+					handoff: (messages, draft) => {
+						errorHandoffCalls.push(draft.stage)
+						return appendUserFunnelDraft(messages, draft)
+					},
+				},
+			],
+			fallback: 'fallback',
+		})
+
+		const errorRes = await errorFunnel.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(errorRes.content).toBe('s1-after-error-answer')
+		expect(errorHandoffCalls).toEqual([])
+		expect(errorSeen[0]).toEqual(BASE_MESSAGES)
+	})
+
+	it('enforces toolless contract through createAgent while separating createLedger calibration and lookup passes onto FunnelJudge', async () => {
+		const stage0Calls: number[] = []
+		const funnel = new Funnel({
+			stages: [
+				{
+					provider: createRecordingFunnelProvider({
+						id: 'funnel-s0',
+						model: 'm0',
+						generate: async () => {
+							stage0Calls.push(0)
+							return { content: 'stage0' }
+						},
+					}),
+				},
+				{ provider: createScriptedProvider([{ content: 'stage1' }], { model: 'm1' }) },
+			],
+			fallback: 'fallback',
+		})
+
+		const tools = createToolManager()
+		tools.add(
+			createTool({
+				name: 'echo',
+				description: 'Echoes text.',
+				parameters: { type: 'object', properties: {} },
+				execute: () => 'ok',
+			}),
+		)
+		const agent = createAgent(funnel, {
+			tools,
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+		})
+		agent.context.messages.add({ role: 'user', content: 'Run echo tool.' })
+		const agentError = await agent.generate().catch((error: unknown) => error)
+		expect(isFunnelError(agentError) && agentError.code === 'TOOLS').toBe(true)
+		expect(stage0Calls).toEqual([])
+
+		const funnelJudge = createFunnelJudge({
+			stages: [
+				{
+					judge: createRecordingFunnelJudge({
+						id: 'weak-j',
+						model: 'weak-j',
+						ask: async (request) => ({
+							model: 'weak-j',
+							answers: Object.fromEntries(
+								Object.entries(request.questions).map(([id, question]) => [
+									id,
+									question.form === 'choice'
+										? {
+												form: 'choice',
+												probabilities: {
+													fact: 0.72,
+													rule: 0.14,
+													correction: 0.04,
+													request: 0.03,
+													opinion: 0.03,
+													chatter: 0.02,
+													distractor: 0.02,
+												},
+											}
+										: { form: 'noul', noul: 0.1 },
+								]),
+							),
+						}),
+					}),
+					band: createLedgerBand({ thresholds: LEDGER_DESK_THRESHOLDS, margin: 0.1 }),
+				},
+				{ judge: createGuideLedgerJudge() },
+			],
+		})
+
+		const uncalibratedLedger = createLedger(funnel, {
+			judge: funnelJudge,
+			system: 'Answer from records.',
+			topics: [{ name: 'status', criterion: 'account status' }],
+			questions: LEDGER_QUESTIONS,
+			thresholds: LEDGER_DESK_THRESHOLDS,
+			capacity: 8192,
+			predict: 1024,
+		})
+		const calError = await uncalibratedLedger
+			.calibrate(new AbortController().signal)
+			.catch((error: unknown) => error)
+		expect(isFunnelError(calError) && calError.code === 'TOOLS').toBe(true)
+		const respError = await uncalibratedLedger
+			.respond('Check status.')
+			.catch((error: unknown) => error)
+		expect(isFunnelError(respError) && respError.code === 'TOOLS').toBe(true)
+		expect(uncalibratedLedger.conversation.messages()).toEqual([])
+		expect(stage0Calls).toEqual([])
+		uncalibratedLedger.destroy()
+
+		const pass1ToolErrors: unknown[] = []
+		const pass2Funnel = new Funnel({
+			stages: [
+				{ provider: createScriptedProvider([{ content: 'Pass 2 clean reply.' }], { model: 'm0' }) },
+			],
+			fallback: 'fallback',
+		})
+		const preGaugedLedger = createLedger(pass2Funnel, {
+			judge: funnelJudge,
+			system: 'Answer from records.',
+			topics: [{ name: 'status', criterion: 'account status' }],
+			questions: LEDGER_QUESTIONS,
+			thresholds: LEDGER_DESK_THRESHOLDS,
+			capacity: 8192,
+			predict: 1024,
+			gauge: { scale: 1, overhead: 0 },
+			lookups: [createEmptyLedgerLookup()],
+		})
+		preGaugedLedger.agent.emitter.on('error', (error) => pass1ToolErrors.push(error))
+		const recovered = await preGaugedLedger.respond('Check status.')
+		expect(recovered.passes).toHaveLength(2)
+		expect(recovered.passes[1]?.content).toBe('Pass 2 clean reply.')
+		expect(pass1ToolErrors.some((error) => isFunnelError(error) && error.code === 'TOOLS')).toBe(
+			true,
+		)
+		preGaugedLedger.destroy()
+
+		const singleProvider = createScriptedProvider(
+			[
+				{ content: '', usage: { prompt: 120, completion: 0, total: 120 } },
+				{ content: '', usage: { prompt: 40, completion: 0, total: 40 } },
+				{ content: 'Single-provider answer.' },
+			],
+			{ model: 'single-tool-model' },
+		)
+		const composedLedger = createLedger(singleProvider, {
+			judge: funnelJudge,
+			system: 'Answer from records.',
+			topics: [{ name: 'status', criterion: 'account status' }],
+			questions: LEDGER_QUESTIONS,
+			thresholds: LEDGER_DESK_THRESHOLDS,
+			capacity: 8192,
+			predict: 1024,
+		})
+		const okResult = await composedLedger.respond('Check status.')
+		expect(okResult.passes.at(-1)?.content).toBe('Single-provider answer.')
+		composedLedger.destroy()
 	})
 })

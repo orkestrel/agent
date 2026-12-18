@@ -77,6 +77,12 @@ import { isFunnelTable, isFunnelVerdict } from './validators.js'
  *   only when accepted; ungated final stages whose outcomes conclude `answer` or `fail` stream live.
  * - **Tool exclusion.** Rejects tool-bearing requests (`tools` non-empty) with `FunnelError` coded
  *   `'TOOLS'`.
+ * - **Clean `defer` default versus opt-in `refine`.** Default `FUNNEL_ROWS` uses `defer` on
+ *   recoverable inner-stage outcomes (`refuse`, `unconfirmed`, `error`), so later stages receive
+ *   only the untouched caller messages with zero upstream refusal priming. Opt-in `refine` requires
+ *   both a custom `FunnelTable` row concluding `refine` and a target stage `handoff` handler plus
+ *   non-empty gate `findings`; handoffs run single-hop against original caller messages and degrade
+ *   to clean `defer` with a `'handoff'` fault on error, contract violation, or window overflow.
  */
 export class Funnel implements ProviderInterface {
 	readonly #id: string

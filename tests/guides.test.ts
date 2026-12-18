@@ -12,6 +12,8 @@ import type {
 	AuthorityVerdict,
 	ConversationManagerInterface,
 	ConversationSnapshot,
+	FunnelDraft,
+	FunnelStageEvent,
 	JudgeAnswer,
 	JudgeInterface,
 	JudgeRequest,
@@ -135,6 +137,9 @@ await new GuideCommand({
 		createGuideOrderLookup,
 		createGuideContactWrite,
 		createMeasuredGuideProvider,
+		createRecordingFunnelGate,
+		createRecordingFunnelJudge,
+		createRecordingFunnelProvider,
 		drainFunnelStream,
 	} = await import('./setup.js')
 	const {
@@ -8534,6 +8539,158 @@ await new GuideCommand({
 			)
 			expect(judged.model).toBe(judge.model)
 			expect(judged.answers['q1']).toEqual({ form: 'noul', noul: 0.92 })
+		})
+
+		it('executes the Escalating without tools and separating Funnel from Ledger fence', async () => {
+			const prompt: readonly Message[] = [{ id: 'u1', role: 'user', content: 'Summarize status.' }]
+			const deferEvents: FunnelStageEvent[] = []
+			const deferFunnel = barrel.createFunnel({
+				stages: [
+					{ provider: createScriptedProvider([{ content: 'draft' }], { model: 'draft-0' }) },
+					{
+						provider: createRecordingFunnelProvider({
+							id: 's1',
+							model: 'single-turn-s1',
+							generate: async (messages) => ({
+								content: messages.length === 1 ? 'verified answer' : 'abstained',
+							}),
+							streamDeltas: (messages) => [
+								{
+									channel: 'content',
+									text: messages.length === 1 ? 'verified answer' : 'abstained',
+								},
+							],
+						}),
+						handoff: (messages: readonly Message[], draft: FunnelDraft): readonly Message[] => [
+							...messages,
+							{
+								id: `handoff-${draft.stage}`,
+								role: 'user',
+								content: `Check notes: ${draft.findings.join(', ')}`,
+							},
+						],
+					},
+				],
+				gate: createRecordingFunnelGate(async ({ stage, result }) =>
+					stage === 0
+						? { verdict: 'refuse', findings: ['ungrounded'] }
+						: result.content === 'verified answer'
+							? { verdict: 'accept' }
+							: { verdict: 'conflict', content: 'abstained' },
+				),
+				fallback: 'fallback',
+				on: { stage: (event) => deferEvents.push(event) },
+			})
+			const deferResult = await deferFunnel.generate(prompt, createAbort().signal)
+			expect(deferResult.content).toBe('verified answer')
+			expect(deferEvents[0]?.action).toBe('defer')
+
+			const refineTable = barrel.createFunnelTable(
+				barrel.compileFunnel({
+					before: barrel.FUNNEL_ROWS.before,
+					after: [
+						{
+							id: 'refine-refuse',
+							outcome: 'refuse',
+							last: false,
+							follows: true,
+							action: 'refine',
+							cause: 'unsupported',
+						},
+						...barrel.FUNNEL_ROWS.after,
+					],
+				}),
+			)
+			const refineFunnel = barrel.createFunnel({
+				table: refineTable,
+				stages: [
+					{ provider: createScriptedProvider([{ content: 'draft' }], { model: 'draft-0' }) },
+					{
+						provider: createRecordingFunnelProvider({
+							id: 's1',
+							model: 'single-turn-s1',
+							generate: async (messages) => ({
+								content: messages.length === 1 ? 'verified answer' : 'abstained',
+							}),
+							streamDeltas: (messages) => [
+								{
+									channel: 'content',
+									text: messages.length === 1 ? 'verified answer' : 'abstained',
+								},
+							],
+						}),
+						handoff: (messages: readonly Message[], draft: FunnelDraft): readonly Message[] => [
+							...messages,
+							{
+								id: `handoff-${draft.stage}`,
+								role: 'user',
+								content: `Check notes: ${draft.findings.join(', ')}`,
+							},
+						],
+					},
+				],
+				gate: createRecordingFunnelGate(async ({ stage, result }) =>
+					stage === 0
+						? { verdict: 'refuse', findings: ['ungrounded'] }
+						: result.content === 'verified answer'
+							? { verdict: 'accept' }
+							: { verdict: 'conflict', content: 'abstained' },
+				),
+				fallback: 'fallback',
+			})
+			const refineResult = await refineFunnel.generate(prompt, createAbort().signal)
+			expect(refineResult.content).toBe('abstained')
+
+			const blockedLedger = createLedger(deferFunnel, {
+				judge: barrel.createFunnelJudge({
+					stages: [
+						{
+							judge: createRecordingFunnelJudge({
+								id: 'draft-j',
+								model: 'j-draft',
+								ask: async (request) => ({
+									model: 'j-draft',
+									answers: Object.fromEntries(
+										Object.entries(request.questions).map(([id, question]) => [
+											id,
+											question.form === 'choice'
+												? {
+														form: 'choice',
+														probabilities: {
+															fact: 0.9,
+															rule: 0,
+															correction: 0,
+															request: 0,
+															opinion: 0,
+															chatter: 0,
+															distractor: 0,
+														},
+													}
+												: { form: 'noul', noul: 0.1 },
+										]),
+									),
+								}),
+							}),
+							band: barrel.createLedgerBand({
+								thresholds: LEDGER_DESK_THRESHOLDS,
+								margin: 0.1,
+							}),
+						},
+						{ judge: createGuideLedgerJudge() },
+					],
+				}),
+				system: 'Answer from records.',
+				topics: [{ name: 'status', criterion: 'account status' }],
+				questions: barrel.LEDGER_QUESTIONS,
+				thresholds: LEDGER_DESK_THRESHOLDS,
+				capacity: 8192,
+				predict: 1024,
+			})
+			const calibrationError = await blockedLedger
+				.calibrate(createAbort().signal)
+				.catch((error: unknown) => error)
+			expect(barrel.isFunnelError(calibrationError) && calibrationError.code === 'TOOLS').toBe(true)
+			blockedLedger.destroy()
 		})
 	})
 })

@@ -72,6 +72,10 @@ import { isFunnelBandVerdict, isFunnelTable } from './validators.js'
  *   the following stage without creating a permanent question hold; only a terminal last-stage `long`
  *   skip or stage `'QUESTION'` refusal rejects with `JudgeError` coded `'QUESTION'`, while budget
  *   exhaustion rejects with `FunnelError` coded `'EXHAUSTED'`.
+ * - **Ledger separation.** Connects cleanly to `LedgerOptions.judge` together with
+ *   `createLedgerBand`, keeping multi-stage filing separate from `LedgerOptions.provider` (which
+ *   must accept tools such as `recall`, whereas `Funnel` rejects non-empty `tools` with
+ *   `FunnelError` coded `'TOOLS'`).
  */
 export class FunnelJudge implements JudgeInterface {
 	readonly #id: string
