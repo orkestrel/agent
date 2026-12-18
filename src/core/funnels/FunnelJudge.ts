@@ -78,6 +78,7 @@ import { isFunnelBandVerdict, isFunnelTable } from './validators.js'
  *   `FunnelError` coded `'TOOLS'`).
  */
 export class FunnelJudge implements JudgeInterface {
+	static #defaultTable: FunnelTable | undefined
 	readonly #id: string
 	readonly #model: string
 	readonly #stages: ReadonlyArray<
@@ -131,11 +132,11 @@ export class FunnelJudge implements JudgeInterface {
 			resolved.table === undefined &&
 			resolved.stages.some((entry) => isRecord(entry) && entry.table === undefined)
 		const defaultTable = needsDefaultTable
-			? new FunnelTable({
+			? (FunnelJudge.#defaultTable ??= new FunnelTable({
 					...compileFunnel(FUNNEL_JUDGE_ROWS),
 					outcomes: FUNNEL_JUDGE_OUTCOMES,
 					terminal: FUNNEL_JUDGE_TERMINAL_OUTCOMES,
-				})
+				}))
 			: undefined
 		const sharedTable = resolved.table ?? defaultTable
 

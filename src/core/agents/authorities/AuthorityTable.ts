@@ -36,7 +36,7 @@ import { ruleToAuthorityDecision, scanAuthorityTable } from '../helpers.js'
  *   rule no enumerated subject meets (dead row).
  * - **Enumerated domain.** Extracts every tool `name` string mentioned in rule premises plus a
  *   synthetic witness for all other names, crosses that name set with the annotation flags read by
- *   the definition, evaluates each subject once through a local reasoner destroyed before returning,
+ *   the definition, evaluates each subject once through a shared logical reasoner,
  *   and stores frozen decisions by name and flag mask.
  * - **Zero reason calls on hot dispatch.** The `evaluate` method projects the call name and active
  *   tool annotations and returns the stored frozen decision without calling the `@orkestrel/reason`
@@ -57,6 +57,7 @@ import { ruleToAuthorityDecision, scanAuthorityTable } from '../helpers.js'
  * ```
  */
 export class AuthorityTable implements AuthorityInterface {
+	static #reason: ReturnType<typeof createReason> | undefined
 	readonly #handler: AuthorityHandler | undefined
 	readonly #flagMask: number
 	readonly #byName: ReadonlyMap<string, ReadonlyArray<AuthorityDecision | undefined>>
@@ -96,56 +97,56 @@ export class AuthorityTable implements AuthorityInterface {
 		const { names, flagMask } = this.#inspect(definition.rules)
 		this.#flagMask = flagMask
 
-		const reason = createReason({ reasoners: [createLogicalReasoner()], bail: false })
-		try {
-			const validation = reason.validate(definition)
-			if (!validation.valid) {
+		const reason = (AuthorityTable.#reason ??= createReason({
+			reasoners: [createLogicalReasoner({ trace: false })],
+			bail: false,
+			validate: false,
+		}))
+		const validation = reason.validate(definition)
+		if (!validation.valid) {
+			throw new AgentError(
+				'AUTHORITY',
+				`authority table definition is invalid: ${validation.errors.join('; ')}`,
+				{ context: { errors: validation.errors } },
+			)
+		}
+
+		const nameSet = new Set(names)
+		const witnessName =
+			Iterator.from(new Array(nameSet.size + 1).keys())
+				.map((offset) => (offset === 0 ? 'unlisted' : `unlisted-${offset}`))
+				.find((candidate) => !nameSet.has(candidate)) ?? 'unlisted'
+
+		const activeSlots = [0, 1, 2, 3, 4, 5, 6, 7].filter((slot) => (slot & ~flagMask) === 0)
+		const witnessRow = this.#evaluateRow(
+			reason,
+			definition,
+			decisionsByRule,
+			activeSlots,
+			witnessName,
+		)
+		this.#witness = witnessRow.decisions
+		const namedRows = names.map(
+			(toolName) =>
+				[
+					toolName,
+					this.#evaluateRow(reason, definition, decisionsByRule, activeSlots, toolName),
+				] as const,
+		)
+		const reached = new Set<string>([
+			...witnessRow.matched,
+			...namedRows.flatMap(([, entry]) => entry.matched),
+		])
+		for (const rule of definition.rules) {
+			if (!reached.has(rule.id)) {
 				throw new AgentError(
 					'AUTHORITY',
-					`authority table definition is invalid: ${validation.errors.join('; ')}`,
-					{ context: { errors: validation.errors } },
+					`authority table rule "${rule.id}" can never match any enumerated subject`,
+					{ context: { rule: rule.id } },
 				)
 			}
-
-			const nameSet = new Set(names)
-			const witnessName =
-				Iterator.from(new Array(nameSet.size + 1).keys())
-					.map((offset) => (offset === 0 ? 'unlisted' : `unlisted-${offset}`))
-					.find((candidate) => !nameSet.has(candidate)) ?? 'unlisted'
-
-			const activeSlots = [0, 1, 2, 3, 4, 5, 6, 7].filter((slot) => (slot & ~flagMask) === 0)
-			const witnessRow = this.#evaluateRow(
-				reason,
-				definition,
-				decisionsByRule,
-				activeSlots,
-				witnessName,
-			)
-			this.#witness = witnessRow.decisions
-			const namedRows = names.map(
-				(toolName) =>
-					[
-						toolName,
-						this.#evaluateRow(reason, definition, decisionsByRule, activeSlots, toolName),
-					] as const,
-			)
-			const reached = new Set<string>([
-				...witnessRow.matched,
-				...namedRows.flatMap(([, entry]) => entry.matched),
-			])
-			for (const rule of definition.rules) {
-				if (!reached.has(rule.id)) {
-					throw new AgentError(
-						'AUTHORITY',
-						`authority table rule "${rule.id}" can never match any enumerated subject`,
-						{ context: { rule: rule.id } },
-					)
-				}
-			}
-			this.#byName = new Map(namedRows.map(([toolName, entry]) => [toolName, entry.decisions]))
-		} finally {
-			reason.destroy()
 		}
+		this.#byName = new Map(namedRows.map(([toolName, entry]) => [toolName, entry.decisions]))
 		this.#handler = resolved.ask
 	}
 

@@ -50,6 +50,25 @@ describe('AgentRun — the run reads its own tool for a built-in name', () => {
 		).toEqual({ success: true, id: 'e1', name: 'echo', value: 'ok' })
 		expect(executed.calls).toEqual([[{}]])
 	})
+
+	it('resolves and advertises host tools cleanly without constructing a builtin manager when builtins and delegates are absent', async () => {
+		const executed = createRecorder<[Readonly<Record<string, unknown>>]>()
+		const context = createAgentContext({ tools: createToolManager() })
+		const ping = createRecordedTool('ping', executed)
+		context.tools.add(ping)
+		const run = new AgentRun({ context, conversation: createConversation(), builtins: [] })
+
+		expect(run.tool('ping')).toBe(ping)
+		expect(run.tool('load')).toBeUndefined()
+		expect(run.observe()).toBe(true)
+		expect(run.advertised.map((definition) => definition.name)).toEqual(['ping'])
+		expect(
+			await run.execute(createToolCall({ id: 'p1', name: 'ping' }), {
+				signal: new AbortController().signal,
+			}),
+		).toEqual({ success: true, id: 'p1', name: 'ping', value: 'ok' })
+		expect(executed.calls).toEqual([[{}]])
+	})
 })
 
 describe('AgentRun — observe', () => {

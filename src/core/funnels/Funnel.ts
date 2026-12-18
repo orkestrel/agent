@@ -85,6 +85,7 @@ import { isFunnelTable, isFunnelVerdict } from './validators.js'
  *   to clean `defer` with a `'handoff'` fault on error, contract violation, or window overflow.
  */
 export class Funnel implements ProviderInterface {
+	static #defaultTable: FunnelTable | undefined
 	readonly #id: string
 	readonly #model: string
 	readonly #stages: ReadonlyArray<
@@ -147,7 +148,9 @@ export class Funnel implements ProviderInterface {
 		const needsDefaultTable =
 			resolved.table === undefined &&
 			resolved.stages.some((entry) => isRecord(entry) && entry.table === undefined)
-		const defaultTable = needsDefaultTable ? new FunnelTable(compileFunnel(FUNNEL_ROWS)) : undefined
+		const defaultTable = needsDefaultTable
+			? (Funnel.#defaultTable ??= new FunnelTable(compileFunnel(FUNNEL_ROWS)))
+			: undefined
 		const sharedTable = resolved.table ?? defaultTable
 
 		const resolvedStages = resolved.stages.map((entry, index) => {

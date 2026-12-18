@@ -1078,4 +1078,30 @@ describe('Funnel', () => {
 		expect(okResult.passes.at(-1)?.content).toBe('Single-provider answer.')
 		composedLedger.destroy()
 	})
+
+	it('reuses the warm default transition table across instances while preserving custom table overrides', async () => {
+		const stages = [
+			{ provider: createScriptedProvider([{ content: '' }, { content: '' }], { model: 'm0' }) },
+			{
+				provider: createScriptedProvider([{ content: 'fallback ok' }, { content: 'fallback ok' }], {
+					model: 'm1',
+				}),
+			},
+		]
+		const gate = createRecordingFunnelGate(async (input) =>
+			input.stage === 0 ? { verdict: 'refuse' } : { verdict: 'accept' },
+		)
+		const first = new Funnel({ stages, gate, fallback: 'x' })
+		const second = new Funnel({ stages, gate, fallback: 'x' })
+		expect(first.model).toBe(second.model)
+
+		const customTable = createFunnelTable(compileFunnel(OPT_IN_REFINE_ROWS))
+		const custom = new Funnel({ stages, gate, table: customTable, fallback: 'x' })
+		expect(custom.model).not.toBe(first.model)
+
+		const firstOut = await first.generate(BASE_MESSAGES, new AbortController().signal)
+		const secondOut = await second.generate(BASE_MESSAGES, new AbortController().signal)
+		expect(firstOut.content).toBe('fallback ok')
+		expect(secondOut.content).toBe('fallback ok')
+	})
 })

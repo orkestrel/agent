@@ -129,8 +129,7 @@ export const BUILTIN_TOOLS: Readonly<
  * `renderArguments` encodes and a memo's one-line name and description may not hold, frozen.
  *
  * @remarks
- * Not global, so a `test` call keeps no state between calls; a global replace builds its own
- * global copy from `source`.
+ * Not global, so a `test` call keeps no state between calls.
  */
 export const ARGUMENT_CONTROL_PATTERN = Object.freeze(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
 

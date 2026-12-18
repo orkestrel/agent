@@ -1730,6 +1730,13 @@ describe('renderArguments — the escaped canonical arguments text', () => {
 			value: [undefined, undefined],
 		})
 	})
+
+	it('alternates plain and control-bearing arguments cleanly without regex state bleed', () => {
+		expect(renderArguments({ mode: 'r', path: 'a.txt' })).toBe('{"mode":"r","path":"a.txt"}')
+		expect(renderArguments({ path: 'a\u202Eb' })).toBe('{"path":"a\\u202eb"}')
+		expect(renderArguments({ mode: 'w', path: 'b.txt' })).toBe('{"mode":"w","path":"b.txt"}')
+		expect(renderArguments({ path: 'c\u0007d\u2028e' })).toBe('{"path":"c\\u0007d\\u2028e"}')
+	})
 })
 
 describe('agentChunkToFrame — the page projection of one chunk', () => {

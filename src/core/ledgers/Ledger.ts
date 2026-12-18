@@ -36,6 +36,7 @@ import type {
 	LedgerGauge,
 	LedgerInterface,
 	LedgerKey,
+	LedgerLookup,
 	LedgerLookupFinding,
 	LedgerMember,
 	LedgerOptions,
@@ -204,6 +205,11 @@ export class Ledger implements LedgerInterface {
 	// The built-ins and delegates the agent enables, and the workspace every run renders, checked at construction.
 	readonly #builtins: readonly AgentBuiltin[]
 	readonly #delegates: readonly AgentDelegate[]
+	readonly #builtinNames: ReadonlySet<string>
+	readonly #delegateNames: ReadonlySet<string>
+	readonly #builtinDefinitions: readonly ToolDefinition[]
+	readonly #lookupsByName: ReadonlyMap<string, LedgerLookup>
+	readonly #writesByName: ReadonlyMap<string, LedgerWrite>
 	readonly #given: string | undefined
 	readonly #classifier: Classifier
 	// Run signals captured from gated parent dispatches on `#conversation`, used to bind parent tool calls.
@@ -221,6 +227,7 @@ export class Ledger implements LedgerInterface {
 	// The calibrated definitions `#gauge` priced, set with it. Every price reads this set, so a
 	// definition a host act frees, adds, or replaces inside a request prices as added.
 	#measured: readonly ToolDefinition[] | undefined
+	#measuredDigest: string | undefined
 	// The refusal the gate kept when it last stopped a request, cleared when a pass opens.
 	#refusal: LedgerError | undefined
 
@@ -307,6 +314,10 @@ export class Ledger implements LedgerInterface {
 		this.#provider = provider
 		this.#replay = provider.replay ?? 'none'
 		this.#options = options
+		this.#lookupsByName = new Map(
+			(options.lookups ?? []).map((lookup) => [lookup.tool.name, lookup]),
+		)
+		this.#writesByName = new Map((options.writes ?? []).map((write) => [write.tool.name, write]))
 		this.#share = { ...DEFAULT_LEDGER_SHARE, ...options.share }
 		const conversations = createConversationManager()
 		this.#conversation =
@@ -370,6 +381,11 @@ export class Ledger implements LedgerInterface {
 				"agent.builtins are set and no agent.authority is; pass authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }) to allow every call, or rules with a deny fallback",
 			)
 		this.#delegates = requireDelegates(options.agent?.delegates, tools)
+		this.#builtinNames = new Set(this.#builtins)
+		this.#delegateNames = new Set(this.#delegates.map((one) => one.name))
+		this.#builtinDefinitions = Object.freeze(
+			collectBuiltinDefinitions({ builtins: this.#builtins, delegates: this.#delegates }),
+		)
 		if (this.#delegates.length > 0 && host === undefined)
 			throw new AgentError(
 				'AUTHORITY',
@@ -459,6 +475,7 @@ export class Ledger implements LedgerInterface {
 				replay: this.#replay,
 			})
 			this.#measured = calibrated
+			this.#measuredDigest = digest
 		}
 		// A lookup, write, built-in, or delegate call the authority denies, or whose ask is declined or
 		// left unanswered, stays denied for the rest of the request; a call denied for room does not.
@@ -852,6 +869,7 @@ export class Ledger implements LedgerInterface {
 				overhead: Math.max(0, priced.usage.prompt - bare.usage.prompt),
 			})
 			this.#measured = definitions
+			this.#measuredDigest = digestLedgerTools(definitions)
 			return { scale: this.#gauge.scale, overhead: this.#gauge.overhead }
 		} catch (error) {
 			signal.throwIfAborted()
@@ -1246,8 +1264,8 @@ export class Ledger implements LedgerInterface {
 		return collectToolGroups(messages).flatMap((group) =>
 			group.slice(1).flatMap((message): LedgerLookupFinding[] => {
 				const call = findToolCall(group, message)
-				const lookup = this.#options.lookups?.find((one) => one.tool.name === call?.name)
-				const write = this.#options.writes?.find((one) => one.tool.name === call?.name)
+				const lookup = call === undefined ? undefined : this.#lookupsByName.get(call.name)
+				const write = call === undefined ? undefined : this.#writesByName.get(call.name)
 				if (
 					call === undefined ||
 					(lookup === undefined && write === undefined) ||
@@ -2472,7 +2490,7 @@ export class Ledger implements LedgerInterface {
 	// message isn't stored yet, so the scan reads its result as the message the loop stores next.
 	#release(call: ToolCall, result: ToolResult): void {
 		const request = this.#current()
-		const write = this.#options.writes?.find((one) => one.tool.name === call.name)
+		const write = this.#writesByName.get(call.name)
 		if (request === undefined || write === undefined || !result.success) return
 		this.#releaseWrite(request, write, call.id, call.arguments, settleToolResult(result).content)
 	}
@@ -2519,10 +2537,7 @@ export class Ledger implements LedgerInterface {
 			],
 		)
 		for (const finding of findings)
-			if (
-				(edges.get(finding.id) ?? []).includes(id) &&
-				this.#options.lookups?.some((lookup) => lookup.tool.name === finding.name) === true
-			)
+			if ((edges.get(finding.id) ?? []).includes(id) && this.#lookupsByName.has(finding.name))
 				request.release(finding.name, finding.arguments)
 	}
 
@@ -2551,19 +2566,19 @@ export class Ledger implements LedgerInterface {
 		return this.#measured ?? this.#calibrated()
 	}
 
-	// The digest of the measured set, derived where it is read.
+	// The digest of the measured set, computed when `#measured` is stored.
 	#digest(): string | undefined {
-		return this.#measured === undefined ? undefined : digestLedgerTools(this.#measured)
+		return this.#measuredDigest
 	}
 
 	// Whether the agent enables a built-in of this name.
 	#enables(name: string): boolean {
-		return this.#builtins.some((one) => one === name)
+		return this.#builtinNames.has(name)
 	}
 
 	// Whether the agent declares a delegate of this name.
 	#delegatesTo(name: string): boolean {
-		return this.#delegates.some((one) => one.name === name)
+		return this.#delegateNames.has(name)
 	}
 
 	// Every definition a turn can advertise: the manager's, without an enabled built-in's or
@@ -2573,7 +2588,7 @@ export class Ledger implements LedgerInterface {
 			...this.#agent.context.tools
 				.definitions()
 				.filter((tool) => !this.#enables(tool.name) && !this.#delegatesTo(tool.name)),
-			...collectBuiltinDefinitions({ builtins: this.#builtins, delegates: this.#delegates }),
+			...this.#builtinDefinitions,
 		]
 	}
 
@@ -2696,9 +2711,8 @@ export class Ledger implements LedgerInterface {
 		const owned = !isAgentCaller(context.caller) || this.#signals.has(context.signal)
 		const request = owned ? this.#current() : undefined
 		request?.admit(name, args)
-		const lookup = this.#options.lookups?.find((one) => one.tool.name === name)
-		const write =
-			lookup === undefined ? this.#options.writes?.find((one) => one.tool.name === name) : undefined
+		const lookup = this.#lookupsByName.get(name)
+		const write = lookup === undefined ? this.#writesByName.get(name) : undefined
 		const entry = lookup ?? write
 		if (entry === undefined) throw new Error(`unknown lookup or write ${name}`)
 		const ran = attempt(() => entry.tool.execute(args, context))

@@ -599,4 +599,45 @@ describe('FunnelJudge', () => {
 		expect(lateErr.partial.usage).toEqual({ prompt: 16, completion: 5, total: 21 })
 		expect(lateBudget.consumed).toBe(4)
 	})
+
+	it('reuses the warm default judge table across instances while preserving custom table overrides', async () => {
+		const stages = [
+			{
+				judge: createRecordingFunnelJudge({
+					id: 'j-def-0',
+					model: 'j0',
+					ask: async () => ({ model: 'j0', answers: { q1: { form: 'noul', noul: 0.5 } } }),
+				}),
+				band: createLedgerBand({ thresholds: buildLedgerOptions().thresholds, margin: 0.1 }),
+			},
+			{
+				judge: createRecordingFunnelJudge({
+					id: 'j-def-1',
+					model: 'j1',
+					ask: async () => ({ model: 'j1', answers: { q1: { form: 'noul', noul: 0.9 } } }),
+				}),
+			},
+		]
+		const first = new FunnelJudge({ stages })
+		const second = new FunnelJudge({ stages })
+		expect(first.model).toBe(second.model)
+
+		const customTable = createFunnelTable({
+			...compileFunnel(FUNNEL_JUDGE_ROWS),
+			outcomes: FUNNEL_JUDGE_OUTCOMES,
+			terminal: ['fault', 'accept'],
+		})
+		const custom = new FunnelJudge({ stages, table: customTable })
+		expect(custom.model).not.toBe(first.model)
+
+		const req: JudgeRequest = { state: 'S', questions: { q1: NOUL_QUESTION } }
+		expect((await first.ask(req, new AbortController().signal)).answers['q1']).toEqual({
+			form: 'noul',
+			noul: 0.9,
+		})
+		expect((await second.ask(req, new AbortController().signal)).answers['q1']).toEqual({
+			form: 'noul',
+			noul: 0.9,
+		})
+	})
 })

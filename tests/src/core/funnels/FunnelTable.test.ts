@@ -226,5 +226,12 @@ describe('FunnelTable', () => {
 		expect(Object.isFrozen(callerTerminal)).toBe(false)
 		expect(Object.isFrozen(preservedCaller.outcomes)).toBe(true)
 		expect(Object.isFrozen(preservedCaller.terminal)).toBe(true)
+
+		const rebuilt = new FunnelTable(base)
+		expect(rebuilt.digest).toBe(valid.digest)
+		expect(rebuilt.evaluate({ phase: 'before', last: false, fits: false, spare: true })).toEqual({
+			action: 'skip',
+			cause: 'long',
+		})
 	})
 })

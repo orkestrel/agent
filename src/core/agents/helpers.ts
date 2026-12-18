@@ -883,7 +883,8 @@ export function denyCall(call: ToolCall, reason: string | undefined): ToolResult
 export function renderArguments(value: Readonly<Record<string, unknown>>): string | undefined {
 	const rendered = attempt(() => canonicalStringify(value))
 	if (!rendered.success || rendered.value === undefined) return undefined
-	return rendered.value.replace(new RegExp(ARGUMENT_CONTROL_PATTERN.source, 'gu'), (match) =>
+	if (!ARGUMENT_CONTROL_PATTERN.test(rendered.value)) return rendered.value
+	return rendered.value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (match) =>
 		Array.from(
 			{ length: match.length },
 			(_, index) => `\\u${match.charCodeAt(index).toString(16).padStart(4, '0')}`,
@@ -1829,8 +1830,10 @@ export function collectBuiltinDefinitions(
 			...(declared.annotations === undefined ? {} : { annotations: declared.annotations }),
 		}
 	})
-	const delegateParameters = schemaToParameters(delegateToolContract.schema)
-	const delegates = (options.delegates ?? []).filter(isAgentDelegate).map((delegate) => ({
+	const validDelegates = (options.delegates ?? []).filter(isAgentDelegate)
+	const delegateParameters =
+		validDelegates.length === 0 ? undefined : schemaToParameters(delegateToolContract.schema)
+	const delegates = validDelegates.map((delegate) => ({
 		name: delegate.name,
 		description: delegate.description,
 		...(delegateParameters === undefined ? {} : { parameters: delegateParameters }),

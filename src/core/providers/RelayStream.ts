@@ -33,9 +33,9 @@ import { stripThinking } from '../helpers.js'
  * ```
  */
 export class RelayStream implements RelayStreamInterface {
+	static readonly #encoder = new TextEncoder()
 	readonly #replay: ThinkingReplay
 	readonly #upstream = new AbortController()
-	readonly #encoder = new TextEncoder()
 	readonly #iterator: AsyncGenerator<ProviderDelta, ProviderResult>
 	readonly #signal: AbortSignal
 	readonly #listener: () => void
@@ -114,7 +114,7 @@ export class RelayStream implements RelayStreamInterface {
 
 	#write(controller: ReadableStreamDefaultController<Uint8Array>, frame: RelayFrame): void {
 		if (!relayFrameContract.is(frame)) throw new ProviderError('PROTOCOL', 'invalid relay frame')
-		controller.enqueue(this.#encoder.encode(`${JSON.stringify(frame)}\n`))
+		controller.enqueue(RelayStream.#encoder.encode(`${JSON.stringify(frame)}\n`))
 	}
 
 	#finish(controller: ReadableStreamDefaultController<Uint8Array>): void {

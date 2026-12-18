@@ -489,4 +489,41 @@ describe('AuthorityTable — differential equivalence against runtime reason and
 			engine.destroy()
 		}
 	})
+
+	it('constructs repeated distinct valid tables cleanly after earlier invalid table definitions', () => {
+		const gapped = createLogicalDefinition('bad', 'Bad', [
+			createRule(
+				'r1',
+				[createAtom('name', 'equals', 'read')],
+				buildAndConclusion('files', 'allow'),
+			),
+		])
+		const invalid = captureError(() => new AuthorityTable({ definition: gapped }))
+		expect(isAgentError(invalid) && invalid.code).toBe('AUTHORITY')
+
+		const firstDef = compileAuthority(
+			[{ id: 'read-only', name: 'read', zone: 'files', verdict: 'allow' }],
+			{ zone: 'default', verdict: 'deny' },
+		)
+		const secondDef = compileAuthority(
+			[{ id: 'ask-write', name: 'write', consequential: true, zone: 'writes', verdict: 'ask' }],
+			{ zone: 'default', verdict: 'allow' },
+		)
+		const first = new AuthorityTable({ definition: firstDef })
+		const second = new AuthorityTable({ definition: secondDef })
+
+		expect(first.evaluate({ call: { id: 'c1', name: 'read', arguments: {} } })).toEqual({
+			zone: 'files',
+			verdict: 'allow',
+		})
+		expect(
+			second.evaluate({
+				call: { id: 'c2', name: 'write', arguments: {} },
+				tool: { name: 'write', annotations: { consequential: true } },
+			}),
+		).toEqual({
+			zone: 'writes',
+			verdict: 'ask',
+		})
+	})
 })

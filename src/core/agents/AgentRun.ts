@@ -97,7 +97,7 @@ export class AgentRun implements AgentRunInterface {
 	readonly #counts = new Map<string, number>()
 	readonly #calls = new Map<ToolContext, ToolCall>()
 	readonly #handler: AgentDelegateHandler | undefined
-	readonly #tools: ToolManagerInterface
+	readonly #tools: ToolManagerInterface | undefined
 	// The view the last `observe` resolved, read by the turn and by every build until the next one.
 	#ceiling: ScopeFilter = {}
 	#shown: AgentDisclosure = { skills: [] }
@@ -172,21 +172,26 @@ export class AgentRun implements AgentRunInterface {
 		this.#builtins = new Set(resolved.enabled)
 		this.#delegates = new Set(resolved.declared.map((spec) => spec.name))
 		this.#handler = resolved.handler
-		this.#tools = createToolManager()
-		this.#tools.add(
-			resolved.enabled.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
-		)
-		this.#tools.add(
-			resolved.declared.map((spec) =>
-				createTool({
-					name: spec.name,
-					description: spec.description,
-					annotations: Object.freeze({ untrusted: true }),
-					contract: delegateToolShape,
-					execute: (args, toolContext) => this.#delegate(spec, args, toolContext),
-				}),
-			),
-		)
+		if (resolved.enabled.length === 0 && resolved.declared.length === 0) {
+			this.#tools = undefined
+		} else {
+			const tools = createToolManager()
+			tools.add(
+				resolved.enabled.map((name) => createBuiltinTool(name, (args) => this.#handle(name, args))),
+			)
+			tools.add(
+				resolved.declared.map((spec) =>
+					createTool({
+						name: spec.name,
+						description: spec.description,
+						annotations: Object.freeze({ untrusted: true }),
+						contract: delegateToolShape,
+						execute: (args, toolContext) => this.#delegate(spec, args, toolContext),
+					}),
+				),
+			)
+			this.#tools = tools
+		}
 	}
 
 	/**
@@ -422,7 +427,7 @@ export class AgentRun implements AgentRunInterface {
 	 */
 	tool(name: string): ToolInterface | undefined {
 		return this.#builtins.has(name) || this.#delegates.has(name)
-			? this.#tools.tool(name)
+			? this.#tools?.tool(name)
 			: this.#context.tools.tool(name)
 	}
 
@@ -434,8 +439,10 @@ export class AgentRun implements AgentRunInterface {
 	 * @returns The correlated result
 	 */
 	async execute(call: ToolCall, context: ToolContext): Promise<ToolResult> {
-		if (this.#builtins.has(call.name)) return this.#tools.execute(call, context)
-		if (this.#delegates.has(call.name)) {
+		if (this.#builtins.has(call.name) && this.#tools !== undefined) {
+			return this.#tools.execute(call, context)
+		}
+		if (this.#delegates.has(call.name) && this.#tools !== undefined) {
 			this.#calls.set(context, call)
 			try {
 				return await this.#tools.execute(call, context)
@@ -449,6 +456,7 @@ export class AgentRun implements AgentRunInterface {
 	// The turn's candidates: the host's definitions without a built-in or delegate name, then the
 	// run's own, without `remember` or `switch` while the ceiling's list for it names no key.
 	#candidates(ceiling: ScopeFilter): readonly ToolDefinition[] {
+		if (this.#tools === undefined) return this.#context.tools.definitions()
 		return [
 			...this.#context.tools
 				.definitions()

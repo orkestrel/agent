@@ -4394,6 +4394,118 @@ describe('Agent — the run schema is enforced', () => {
 		const [fault] = requireValue(faults.calls[0])
 		expect(isAgentError(fault) && fault.code).toBe('SCHEMA')
 	})
+
+	it('caches compiled run schemas across equivalent literals while observing in-place schema mutations', async () => {
+		const mutableSchema = {
+			type: 'object',
+			properties: { a: { type: 'number' } },
+			required: ['a'],
+			additionalProperties: false,
+		}
+		const provider = createScriptedProvider(
+			[
+				{ content: '{"a":1}' },
+				{ content: '{"a":2}' },
+				{ content: '{"a":3}' },
+				{ content: '{"a":"text"}' },
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const agent = createAgent(provider)
+		agent.context.messages.add({ role: 'user', content: 'one' })
+		expect((await agent.generate({ schema: mutableSchema })).content).toBe('{"a":1}')
+
+		agent.context.messages.add({ role: 'user', content: 'two' })
+		expect(
+			(
+				await agent.generate({
+					schema: {
+						type: 'object',
+						properties: { a: { type: 'number' } },
+						required: ['a'],
+						additionalProperties: false,
+					},
+				})
+			).content,
+		).toBe('{"a":2}')
+
+		mutableSchema.properties.a.type = 'string'
+		agent.context.messages.add({ role: 'user', content: 'three' })
+		const rejected = await agent
+			.generate({ schema: mutableSchema })
+			.catch((caught: unknown) => caught)
+		expect(isAgentError(rejected) && rejected.code).toBe('SCHEMA')
+
+		agent.context.messages.add({ role: 'user', content: 'four' })
+		expect((await agent.generate({ schema: mutableSchema })).content).toBe('{"a":"text"}')
+	})
+
+	it('evicts cached run schemas cleanly past the cap and skips caching for unreadable schemas', async () => {
+		const schemas = Array.from({ length: 66 }, (_, index) => ({
+			type: 'object',
+			properties: { [`k${index}`]: { type: 'number' } },
+			required: [`k${index}`],
+			additionalProperties: false,
+		}))
+		const replies = [
+			...Array.from({ length: 66 }, (_, index) => ({ content: `{"k${index}":1}` })),
+			{ content: '{"k0":2}' },
+			{ content: '{"k0":"bad"}' },
+			{ content: '{"a":1}' },
+			{ content: '{"a":1}' },
+			{ content: '{"a":1}' },
+		]
+		const provider = createScriptedProvider(replies, AGENT_SCRIPT_OPTIONS)
+		const agent = createAgent(provider)
+		for (let index = 0; index < schemas.length; index += 1) {
+			agent.context.messages.add({ role: 'user', content: `r-${index}` })
+			const schema = requireValue(schemas[index])
+			expect((await agent.generate({ schema })).content).toBe(`{"k${index}":1}`)
+			agent.context.messages.clear()
+		}
+
+		agent.context.messages.add({ role: 'user', content: 'recheck-ok' })
+		const firstSchema = requireValue(schemas[0])
+		expect((await agent.generate({ schema: firstSchema })).content).toBe('{"k0":2}')
+		agent.context.messages.clear()
+
+		agent.context.messages.add({ role: 'user', content: 'recheck-bad' })
+		const bad = await agent.generate({ schema: firstSchema }).catch((caught: unknown) => caught)
+		expect(isAgentError(bad) && bad.code).toBe('SCHEMA')
+		agent.context.messages.clear()
+
+		agent.context.messages.add({ role: 'user', content: 'undefined-prop' })
+		const withUndefined: Readonly<Record<string, unknown>> = {
+			type: 'object',
+			description: undefined,
+			properties: { a: { type: 'number' } },
+			required: ['a'],
+		}
+		expect((await agent.generate({ schema: withUndefined })).content).toBe('{"a":1}')
+		agent.context.messages.clear()
+
+		agent.context.messages.add({ role: 'user', content: 'throwing-getter-ignored' })
+		const throwingIgnoredSchema = Object.defineProperty({ type: 'object' }, 'broken', {
+			enumerable: true,
+			get() {
+				throw new Error('unreadable getter')
+			},
+		})
+		expect((await agent.generate({ schema: throwingIgnoredSchema })).content).toBe('{"a":1}')
+		agent.context.messages.clear()
+
+		agent.context.messages.add({ role: 'user', content: 'throwing-type-getter' })
+		const throwingTypeSchema = Object.defineProperty({}, 'type', {
+			enumerable: true,
+			get() {
+				throw new Error('unreadable type getter')
+			},
+		})
+		const getterError = await agent
+			.generate({ schema: throwingTypeSchema })
+			.catch((caught: unknown) => caught)
+		expect(isAgentError(getterError) && getterError.code).toBe('SCHEMA')
+	})
 })
 
 describe('Agent — per-run schema', () => {

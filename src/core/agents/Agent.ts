@@ -28,7 +28,7 @@ import type { ConversationInterface } from '../conversations/index.js'
 import type { Message, ThinkingReplay } from '../types.js'
 import type { AbortInterface } from '@orkestrel/abort'
 import type { BudgetInterface, MeterInterface, TokenUsage } from '@orkestrel/budget'
-import type { ContractInterface, Result } from '@orkestrel/contract'
+import type { AuditFault, ContractInterface, Result } from '@orkestrel/contract'
 import type { EmitterInterface } from '@orkestrel/emitter'
 import type { ToolCall, ToolDefinition, ToolInterface, ToolResult } from '@orkestrel/tool'
 import type { FlowPacerInterface } from '@orkestrel/workflow'
@@ -38,15 +38,20 @@ import { createTokenBudget, createTokenMeter } from '@orkestrel/budget'
 import {
 	describeFaults,
 	attempt,
+	canonicalStringify,
+	createContract,
 	refuseOptionKeys,
 	ContractError,
 	errorToMessage,
 	failure,
 	isBoolean,
+	isJSONValue,
 	isObject,
 	isRecord,
+	parseJSON,
 	pickDefined,
 	preview,
+	schemaToShape,
 	success,
 } from '@orkestrel/contract'
 import { createTimeout } from '@orkestrel/timeout'
@@ -152,6 +157,7 @@ import {
  * ```
  */
 export class Agent implements AgentInterface {
+	static readonly #schemaContracts = new Map<string, ContractInterface<unknown>>()
 	readonly #id: string
 	readonly #provider: ProviderInterface
 	readonly #replay: ThinkingReplay
@@ -776,7 +782,7 @@ export class Agent implements AgentInterface {
 				this.#emitter.emit('fault', admitted.error)
 			}
 			if (schema !== undefined && result.truncated !== true && !abort.signal.aborted) {
-				const answered = attempt(() => requireAnswer(result.content, schema))
+				const answered = attempt(() => this.#requireSchemaAnswer(result.content, schema))
 				if (!answered.success) {
 					if (this.#strict) throw answered.error
 					this.#emitter.emit('fault', answered.error)
@@ -1551,5 +1557,66 @@ export class Agent implements AgentInterface {
 		if (signals.length === 0) return undefined
 		if (signals.length === 1) return signals[0]
 		return AbortSignal.any(signals)
+	}
+
+	#resolveSchemaContract(
+		schema: Readonly<Record<string, unknown>>,
+	): ContractInterface<unknown> | undefined {
+		if (!isJSONValue(schema)) return undefined
+		const key = attempt(() => canonicalStringify(schema))
+		if (!key.success || key.value === undefined) return undefined
+		const cached = Agent.#schemaContracts.get(key.value)
+		if (cached !== undefined) {
+			Agent.#schemaContracts.delete(key.value)
+			Agent.#schemaContracts.set(key.value, cached)
+			return cached
+		}
+		const snapshot = parseJSON(key.value)
+		if (!isRecord(snapshot)) return undefined
+		const compiled = attempt(() => createContract(schemaToShape(snapshot)))
+		if (!compiled.success) {
+			throw new AgentError(
+				'SCHEMA',
+				'the run schema does not compile; pass a JSON Schema built from plain values',
+				{ cause: compiled.error },
+			)
+		}
+		if (Agent.#schemaContracts.size >= 64) {
+			for (const oldest of Agent.#schemaContracts.keys()) {
+				Agent.#schemaContracts.delete(oldest)
+				break
+			}
+		}
+		Agent.#schemaContracts.set(key.value, compiled.value)
+		return compiled.value
+	}
+
+	#requireSchemaAnswer(content: string, schema: Readonly<Record<string, unknown>>): void {
+		const contract = this.#resolveSchemaContract(schema)
+		if (contract === undefined) {
+			requireAnswer(content, schema)
+			return
+		}
+		const parsed = parseJSON(content)
+		const faults: readonly AuditFault[] =
+			parsed === undefined
+				? [
+						{
+							reason: 'type',
+							path: [],
+							expected: 'json',
+							received: preview(content),
+						},
+					]
+				: contract.is(parsed)
+					? []
+					: contract.audit(parsed)
+		if (faults.length > 0) {
+			throw new AgentError(
+				'SCHEMA',
+				`the final answer does not satisfy the run schema; pass strict: false to createAgent to take the raw content from a provider that ignores schemas\n${describeFaults(faults, contract.schema)}`,
+				{ context: { faults } },
+			)
+		}
 	}
 }

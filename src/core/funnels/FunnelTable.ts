@@ -38,7 +38,7 @@ import { isFunnelOutcome } from './validators.js'
  *   obligations `T1`–`T5` (`FunnelError` coded `'TABLE'`).
  * - **Bounded enumeration.** Evaluates all 8 `(last, fits, spare)` states in `before` and all
  *   `3 * outcomes.length` reachable `(last, follows, outcome)` states (`last` implies `!follows`) in
- *   `after` once through a local reasoner destroyed before returning.
+ *   `after` once through a shared logical reasoner.
  * - **Zero reason calls during execution.** `evaluate` projects stage facts onto the precomputed
  *   frozen slots without invoking the `@orkestrel/reason` package.
  *
@@ -52,6 +52,7 @@ import { isFunnelOutcome } from './validators.js'
  * ```
  */
 export class FunnelTable implements FunnelTableInterface {
+	static #reason: ReturnType<typeof createReason> | undefined
 	readonly #digest: string
 	readonly #outcomes: readonly FunnelOutcome[]
 	readonly #terminal: readonly FunnelOutcome[]
@@ -144,123 +145,123 @@ export class FunnelTable implements FunnelTableInterface {
 			after.rules.map((rule) => [rule.id, ruleToFunnelDecision(rule)] as const),
 		)
 
-		const reason = createReason({ reasoners: [createLogicalReasoner()], bail: false })
-		try {
-			const beforeValidation = reason.validate(before)
-			if (!beforeValidation.valid) {
-				throw new FunnelError(
-					'TABLE',
-					`funnel before definition failed validation: ${beforeValidation.errors.join('; ')}`,
-					{ context: { phase: 'before', errors: beforeValidation.errors } },
-				)
-			}
-			const afterValidation = reason.validate(after)
-			if (!afterValidation.valid) {
-				throw new FunnelError(
-					'TABLE',
-					`funnel after definition failed validation: ${afterValidation.errors.join('; ')}`,
-					{ context: { phase: 'after', errors: afterValidation.errors } },
-				)
-			}
+		const reason = (FunnelTable.#reason ??= createReason({
+			reasoners: [createLogicalReasoner({ trace: false })],
+			bail: false,
+			validate: false,
+		}))
+		const beforeValidation = reason.validate(before)
+		if (!beforeValidation.valid) {
+			throw new FunnelError(
+				'TABLE',
+				`funnel before definition failed validation: ${beforeValidation.errors.join('; ')}`,
+				{ context: { phase: 'before', errors: beforeValidation.errors } },
+			)
+		}
+		const afterValidation = reason.validate(after)
+		if (!afterValidation.valid) {
+			throw new FunnelError(
+				'TABLE',
+				`funnel after definition failed validation: ${afterValidation.errors.join('; ')}`,
+				{ context: { phase: 'after', errors: afterValidation.errors } },
+			)
+		}
 
-			const matchedBefore = new Set<string>()
-			const beforeSlots = Object.freeze(
-				[0, 1, 2, 3, 4, 5, 6, 7].map((slot) => {
-					const last = (slot & 4) !== 0
-					const fits = (slot & 2) !== 0
-					const spare = (slot & 1) !== 0
-					const subject = { last, fits, spare }
+		const matchedBefore = new Set<string>()
+		const beforeSlots = Object.freeze(
+			[0, 1, 2, 3, 4, 5, 6, 7].map((slot) => {
+				const last = (slot & 4) !== 0
+				const fits = (slot & 2) !== 0
+				const spare = (slot & 1) !== 0
+				const subject = { last, fits, spare }
+				const decision = this.#evaluateDefinition(
+					reason,
+					before,
+					beforeDecisionsByRule,
+					matchedBefore,
+					subject,
+					'before',
+				)
+				if (last && decision.action === 'skip') {
+					throw new FunnelError(
+						'TABLE',
+						'funnel before table violates termination obligation T1 by skipping on last stage',
+						{ context: { phase: 'before', subject, decision } },
+					)
+				}
+				return decision
+			}),
+		)
+		for (const rule of before.rules) {
+			if (!matchedBefore.has(rule.id)) {
+				throw new FunnelError(
+					'TABLE',
+					`funnel before rule "${rule.id}" can never match any enumerated subject`,
+					{ context: { phase: 'before', rule: rule.id } },
+				)
+			}
+		}
+
+		const positions: ReadonlyArray<readonly [last: boolean, follows: boolean]> = [
+			[false, false],
+			[false, true],
+			[true, false],
+		]
+		const matchedAfter = new Set<string>()
+		const afterSlots = Object.freeze(
+			positions.flatMap(([last, follows]) =>
+				outcomes.map((outcome) => {
+					const subject = { last, follows, outcome }
 					const decision = this.#evaluateDefinition(
 						reason,
-						before,
-						beforeDecisionsByRule,
-						matchedBefore,
+						after,
+						afterDecisionsByRule,
+						matchedAfter,
 						subject,
-						'before',
+						'after',
 					)
-					if (last && decision.action === 'skip') {
+					if (last && (decision.action === 'defer' || decision.action === 'refine')) {
 						throw new FunnelError(
 							'TABLE',
-							'funnel before table violates termination obligation T1 by skipping on last stage',
-							{ context: { phase: 'before', subject, decision } },
+							`funnel after table violates termination obligation T1 with "${decision.action}" on last stage`,
+							{ context: { phase: 'after', subject, decision } },
+						)
+					}
+					if (
+						terminalSet.has(outcome) &&
+						decision.action !== 'answer' &&
+						decision.action !== 'abstain' &&
+						decision.action !== 'fail'
+					) {
+						throw new FunnelError(
+							'TABLE',
+							`funnel after table violates termination obligation T2 on terminal outcome "${outcome}" with "${decision.action}"`,
+							{ context: { phase: 'after', subject, decision } },
+						)
+					}
+					if (decision.action === 'refine' && (!follows || outcome !== 'refuse')) {
+						throw new FunnelError(
+							'TABLE',
+							'funnel after table violates obligation T4: refine requires follows=true and outcome="refuse"',
+							{ context: { phase: 'after', subject, decision } },
 						)
 					}
 					return decision
 				}),
-			)
-			for (const rule of before.rules) {
-				if (!matchedBefore.has(rule.id)) {
-					throw new FunnelError(
-						'TABLE',
-						`funnel before rule "${rule.id}" can never match any enumerated subject`,
-						{ context: { phase: 'before', rule: rule.id } },
-					)
-				}
+			),
+		)
+		for (const rule of after.rules) {
+			if (!matchedAfter.has(rule.id)) {
+				throw new FunnelError(
+					'TABLE',
+					`funnel after rule "${rule.id}" can never match any enumerated subject`,
+					{ context: { phase: 'after', rule: rule.id } },
+				)
 			}
-
-			const positions: ReadonlyArray<readonly [last: boolean, follows: boolean]> = [
-				[false, false],
-				[false, true],
-				[true, false],
-			]
-			const matchedAfter = new Set<string>()
-			const afterSlots = Object.freeze(
-				positions.flatMap(([last, follows]) =>
-					outcomes.map((outcome) => {
-						const subject = { last, follows, outcome }
-						const decision = this.#evaluateDefinition(
-							reason,
-							after,
-							afterDecisionsByRule,
-							matchedAfter,
-							subject,
-							'after',
-						)
-						if (last && (decision.action === 'defer' || decision.action === 'refine')) {
-							throw new FunnelError(
-								'TABLE',
-								`funnel after table violates termination obligation T1 with "${decision.action}" on last stage`,
-								{ context: { phase: 'after', subject, decision } },
-							)
-						}
-						if (
-							terminalSet.has(outcome) &&
-							decision.action !== 'answer' &&
-							decision.action !== 'abstain' &&
-							decision.action !== 'fail'
-						) {
-							throw new FunnelError(
-								'TABLE',
-								`funnel after table violates termination obligation T2 on terminal outcome "${outcome}" with "${decision.action}"`,
-								{ context: { phase: 'after', subject, decision } },
-							)
-						}
-						if (decision.action === 'refine' && (!follows || outcome !== 'refuse')) {
-							throw new FunnelError(
-								'TABLE',
-								'funnel after table violates obligation T4: refine requires follows=true and outcome="refuse"',
-								{ context: { phase: 'after', subject, decision } },
-							)
-						}
-						return decision
-					}),
-				),
-			)
-			for (const rule of after.rules) {
-				if (!matchedAfter.has(rule.id)) {
-					throw new FunnelError(
-						'TABLE',
-						`funnel after rule "${rule.id}" can never match any enumerated subject`,
-						{ context: { phase: 'after', rule: rule.id } },
-					)
-				}
-			}
-
-			this.#before = beforeSlots
-			this.#after = afterSlots
-		} finally {
-			reason.destroy()
 		}
+
+		this.#before = beforeSlots
+		this.#after = afterSlots
 
 		this.#outcomes = outcomes
 		this.#terminal = terminal

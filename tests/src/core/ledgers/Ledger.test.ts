@@ -8051,6 +8051,7 @@ describe('Ledger — the per-request digest', () => {
 		await ledger.respond('Third request.')
 		expect(provider.calls.filter((call) => call.options?.think === false)).toHaveLength(6)
 		expect(ledger.gauge?.overhead).toBe(before.overhead)
+		expect(ledger.snapshot().gauge?.digest).toBeDefined()
 	})
 })
 
