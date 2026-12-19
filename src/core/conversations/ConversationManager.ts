@@ -54,6 +54,10 @@ export class ConversationManager implements ConversationManagerInterface {
 	#active: string | undefined
 	// The optional durable store backing `open` / `save`; `undefined` ⇒ registry-only (both lenient).
 	readonly #store: ConversationStoreInterface | undefined
+	readonly #saves = new Map<string, Promise<void>>()
+	readonly #opening = new Map<string, number>()
+	#clearEpoch = 0
+	readonly #drops = new Map<string, number>()
 
 	constructor(options?: ConversationManagerOptions) {
 		refuseOptionKeys(
@@ -119,7 +123,26 @@ export class ConversationManager implements ConversationManagerInterface {
 			return existing
 		}
 		if (this.#store === undefined) return undefined
-		const snapshot = await this.#store.get(id)
+		this.#opening.set(id, (this.#opening.get(id) ?? 0) + 1)
+		const clearEpoch = this.#clearEpoch
+		const dropEpoch = this.#drops.get(id) ?? 0
+		const outcome: {
+			snapshot: Awaited<ReturnType<ConversationStoreInterface['get']>>
+		} = { snapshot: undefined }
+		try {
+			outcome.snapshot = await this.#store.get(id)
+			if (this.#clearEpoch !== clearEpoch || (this.#drops.get(id) ?? 0) !== dropEpoch) {
+				return undefined
+			}
+		} finally {
+			const left = (this.#opening.get(id) ?? 1) - 1
+			if (left > 0) this.#opening.set(id, left)
+			else {
+				this.#opening.delete(id)
+				this.#drops.delete(id)
+			}
+		}
+		const snapshot = outcome.snapshot
 		// A conversation registered while the read was pending is live state; the stored snapshot
 		// is older, so it must not overwrite it.
 		const registered = this.#conversations.get(id)
@@ -145,8 +168,18 @@ export class ConversationManager implements ConversationManagerInterface {
 
 	async save(id: string): Promise<boolean> {
 		const conversation = this.#conversations.get(id)
-		if (this.#store === undefined || conversation === undefined) return false
-		await this.#store.set(conversation.snapshot())
+		const store = this.#store
+		if (store === undefined || conversation === undefined) return false
+		const snapshot = conversation.snapshot()
+		const current = (this.#saves.get(id) ?? Promise.resolve())
+			.catch(() => undefined)
+			.then(() => store.set(snapshot))
+		this.#saves.set(id, current)
+		try {
+			await current
+		} finally {
+			if (this.#saves.get(id) === current) this.#saves.delete(id)
+		}
 		return true
 	}
 
@@ -161,6 +194,8 @@ export class ConversationManager implements ConversationManagerInterface {
 	}
 
 	clear(): void {
+		this.#clearEpoch += 1
+		this.#drops.clear()
 		this.#conversations.clear()
 		// An emptied registry has no active conversation.
 		this.#active = undefined
@@ -170,7 +205,10 @@ export class ConversationManager implements ConversationManagerInterface {
 	// conversation can never stay active).
 	#drop(id: string): boolean {
 		const removed = this.#conversations.delete(id)
-		if (removed && this.#active === id) this.#active = undefined
+		if (removed) {
+			if (this.#opening.has(id)) this.#drops.set(id, (this.#drops.get(id) ?? 0) + 1)
+			if (this.#active === id) this.#active = undefined
+		}
 		return removed
 	}
 }

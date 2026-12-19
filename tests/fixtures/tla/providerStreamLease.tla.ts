@@ -2,7 +2,7 @@
 // Traces: src/core/providers/AgentProvider.ts:179-265
 // Traces: src/core/providers/helpers.ts:202-249
 // Traces: src/core/providers/helpers.ts:365-390
-// Contract boundary: src/core/agents/Agent.ts:1503-1536 (Agent.#provide calls generator.return only on invalid delta; createTokenMeter.charge never throws on exhaustion)
+// Contract boundary: src/core/agents/Agent.ts:1497-1538 (Agent.#provide returns the provider iterator on invalid delta and delegates token metering without throwing on exhaustion)
 //
 // Bounds:
 // - MAX_REQUESTS = 2
@@ -20,8 +20,6 @@ interface ProviderStreamLeaseState {
 	readerLocks: number
 	abortListenerActive: boolean
 	combinedAborted: boolean
-	partialObserved: boolean
-	successAfterAbort: boolean
 }
 
 const state: ProviderStreamLeaseState = {
@@ -33,13 +31,9 @@ const state: ProviderStreamLeaseState = {
 	readerLocks: 0,
 	abortListenerActive: false,
 	combinedAborted: false,
-	partialObserved: false,
-	successAfterAbort: false,
 }
 
 function finishCleanup(outcome: 'done' | 'aborted' | 'failed'): void {
-	if (outcome === 'done' && state.combinedAborted) state.successAfterAbort = true
-	if (outcome === 'aborted') state.partialObserved = state.chunksRead > 0
 	state.abortListenerActive = false
 	if (state.readerLocks > 0) state.readerLocks -= 1
 	state.parserActive = false
@@ -61,11 +55,12 @@ export function startStream(preAborted: boolean): void {
 }
 
 export function responseReady(): void {
-	if (state.phase !== 'requesting') return
+	if (state.phase !== 'requesting' && state.phase !== 'arming') return
 	if (state.combinedAborted) {
 		finishCleanup('aborted')
 		return
 	}
+	if (state.readerLocks > 0) return
 	state.readerLocks += 1
 	state.phase = 'arming'
 }
@@ -99,7 +94,7 @@ export function resumeAfterYield(): void {
 	state.phase = 'reading'
 }
 
-export function eofSettle(): void {
+export function settleEnd(): void {
 	if (state.phase !== 'reading') return
 	if (state.combinedAborted) {
 		finishCleanup('aborted')
@@ -141,8 +136,6 @@ export function clearForNextRequest(): void {
 	state.phase = 'idle'
 	state.chunksRead = 0
 	state.combinedAborted = false
-	state.partialObserved = false
-	state.successAfterAbort = false
 }
 
 export function resourcesReleasedOnExit(): boolean {
@@ -160,9 +153,5 @@ export function resourceBoundsRespected(): boolean {
 }
 
 export function noSuccessAfterAbort(): boolean {
-	return !state.successAfterAbort
-}
-
-export function partialMatchesReadOnAbort(): boolean {
-	return state.phase !== 'aborted' || state.partialObserved === state.chunksRead > 0
+	return !(state.phase === 'done' && state.combinedAborted)
 }

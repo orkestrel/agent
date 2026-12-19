@@ -468,6 +468,7 @@ export class Agent implements AgentInterface {
 		settled: PromiseWithResolvers<AgentResult<T>>,
 		error: unknown,
 	): void {
+		abort.abort(error)
 		timeout?.clear()
 		this.#runs.delete(abort)
 		this.#settled = 'error'

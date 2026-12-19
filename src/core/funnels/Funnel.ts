@@ -431,26 +431,83 @@ export class Funnel implements ProviderInterface {
 							{ cause: combined.reason },
 						)
 					}
-					const iterator = stage.provider.stream(stageMessages, combined, undefined, callOptions)
-					const liveStream: { result: ProviderResult | undefined; done: boolean } = {
+					const liveStream: {
+						iterator: AsyncIterator<ProviderDelta, ProviderResult> | undefined
+						result: ProviderResult | undefined
+						done: boolean
+					} = {
+						iterator: undefined,
 						result: undefined,
 						done: false,
 					}
+					const stageFailure: { caught: boolean; error: unknown } = {
+						caught: false,
+						error: undefined,
+					}
 					try {
 						try {
+							liveStream.iterator = stage.provider.stream(
+								stageMessages,
+								combined,
+								undefined,
+								callOptions,
+							)
+						} catch (error) {
+							stageFailure.caught = true
+							stageFailure.error = error
+						}
+						if (!stageFailure.caught && liveStream.iterator !== undefined) {
 							for (;;) {
-								const step = await iterator.next()
-								if (step.done) {
-									liveStream.done = true
-									liveStream.result = step.value
+								const stepped: {
+									caught: boolean
+									error: unknown
+									done: boolean
+									delta: ProviderDelta | undefined
+									value: ProviderResult | undefined
+								} = {
+									caught: false,
+									error: undefined,
+									done: false,
+									delta: undefined,
+									value: undefined,
+								}
+								try {
+									const step = await liveStream.iterator.next()
+									if (step.done) {
+										stepped.done = true
+										stepped.value = step.value
+									} else {
+										stepped.delta = step.value
+									}
+								} catch (error) {
+									stepped.caught = true
+									stepped.error = error
+								}
+								if (stepped.caught) {
+									stageFailure.caught = true
+									stageFailure.error = stepped.error
 									break
 								}
-								yield step.value
+								if (stepped.done) {
+									liveStream.done = true
+									liveStream.result = stepped.value
+									break
+								}
+								if (stepped.delta !== undefined) yield stepped.delta
 							}
-						} finally {
-							if (!liveStream.done) await iterator.return?.({ content: '' })
 						}
-					} catch (error) {
+					} finally {
+						if (liveStream.iterator !== undefined && !liveStream.done) {
+							liveStream.done = true
+							if (stageFailure.caught) {
+								await liveStream.iterator.return?.({ content: '' }).catch(() => undefined)
+							} else {
+								await liveStream.iterator.return?.({ content: '' })
+							}
+						}
+					}
+					if (stageFailure.caught) {
+						const error = stageFailure.error
 						if (combined.aborted) {
 							const partial = isProviderAbortError(error) ? error.partial : { content: '' }
 							const partialUsage =

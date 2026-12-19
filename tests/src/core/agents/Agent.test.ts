@@ -22,6 +22,8 @@ import type {
 } from '@src/core'
 import { getEventListeners } from 'node:events'
 import {
+	createAbortWaitProvider,
+	createThrowingToolManager,
 	createInterleavedThinkingProvider,
 	createPacedProvider,
 	AGENT_USAGE,
@@ -13704,5 +13706,50 @@ describe('Agent — Tier A recollect lifecycle', () => {
 				(m) => !m.content.includes(RECOLLECTION_SECTION_HEADER),
 			),
 		).toBe(true)
+	})
+})
+
+describe('Agent — delegate failure teardown', () => {
+	it('aborts an in-flight delegate signal when a sibling tool failure fails the parent run', async () => {
+		const delegateEntered = Promise.withResolvers<void>()
+		const delegateAborted = { value: false }
+		const siblingBoom = new Error('sibling tool boom')
+		const childProvider = createAbortWaitProvider(delegateEntered, delegateAborted)
+		const parentProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [
+						createToolCall({ id: 'd1', name: 'researcher', arguments: { task: 'wait' } }),
+						createToolCall({ id: 's1', name: 'boom', arguments: {} }),
+					],
+				},
+			],
+			AGENT_SCRIPT_OPTIONS,
+		)
+		const boomTool = createTool({
+			name: 'boom',
+			description: 'Fails after delegate starts',
+			parameters: CLOSED_PARAMETERS,
+			execute: async () => '',
+		})
+		const baseTools = createToolManager()
+		baseTools.add(boomTool)
+		const throwingTools = createThrowingToolManager(baseTools, delegateEntered.promise, siblingBoom)
+		const agent = createAgent(parentProvider, {
+			tools: throwingTools,
+			scope: createScope({ name: 'parent', tools: ['boom', 'researcher'] }),
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			delegates: [
+				{
+					name: 'researcher',
+					description: 'Inspect sub-problem',
+					scope: {},
+					provider: childProvider,
+				},
+			],
+		})
+		await expect(agent.generate({ prompt: { content: 'Run both' } })).rejects.toBe(siblingBoom)
+		expect(delegateAborted.value).toBe(true)
 	})
 })

@@ -11,6 +11,7 @@ import { isArray, isContractError } from '@orkestrel/contract'
 import {
 	Conversation,
 	ConversationError,
+	JudgeAbortError,
 	createConversation,
 	createConversationManager,
 	isConversationError,
@@ -983,6 +984,66 @@ describe('Conversation — the plain conversation a strategy relies on', () => {
 			true,
 			0,
 			6,
+		])
+	})
+
+	it('drops in-flight judgment answers and abort partials when a source message is removed or cleared', async () => {
+		const conversation = createConversation()
+		const first = conversation.add({ role: 'user', content: 'Confidential A.' })
+		const removeGate = Promise.withResolvers<void>()
+		const removeEntered = Promise.withResolvers<void>()
+		const removePending = conversation.judgments.resolve(
+			{
+				id: 'judge',
+				name: 'judge',
+				model: 'judge',
+				ask: async () => {
+					removeEntered.resolve()
+					await removeGate.promise
+					return { model: 'judge', answers: { q1: { form: 'noul', noul: 0.8 } } }
+				},
+			},
+			{ state: 'Confidential A.', questions: { q1: { form: 'noul' } } },
+			[first.id],
+			new AbortController().signal,
+		)
+		await removeEntered.promise
+		conversation.remove(first.id)
+		removeGate.resolve()
+		await removePending
+		expect([conversation.judgments.count, conversation.judgments.judgment('q1')]).toEqual([
+			0,
+			undefined,
+		])
+
+		const second = conversation.add({ role: 'user', content: 'Confidential B.' })
+		const abortGate = Promise.withResolvers<void>()
+		const abortEntered = Promise.withResolvers<void>()
+		const abortPending = conversation.judgments.resolve(
+			{
+				id: 'judge',
+				name: 'judge',
+				model: 'judge',
+				ask: async () => {
+					abortEntered.resolve()
+					await abortGate.promise
+					throw new JudgeAbortError({
+						model: 'judge',
+						answers: { q2: { form: 'noul', noul: 0.7 } },
+					})
+				},
+			},
+			{ state: 'Confidential B.', questions: { q2: { form: 'noul' } } },
+			[second.id],
+			new AbortController().signal,
+		)
+		await abortEntered.promise
+		conversation.clear()
+		abortGate.resolve()
+		await expect(abortPending).rejects.toBeInstanceOf(JudgeAbortError)
+		expect([conversation.judgments.count, conversation.judgments.judgment('q2')]).toEqual([
+			0,
+			undefined,
 		])
 	})
 })

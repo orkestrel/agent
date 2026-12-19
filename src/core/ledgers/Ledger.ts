@@ -221,6 +221,8 @@ export class Ledger implements LedgerInterface {
 	readonly #pending = new Map<number, ToolResult>()
 	// Each live request beside the scope it entered with, which bounds what its first pass can advertise.
 	readonly #live = new Map<LedgerRequest, ScopeInterface | undefined>()
+	// The host scope replaced when a request's plan narrows `recall` out, restored on settle if still active.
+	readonly #replaced = new Map<LedgerRequest, ScopeInterface | undefined>()
 	readonly #scans = new Set<LedgerScan>()
 	readonly #calibrations = new Set<AbortSignal>()
 	#gauge: Gauge | undefined
@@ -818,7 +820,8 @@ export class Ledger implements LedgerInterface {
 			}
 		} finally {
 			if (request.scope !== undefined && this.#agent.context.scope === request.scope)
-				this.#agent.context.apply(scope)
+				this.#agent.context.apply(this.#replaced.has(request) ? this.#replaced.get(request) : scope)
+			this.#replaced.delete(request)
 			this.#flush()
 			this.#live.delete(request)
 		}
@@ -1719,7 +1722,11 @@ export class Ledger implements LedgerInterface {
 				.map((tool) => tool.name)
 			const host = this.#agent.context.scope
 			const narrowed = host?.narrow({ tools }) ?? createScope({ name: 'ledger', tools })
-			this.#current()?.apply(narrowed)
+			const active = this.#current()
+			if (active !== undefined) {
+				if (!this.#replaced.has(active) || host !== active.scope) this.#replaced.set(active, host)
+				active.apply(narrowed)
+			}
 			this.#agent.context.apply(narrowed)
 		}
 		return { messages: this.#buildOpening(request, built, plan.shown, plan.keys).messages }

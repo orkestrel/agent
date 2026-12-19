@@ -526,6 +526,9 @@ export class Classifier implements ClassifierInterface {
 			// The judge refused the question before inference, so the same question refuses again: it is
 			// held as a refused judgment, which every later call and every hydrate reads as held.
 			if (isJudgeError(error) && error.code === 'QUESTION') {
+				if (spec.sources.some((id) => this.#options.conversation.message(id) === undefined)) {
+					return { judgments: [], attempts: [], holds: [] }
+				}
 				this.#options.conversation.judgments.add({
 					id: spec.id,
 					question: spec.question,

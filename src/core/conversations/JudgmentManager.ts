@@ -32,6 +32,9 @@ import { isJudgeEntry, isJudgeQuestion } from '../validators.js'
  */
 export class JudgmentManager implements JudgmentManagerInterface {
 	readonly #judgments: Map<string, Judgment>
+	readonly #versions = new Map<string, number>()
+	readonly #pending = new Map<string, number>()
+	#clearVersion = 0
 
 	/**
 	 * Restores records without replacing their storage times.
@@ -69,11 +72,13 @@ export class JudgmentManager implements JudgmentManagerInterface {
 	remove(id: string): boolean
 	remove(ids: readonly string[]): boolean
 	remove(ids: string | readonly string[]): boolean {
-		if (isArray(ids)) return removeEntries(ids, (id) => this.#judgments.delete(id))
-		return this.#judgments.delete(ids)
+		if (isArray(ids)) return removeEntries(ids, (id) => this.#removeOne(id))
+		return this.#removeOne(ids)
 	}
 
 	clear(): void {
+		this.#clearVersion += 1
+		this.#versions.clear()
 		this.#judgments.clear()
 	}
 
@@ -153,15 +158,55 @@ export class JudgmentManager implements JudgmentManagerInterface {
 		signal: AbortSignal,
 	): Promise<readonly Judgment[]> {
 		if (signal.aborted) throw new JudgeAbortError({ model: judge.model, answers: {} })
+		const clearVersion = this.#clearVersion
+		const keys = Object.keys(unmatched.questions)
+		const idVersions = new Map(keys.map((id) => [id, this.#versions.get(id) ?? 0]))
+		for (const id of keys) this.#pending.set(id, (this.#pending.get(id) ?? 0) + 1)
 		try {
 			const result = await judge.ask(unmatched, signal)
 			requireJudgeResult(unmatched, result)
-			return this.add(buildJudgments(unmatched, result, origins, rendered, judge.model))
+			const retained = buildJudgments(unmatched, result, origins, rendered, judge.model).filter(
+				(entry) =>
+					this.#clearVersion === clearVersion &&
+					(this.#versions.get(entry.id) ?? 0) === idVersions.get(entry.id),
+			)
+			return retained.length === 0 ? [] : this.add(retained)
 		} catch (error) {
-			if (isJudgeAbortError(error))
-				this.add(buildJudgments(unmatched, error.partial, origins, rendered, judge.model))
+			if (isJudgeAbortError(error)) {
+				const retained = buildJudgments(
+					unmatched,
+					error.partial,
+					origins,
+					rendered,
+					judge.model,
+				).filter(
+					(entry) =>
+						this.#clearVersion === clearVersion &&
+						(this.#versions.get(entry.id) ?? 0) === idVersions.get(entry.id),
+				)
+				if (retained.length > 0) this.add(retained)
+			}
 			throw error
+		} finally {
+			for (const id of keys) {
+				const remaining = (this.#pending.get(id) ?? 1) - 1
+				if (remaining > 0) this.#pending.set(id, remaining)
+				else {
+					this.#pending.delete(id)
+					if (!this.#judgments.has(id)) this.#versions.delete(id)
+				}
+			}
 		}
+	}
+
+	#removeOne(id: string): boolean {
+		const existed = this.#judgments.delete(id)
+		if (this.#pending.has(id)) {
+			this.#versions.set(id, (this.#versions.get(id) ?? 0) + 1)
+		} else {
+			this.#versions.delete(id)
+		}
+		return existed
 	}
 
 	#store(input: JudgmentInput): Judgment {
@@ -187,6 +232,7 @@ export class JudgmentManager implements JudgmentManagerInterface {
 				{ context: { question: judgment.id, faults } },
 			)
 		}
+		this.#versions.set(judgment.id, (this.#versions.get(judgment.id) ?? 0) + 1)
 		this.#judgments.set(judgment.id, judgment)
 		return judgment
 	}

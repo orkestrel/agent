@@ -37,6 +37,7 @@ import {
 	createRecordingFunnelGate,
 	createRecordingFunnelJudge,
 	createRecordingFunnelProvider,
+	createReturnFailingStream,
 	createScriptedProvider,
 	drainFunnelStream,
 	runRandomizedFunnelTrial,
@@ -1103,5 +1104,62 @@ describe('Funnel', () => {
 		const secondOut = await second.generate(BASE_MESSAGES, new AbortController().signal)
 		expect(firstOut.content).toBe('fallback ok')
 		expect(secondOut.content).toBe('fallback ok')
+	})
+
+	it('routes a synchronous stream() throw through stage error handling', async () => {
+		const faults: FunnelFaultEvent[] = []
+		const stages: FunnelStageEvent[] = []
+		const streamBoom = new Error('sync stream boom')
+		const funnel = new Funnel({
+			stages: [
+				{
+					provider: {
+						id: 'sync-throw',
+						name: 'sync-throw',
+						model: 'm0',
+						generate: async () => ({ content: 'unused' }),
+						stream: () => {
+							throw streamBoom
+						},
+					},
+				},
+			],
+			fallback: 'fallback',
+			on: {
+				fault: (event) => faults.push(event),
+				stage: (event) => stages.push(event),
+			},
+		})
+		const stream = funnel.stream(BASE_MESSAGES, new AbortController().signal)
+		await expect(stream.next()).rejects.toBe(streamBoom)
+		expect(faults.map((event) => event.source)).toEqual(['stage'])
+		expect(stages.some((event) => event.index === 0 && event.outcome === 'error')).toBe(true)
+	})
+
+	it('propagates a consumer early return() rejection without emitting a stage fault or deferring', async () => {
+		const faults: FunnelFaultEvent[] = []
+		const returnBoom = new Error('return failed')
+		const funnel = new Funnel({
+			stages: [
+				{
+					provider: {
+						id: 'live-return-fail',
+						name: 'live-return-fail',
+						model: 'm0',
+						generate: async () => ({ content: 'unused' }),
+						stream: () => createReturnFailingStream(returnBoom),
+					},
+				},
+			],
+			fallback: 'fallback',
+			on: {
+				fault: (event) => faults.push(event),
+			},
+		})
+		const stream = funnel.stream(BASE_MESSAGES, new AbortController().signal)
+		const first = await stream.next()
+		expect(first.done).toBe(false)
+		await expect(stream.return({ content: 'done-early' })).rejects.toBe(returnBoom)
+		expect(faults).toEqual([])
 	})
 })

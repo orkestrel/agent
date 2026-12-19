@@ -494,6 +494,114 @@ describe('ConversationManager — durable open / save (the optional store seam)'
 		const manager = new ConversationManager({ store })
 		expect(await manager.save('missing')).toBe(false)
 	})
+
+	it('serializes overlapping save(id) calls so an older snapshot never overwrites a newer one', async () => {
+		const memory = createInMemoryConversationStore()
+		const firstGate = Promise.withResolvers<void>()
+		const firstEntered = Promise.withResolvers<void>()
+		const writes = { count: 0 }
+		const manager = new ConversationManager({
+			store: {
+				get: memory.get.bind(memory),
+				delete: memory.delete.bind(memory),
+				set: async (snapshot) => {
+					writes.count += 1
+					if (writes.count === 1) {
+						firstEntered.resolve()
+						await firstGate.promise
+					}
+					await memory.set(snapshot)
+				},
+			},
+		})
+		const conversation = manager.add({ id: 'doc' })
+		conversation.add({ role: 'user', content: 'one' })
+		const firstSave = manager.save('doc')
+		await firstEntered.promise
+		conversation.add({ role: 'user', content: 'two' })
+		const secondSave = manager.save('doc')
+		firstGate.resolve()
+		expect(await Promise.all([firstSave, secondSave])).toEqual([true, true])
+		const stored = await memory.get('doc')
+		expect(stored?.messages.map((message) => message.content)).toEqual(['one', 'two'])
+	})
+
+	it('rejects a failing save(id) while unsticking a queued save(id) behind it', async () => {
+		const memory = createInMemoryConversationStore()
+		const firstGate = Promise.withResolvers<void>()
+		const firstEntered = Promise.withResolvers<void>()
+		const setBoom = new Error('store set boom')
+		const writes = { count: 0 }
+		const manager = new ConversationManager({
+			store: {
+				get: memory.get.bind(memory),
+				delete: memory.delete.bind(memory),
+				set: async (snapshot) => {
+					writes.count += 1
+					if (writes.count === 1) {
+						firstEntered.resolve()
+						await firstGate.promise
+						throw setBoom
+					}
+					await memory.set(snapshot)
+				},
+			},
+		})
+		const conversation = manager.add({ id: 'doc' })
+		conversation.add({ role: 'user', content: 'first' })
+		const firstSave = manager.save('doc')
+		await firstEntered.promise
+		conversation.add({ role: 'user', content: 'second' })
+		const secondSave = manager.save('doc')
+		firstGate.resolve()
+		await expect(firstSave).rejects.toBe(setBoom)
+		expect(await secondSave).toBe(true)
+		const stored = await memory.get('doc')
+		expect(stored?.messages.map((message) => message.content)).toEqual(['first', 'second'])
+	})
+
+	it('leaves a stale open(id) read unhydrated after clear() or remove(id) interleaves', async () => {
+		const clearGate = Promise.withResolvers<void>()
+		const clearEntered = Promise.withResolvers<void>()
+		const clearManager = new ConversationManager({
+			store: {
+				get: async () => {
+					clearEntered.resolve()
+					await clearGate.promise
+					return { id: 'a', messages: [{ id: 'm1', role: 'user', content: 'stale' }] }
+				},
+				set: async () => undefined,
+				delete: async () => undefined,
+			},
+		})
+		const clearOpening = clearManager.open('a')
+		await clearEntered.promise
+		clearManager.clear()
+		clearGate.resolve()
+		expect(await clearOpening).toBeUndefined()
+		expect(clearManager.conversation('a')).toBeUndefined()
+
+		const dropGate = Promise.withResolvers<void>()
+		const dropEntered = Promise.withResolvers<void>()
+		const dropManager = new ConversationManager({
+			store: {
+				get: async () => {
+					dropEntered.resolve()
+					await dropGate.promise
+					return { id: 'b', messages: [{ id: 'm2', role: 'user', content: 'stale' }] }
+				},
+				set: async () => undefined,
+				delete: async () => undefined,
+			},
+		})
+		const dropOpening = dropManager.open('b')
+		await dropEntered.promise
+		dropManager.add({ id: 'b' })
+		dropManager.remove('b')
+		dropGate.resolve()
+		expect(await dropOpening).toBeUndefined()
+		expect(dropManager.conversation('b')).toBeUndefined()
+	})
 })
 
 describe('ConversationManager — the census door refuses a member its type does not declare', () => {

@@ -73,9 +73,9 @@ export class AgentFanout implements AgentFanoutInterface {
 	}
 
 	/**
-	 * Executes one unit: refuses its tree when a job in it is malformed or exceeds its parent, spawns
-	 * its declared children unless an earlier attempt of the unit already did, then runs the
-	 * rehydrated agent and settles it under the partial policy.
+	 * Executes one unit: refuses its tree when a job in it is malformed or exceeds its parent,
+	 * rehydrates the unit through the registry, spawns its declared children unless an earlier
+	 * attempt of the unit already did, then settles the run under the partial policy.
 	 *
 	 * @remarks
 	 * The check runs on every attempt, before the unit spawns or runs, and throws synchronously. The
@@ -111,11 +111,12 @@ export class AgentFanout implements AgentFanoutInterface {
 				{ context: { findings } },
 			)
 		}
+		const handle = this.#registry.build(controller.input, controller.signal)
 		const children = controller.input.children
 		if (children !== undefined && !this.#spawned.has(controller.id)) {
 			this.#spawned = new Set([...this.#spawned, controller.id])
 			for (const child of children) void controller.spawn(child)
 		}
-		return settleAgentJob(this.#registry.build(controller.input, controller.signal), this.#partial)
+		return settleAgentJob(handle, this.#partial)
 	}
 }

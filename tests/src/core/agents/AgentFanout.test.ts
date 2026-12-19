@@ -517,4 +517,40 @@ describe('AgentFanout — a job its build would refuse (claim J.3)', () => {
 		expect(isAgentError(caught) ? caught.message : '').toContain('job.builtins: names "memo"')
 		expect([spawns.count, recorded.builds.count, main.started + other.started]).toEqual([0, 0, 0])
 	})
+
+	it('spawns no children and does not record the unit when registry.build throws synchronously', async () => {
+		const { registry } = createFanoutFixture([{ content: 'parent' }, { content: 'child' }])
+		const state = { failBuild: true }
+		const spawns = createRecorder<readonly [id: string, parent: string | undefined]>()
+		const spawnsDuringBuild: number[] = []
+		const fanout = new AgentFanout(
+			{
+				...registry,
+				build: (input, signal) => {
+					spawnsDuringBuild.push(spawns.count)
+					if (state.failBuild) {
+						state.failBuild = false
+						throw new Error('registry build boom')
+					}
+					return registry.build(input, signal)
+				},
+			},
+			{ partial: false },
+		)
+		const runner = createFlowRunner<AgentJobInput, AgentResult>({
+			handler: fanout.execute.bind(fanout),
+			retries: 1,
+			concurrency: 1,
+			on: { spawn: spawns.handler },
+		})
+		const results = await runner.execute([
+			{
+				...FANOUT_JOB,
+				children: [createAgentJob({ messages: [{ role: 'user', content: 'child' }] })],
+			},
+		])
+		expect(spawnsDuringBuild).toEqual([0, 0, 1])
+		expect(spawns.count).toBe(1)
+		expect(results.map((result) => result.content)).toEqual(['parent', 'child'])
+	})
 })

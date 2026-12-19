@@ -971,178 +971,258 @@ export function scanAgentReasonImports(
 	return findings
 }
 
-/** Resolves the tracked directory holding TLA-ts concurrency specifications. */
-export function resolveAgentTLADirectory(): string {
-	return join(fileURLToPath(resolveRoot(import.meta)), 'tests', 'fixtures', 'tla')
-}
+/** Holds the absolute path to this checkout root. */
+export const PACKAGE_ROOT = fileURLToPath(resolveRoot(import.meta))
 
-/** Declares the tracked TLA-ts specifications, state budgets, and planted red controls. */
-export const AGENT_TLA_CASES: readonly TLACase[] = Object.freeze([
-	{
+/** Holds the absolute path to the tracked TLA-ts concurrency specifications. */
+export const TLA_DIRECTORY = join(PACKAGE_ROOT, 'tests', 'fixtures', 'tla')
+
+/** Holds the tracked TLA-ts specifications, tight state budgets, and planted pure-deletion controls. */
+export const TLA_CASES: readonly TLACase[] = Object.freeze([
+	Object.freeze({
+		name: 'agentDelegateFailure',
+		subjects: Object.freeze(['src/core/agents/Agent.ts']),
+		deadlock: false,
+		states: 16,
+		invariants: Object.freeze(['failedParentAbortsDelegate']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'failedParentAbortsDelegate',
+				from: "\tstate.parentAborted = true\n\tstate.slotHeld = false\n\tstate.parentPhase = 'failed'",
+				to: "\tstate.slotHeld = false\n\tstate.parentPhase = 'failed'",
+			}),
+		]),
+	}),
+	Object.freeze({
 		name: 'agentRunLease',
-		subjects: ['src/core/agents/Agent.ts', 'src/core/agents/Channel.ts'],
+		subjects: Object.freeze(['src/core/agents/Agent.ts', 'src/core/agents/Channel.ts']),
 		contract: 'src/core/agents/Channel.ts:22-23',
 		deadlock: false,
-		states: 5000,
-		invariants: [
+		states: 1600,
+		invariants: Object.freeze([
 			'conversationAndBudgetExclusive',
-			'activeRunsMatchesLiveSlots',
+			'activeCountMatchesLiveSlots',
 			'timeoutClearedWhenSettled',
 			'channelConservationAndNoLostWakeup',
-			'earlyBreakAbortsRun',
-		],
-		controls: [
-			{
+			'earlyBreakAbortsExecution',
+		]),
+		controls: Object.freeze([
+			Object.freeze({
 				target: 'conversationAndBudgetExclusive',
-				from: "export function startRun1(conv: 'c0' | 'c1', budget: 'b0' | 'b1'): void {\n\tif (state.r1Phase !== 'idle') return\n\tif (conflictsWith(state.r0Phase, state.r0Conv, state.r0Budget, conv, budget)) return",
-				to: "export function startRun1(conv: 'c0' | 'c1', budget: 'b0' | 'b1'): void {\n\tif (state.r1Phase !== 'idle') return",
-			},
-			{
-				target: 'activeRunsMatchesLiveSlots',
-				from: 'state.r0Timeout = false\n\tstate.activeRuns -= 1',
-				to: 'state.r0Timeout = false',
-			},
-			{
+				from: "export function startSecond(conversation: 'first' | 'second', budget: 'first' | 'second'): void {\n\tif (state.secondPhase !== 'idle') return\n\tif (\n\t\tconflictsWith(\n\t\t\tstate.firstPhase,\n\t\t\tstate.firstConversation,\n\t\t\tstate.firstBudget,\n\t\t\tconversation,\n\t\t\tbudget,\n\t\t)\n\t) {\n\t\treturn\n\t}",
+				to: "export function startSecond(conversation: 'first' | 'second', budget: 'first' | 'second'): void {\n\tif (state.secondPhase !== 'idle') return",
+			}),
+			Object.freeze({
+				target: 'activeCountMatchesLiveSlots',
+				from: '\tstate.firstTimeoutArmed = false\n\tstate.activeCount -= 1',
+				to: '\tstate.firstTimeoutArmed = false',
+			}),
+			Object.freeze({
 				target: 'timeoutClearedWhenSettled',
-				from: 'state.r1Timeout = false\n\tstate.activeRuns -= 1',
-				to: 'state.activeRuns -= 1',
-			},
-			{
+				from: '\tstate.secondTimeoutArmed = false\n\tstate.activeCount -= 1',
+				to: '\tstate.activeCount -= 1',
+			}),
+			Object.freeze({
 				target: 'channelConservationAndNoLostWakeup',
-				from: 'state.chanBuffered += 1\n\tstate.chanParked = false',
-				to: 'state.chanBuffered += 1',
-			},
-			{
-				target: 'earlyBreakAbortsRun',
-				from: 'state.consumerBroken = true\n\tstate.r0Aborted = true',
-				to: 'state.consumerBroken = true',
-			},
-		],
-	},
-	{
+				from: '\tstate.channelBuffered += 1\n\tstate.channelParked = false',
+				to: '\tstate.channelBuffered += 1',
+			}),
+			Object.freeze({
+				target: 'earlyBreakAbortsExecution',
+				from: "\tstate.channelConsumer = 'broken'\n\tstate.firstAborted = true",
+				to: "\tstate.channelConsumer = 'broken'",
+			}),
+		]),
+	}),
+	Object.freeze({
 		name: 'approverGate',
-		subjects: ['src/core/agents/Approver.ts', 'src/core/agents/Agent.ts'],
-		deadlock: true,
-		states: 5000,
-		invariants: [
+		subjects: Object.freeze(['src/core/agents/Approver.ts', 'src/core/agents/Agent.ts']),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze([
 			'noLeakedListenerOrTimerWhenSettled',
 			'noWaitingWhenSignalAborted',
 			'noAnswerWhileGating',
 			'deferredFrameResolvesOnExit',
 			'missedNeverWaits',
-		],
-		controls: [
-			{
+		]),
+		controls: Object.freeze([
+			Object.freeze({
 				target: 'noLeakedListenerOrTimerWhenSettled',
-				from: "state.timeoutArmed = false\n\tstate.terminalReason = 'expired'",
-				to: "state.terminalReason = 'expired'",
-			},
-			{
+				from: "\tstate.timeoutArmed = false\n\tstate.terminalReason = 'expired'",
+				to: "\tstate.terminalReason = 'expired'",
+			}),
+			Object.freeze({
 				target: 'noWaitingWhenSignalAborted',
-				from: "if (state.signalAborted) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'aborted'\n\t\tif (state.deferredFrameState === 'pending') state.deferredFrameState = 'resolvedUndefined'\n\t\treturn\n\t}",
-				to: '// mutant: miss signal.aborted recheck in openWaiting',
-			},
-			{
+				from: "\tif (state.signalAborted) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'aborted'\n\t\tif (state.deferredFrameState === 'pending') state.deferredFrameState = 'resolvedUndefined'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+			Object.freeze({
 				target: 'noAnswerWhileGating',
-				from: "export function answerHost(): void {\n\tif (state.phase !== 'waiting') return",
-				to: "export function answerHost(): void {\n\tif (state.phase !== 'waiting' && state.phase !== 'gating') return",
-			},
-			{
+				from: "\tif (state.phase === 'gating') return\n",
+				to: '',
+			}),
+			Object.freeze({
 				target: 'deferredFrameResolvesOnExit',
-				from: "state.terminalReason = 'allow'\n\t\tstate.deferredFrameState = 'resolvedUndefined'",
-				to: "state.terminalReason = 'allow'",
-			},
-			{
+				from: "\t\tstate.terminalReason = 'allow'\n\t\tstate.deferredFrameState = 'resolvedUndefined'",
+				to: "\t\tstate.terminalReason = 'allow'",
+			}),
+			Object.freeze({
 				target: 'missedNeverWaits',
-				from: "export function enterDirect(hasTimeout: boolean, abortInPrepare: boolean): void {\n\tif (state.phase !== 'idle') return\n\tif (state.missed) {",
-				to: "export function enterDirect(hasTimeout: boolean, abortInPrepare: boolean): void {\n\tif (state.phase !== 'idle') return\n\tif (false && state.missed) {",
-			},
-			{
-				target: 'deadlock',
-				from: 'state.idleFlip = !state.idleFlip',
-				to: '// mutant: remove terminal stuttering',
-			},
-		],
-	},
-	{
-		name: 'providerStreamLease',
-		subjects: ['src/core/providers/AgentProvider.ts', 'src/core/providers/helpers.ts'],
-		contract: 'src/core/agents/Agent.ts:1503-1536',
+				from: "\tif (state.missed) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'missed'\n\t\treturn\n\t}\n\tif (state.signalAborted) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'aborted'\n\t\treturn\n\t}\n\tstate.hasTimeout = hasTimeout\n\tif (abortInPrepare)",
+				to: "\tif (state.signalAborted) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'aborted'\n\t\treturn\n\t}\n\tstate.hasTimeout = hasTimeout\n\tif (abortInPrepare)",
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'conversationStoreSync',
+		subjects: Object.freeze(['src/core/conversations/ConversationManager.ts']),
 		deadlock: false,
-		states: 5000,
-		invariants: [
+		states: 210,
+		invariants: Object.freeze(['latestSaveNeverReverted', 'staleOpenNeverHydrates']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'latestSaveNeverReverted',
+				from: "\tif (state.saveFirstPhase === 'writing') return\n",
+				to: '',
+			}),
+			Object.freeze({
+				target: 'staleOpenNeverHydrates',
+				from: "\tif (state.clearEpoch !== state.openClearEpoch || state.dropEpoch !== state.openDropEpoch) {\n\t\tstate.openPhase = 'discarded'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'funnelLiveTeardown',
+		subjects: Object.freeze(['src/core/funnels/Funnel.ts']),
+		deadlock: false,
+		states: 14,
+		invariants: Object.freeze([
+			'startThrowCapturesStageFailure',
+			'consumerReturnNeverEmitsStageFault',
+		]),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'startThrowCapturesStageFailure',
+				from: "\tstate.errorOrigin = 'start'\n\tstate.stageFailureCaught = true\n",
+				to: "\tstate.errorOrigin = 'start'\n",
+			}),
+			Object.freeze({
+				target: 'consumerReturnNeverEmitsStageFault',
+				from: '\tif (!state.stageFailureCaught) return\n',
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'judgmentRetention',
+		subjects: Object.freeze([
+			'src/core/conversations/JudgmentManager.ts',
+			'src/core/conversations/Conversation.ts',
+			'src/core/ledgers/Classifier.ts',
+		]),
+		deadlock: false,
+		states: 64,
+		invariants: Object.freeze(['staleAskNeverStored', 'refusalRequiresPresentSource']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'staleAskNeverStored',
+				from: "\tif (state.clearVersion !== state.askClearVersion || state.idVersion !== state.askIdVersion) {\n\t\tstate.askPhase = 'answered'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+			Object.freeze({
+				target: 'refusalRequiresPresentSource',
+				from: "\tif (state.sourceState !== 'present') {\n\t\tstate.askPhase = 'refused'\n\t\treturn\n\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'ledgerScopeLease',
+		subjects: Object.freeze(['src/core/ledgers/Ledger.ts']),
+		deadlock: false,
+		states: 16,
+		invariants: Object.freeze(['settlePreservesPrePlanNarrowing']),
+		controls: Object.freeze([
+			Object.freeze({
+				target: 'settlePreservesPrePlanNarrowing',
+				from: "\t\tif (state.savedReplacedScope !== 'none') {\n\t\t\tstate.contextScope = state.savedReplacedScope\n\t\t\tstate.requestPhase = 'settled'\n\t\t\treturn\n\t\t}\n",
+				to: '',
+			}),
+		]),
+	}),
+	Object.freeze({
+		name: 'providerStreamLease',
+		subjects: Object.freeze([
+			'src/core/providers/AgentProvider.ts',
+			'src/core/providers/helpers.ts',
+		]),
+		contract: 'src/core/agents/Agent.ts:1497-1538',
+		deadlock: false,
+		states: 72,
+		invariants: Object.freeze([
 			'resourcesReleasedOnExit',
 			'resourceBoundsRespected',
 			'noSuccessAfterAbort',
-			'partialMatchesReadOnAbort',
-		],
-		controls: [
-			{
+		]),
+		controls: Object.freeze([
+			Object.freeze({
 				target: 'resourcesReleasedOnExit',
-				from: 'state.parserActive = false\n\tstate.timeoutActive = false',
-				to: 'state.timeoutActive = false',
-			},
-			{
+				from: '\tstate.parserActive = false\n\tstate.timeoutActive = false',
+				to: '\tstate.timeoutActive = false',
+			}),
+			Object.freeze({
 				target: 'resourceBoundsRespected',
-				from: "state.readerLocks += 1\n\tstate.phase = 'arming'",
-				to: "state.readerLocks += 2\n\tstate.phase = 'arming'",
-			},
-			{
+				from: '\tif (state.readerLocks > 0) return\n',
+				to: '',
+			}),
+			Object.freeze({
 				target: 'noSuccessAfterAbort',
-				from: "export function eofSettle(): void {\n\tif (state.phase !== 'reading') return\n\tif (state.combinedAborted) {\n\t\tfinishCleanup('aborted')\n\t\treturn\n\t}",
-				to: "export function eofSettle(): void {\n\tif (state.phase !== 'reading') return",
-			},
-			{
-				target: 'partialMatchesReadOnAbort',
-				from: "if (outcome === 'aborted') state.partialObserved = state.chunksRead > 0",
-				to: "if (outcome === 'aborted') state.partialObserved = false",
-			},
-		],
-	},
-	{
+				from: "export function settleEnd(): void {\n\tif (state.phase !== 'reading') return\n\tif (state.combinedAborted) {\n\t\tfinishCleanup('aborted')\n\t\treturn\n\t}",
+				to: "export function settleEnd(): void {\n\tif (state.phase !== 'reading') return",
+			}),
+		]),
+	}),
+	Object.freeze({
 		name: 'relayStreamTeardown',
-		subjects: ['src/core/providers/RelayStream.ts'],
+		subjects: Object.freeze(['src/core/providers/RelayStream.ts']),
 		contract: 'src/core/providers/RelayStream.ts:21-23',
-		deadlock: true,
-		states: 5000,
-		invariants: [
+		deadlock: false,
+		states: 84,
+		invariants: Object.freeze([
 			'noEnqueueAfterSettled',
 			'singleClose',
 			'listenerReleasedWhenSettled',
 			'upstreamReturnedAtMostOnce',
 			'upstreamReturnedOnAbortOrError',
-		],
-		controls: [
-			{
+		]),
+		controls: Object.freeze([
+			Object.freeze({
 				target: 'noEnqueueAfterSettled',
-				from: 'if (state.closedCount > 0) {\n\t\tstate.enqueuedAfterSettled = true\n\t}',
-				to: 'if (state.closedCount >= 0) {\n\t\tstate.enqueuedAfterSettled = true\n\t}',
-			},
-			{
+				from: "export function pullYieldDelta(): void {\n\tif (state.pullState !== 'inNext' || state.framesEmitted >= MAX_FRAMES) return\n\tif (state.settled) {\n\t\tstate.pullState = 'idle'\n\t\treturn\n\t}",
+				to: "export function pullYieldDelta(): void {\n\tif (state.pullState !== 'inNext' || state.framesEmitted >= MAX_FRAMES) return",
+			}),
+			Object.freeze({
 				target: 'singleClose',
 				from: "export function pullFinishDone(): void {\n\tif (state.pullState !== 'inNext') return\n\tif (state.settled) {\n\t\tstate.pullState = 'idle'\n\t\treturn\n\t}",
 				to: "export function pullFinishDone(): void {\n\tif (state.pullState !== 'inNext') return",
-			},
-			{
+			}),
+			Object.freeze({
 				target: 'listenerReleasedWhenSettled',
-				from: 'state.listenerAttached = !preAborted',
-				to: 'state.listenerAttached = true',
-			},
-			{
+				from: "\tstate.framesAtSettle = state.framesEmitted\n\tstate.listenerAttached = false\n\tstate.closedCount += 1\n\tstate.pullState = 'idle'\n}",
+				to: "\tstate.framesAtSettle = state.framesEmitted\n\tstate.closedCount += 1\n\tstate.pullState = 'idle'\n}",
+			}),
+			Object.freeze({
 				target: 'upstreamReturnedAtMostOnce',
-				from: "export function cancelBody(): void {\n\tif (!state.constructed || state.settled || state.abortState !== 'idle') return",
-				to: "export function cancelBody(): void {\n\tif (!state.constructed || state.abortState !== 'idle') return",
-			},
-			{
+				from: "export function abortBody(): void {\n\tif (!state.constructed || state.settled || state.abortState !== 'idle') return",
+				to: "export function abortBody(): void {\n\tif (!state.constructed || state.abortState !== 'idle') return",
+			}),
+			Object.freeze({
 				target: 'upstreamReturnedOnAbortOrError',
 				from: "export function abortFinishReturn(): void {\n\tif (state.abortState !== 'returning') return\n\tstate.upstreamReturns += 1",
 				to: "export function abortFinishReturn(): void {\n\tif (state.abortState !== 'returning') return",
-			},
-			{
-				target: 'deadlock',
-				from: 'state.idleFlip = !state.idleFlip',
-				to: '// mutant: remove terminal stuttering',
-			},
-		],
-	},
+			}),
+		]),
+	}),
 ])

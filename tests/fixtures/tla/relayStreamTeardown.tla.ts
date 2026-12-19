@@ -1,5 +1,5 @@
-// Model: RelayStream inbound abort, body cancel, pull, and pre-aborted teardown
-// Traces: src/core/providers/RelayStream.ts:35-137
+// Model: RelayStream inbound abort, body abort, pull, and pre-aborted teardown
+// Traces: src/core/providers/RelayStream.ts:45-136
 // Contract boundary: src/core/providers/RelayStream.ts:21-23 (tests/src/core/providers/RelayStream.test.ts:126-145)
 // Contract boundary: src/core/providers/RelayStream.ts:50-61 (tests/src/core/providers/RelayStream.test.ts:307-319)
 //
@@ -17,11 +17,10 @@ interface RelayStreamTeardownState {
 	upstreamAborted: boolean
 	upstreamReturns: number
 	framesEmitted: number
+	framesAtSettle: number
 	closedCount: number
-	enqueuedAfterSettled: boolean
 	pullState: 'idle' | 'inNext' | 'inCatchReturn'
 	abortState: 'idle' | 'returning' | 'done'
-	idleFlip: boolean
 }
 
 const state: RelayStreamTeardownState = {
@@ -32,11 +31,10 @@ const state: RelayStreamTeardownState = {
 	upstreamAborted: false,
 	upstreamReturns: 0,
 	framesEmitted: 0,
+	framesAtSettle: 0,
 	closedCount: 0,
-	enqueuedAfterSettled: false,
 	pullState: 'idle',
 	abortState: 'idle',
-	idleFlip: false,
 }
 
 export function construct(preAborted: boolean): void {
@@ -60,9 +58,6 @@ export function pullYieldDelta(): void {
 		state.pullState = 'idle'
 		return
 	}
-	if (state.closedCount > 0) {
-		state.enqueuedAfterSettled = true
-	}
 	state.framesEmitted += 1
 	state.pullState = 'idle'
 }
@@ -74,6 +69,7 @@ export function pullFinishDone(): void {
 		return
 	}
 	state.settled = true
+	state.framesAtSettle = state.framesEmitted
 	state.listenerAttached = false
 	state.closedCount += 1
 	state.pullState = 'idle'
@@ -86,6 +82,7 @@ export function pullErrorOrProtocol(): void {
 		return
 	}
 	state.settled = true
+	state.framesAtSettle = state.framesEmitted
 	state.listenerAttached = false
 	state.closedCount += 1
 	state.upstreamAborted = true
@@ -101,13 +98,15 @@ export function pullCatchFinishReturn(): void {
 export function inboundAbort(): void {
 	if (!state.constructed || state.settled || state.preAborted || state.abortState !== 'idle') return
 	state.settled = true
+	state.framesAtSettle = state.framesEmitted
 	state.upstreamAborted = true
 	state.abortState = 'returning'
 }
 
-export function cancelBody(): void {
+export function abortBody(): void {
 	if (!state.constructed || state.settled || state.abortState !== 'idle') return
 	state.settled = true
+	state.framesAtSettle = state.framesEmitted
 	state.upstreamAborted = true
 	state.abortState = 'returning'
 }
@@ -130,21 +129,11 @@ export function discardPreAborted(): void {
 		return
 	}
 	state.settled = true
-}
-
-export function terminalStutter(): void {
-	if (
-		state.constructed &&
-		state.settled &&
-		state.pullState === 'idle' &&
-		state.abortState !== 'returning'
-	) {
-		state.idleFlip = !state.idleFlip
-	}
+	state.framesAtSettle = state.framesEmitted
 }
 
 export function noEnqueueAfterSettled(): boolean {
-	return !state.enqueuedAfterSettled
+	return !state.settled || state.framesEmitted === state.framesAtSettle
 }
 
 export function singleClose(): boolean {

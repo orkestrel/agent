@@ -2,6 +2,9 @@ import {
 	AGENT_AUTHORITY,
 	answerLedgerKey,
 	buildCategoryAnswer,
+	createAbortWaitProvider,
+	createReturnFailingStream,
+	createThrowingToolManager,
 	createFailingJudge,
 	createOnceFailingJudge,
 	LEDGER_ONCE_FAILURES,
@@ -61,6 +64,7 @@ import {
 } from './setup.js'
 import type { LedgerInterface, LedgerProjection, Message, ProviderResult } from '@src/core'
 import type { ToolDefinition } from '@orkestrel/tool'
+import { createToolManager } from '@orkestrel/tool'
 import { createTokenBudget } from '@orkestrel/budget'
 import { objectShape } from '@orkestrel/contract'
 import { createApprover } from '@src/core'
@@ -5199,5 +5203,51 @@ describe('disclosure, durable, option doors, guide wire, and matrix setup helper
 			})(),
 		).toBeGreaterThanOrEqual(0)
 		expect(buildAuthorityTableCases).toBeTypeOf('function')
+	})
+})
+
+describe('L5 teardown helpers', () => {
+	it('aborts createAbortWaitProvider on both live and pre-aborted signals', async () => {
+		const liveEntered = Promise.withResolvers<void>()
+		const liveAborted = { value: false }
+		const liveController = new AbortController()
+		const liveReason = new Error('live stop')
+		const liveProvider = createAbortWaitProvider(liveEntered, liveAborted)
+		const livePending = liveProvider.generate([], liveController.signal)
+		await liveEntered.promise
+		liveController.abort(liveReason)
+		await expect(livePending).rejects.toBe(liveReason)
+		expect(liveAborted.value).toBe(true)
+
+		const preEntered = Promise.withResolvers<void>()
+		const preAborted = { value: false }
+		const preController = new AbortController()
+		const preReason = new Error('already stopped')
+		preController.abort(preReason)
+		const preProvider = createAbortWaitProvider(preEntered, preAborted)
+		await expect(preProvider.generate([], preController.signal)).rejects.toBe(preReason)
+		await expect(preProvider.stream([], preController.signal).next()).rejects.toBe(preReason)
+		expect(preAborted.value).toBe(true)
+	})
+
+	it('delegates ToolManager surface in createThrowingToolManager and throws on execute', async () => {
+		const base = createToolManager()
+		const gate = Promise.withResolvers<void>()
+		const boom = new Error('tool boom')
+		const manager = createThrowingToolManager(base, gate.promise, boom)
+		expect(manager.count).toBe(0)
+		expect(manager.emitter).toBe(base.emitter)
+		const pending = manager.execute({ id: 'c1', name: 'missing', arguments: {} })
+		gate.resolve()
+		await expect(pending).rejects.toBe(boom)
+		manager.destroy()
+	})
+
+	it('yields one delta and rejects on early return() in createReturnFailingStream', async () => {
+		const boom = new Error('return boom')
+		const stream = createReturnFailingStream(boom)
+		const first = await stream.next()
+		expect(first).toEqual({ done: false, value: { channel: 'content', text: 'first' } })
+		await expect(stream.return({ content: 'early' })).rejects.toBe(boom)
 	})
 })

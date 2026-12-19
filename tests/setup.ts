@@ -20031,3 +20031,91 @@ export function createEmptyGuideWireContext(): GuideWireContext {
 		split: () => ({}),
 	}
 }
+
+/** Creates a provider that signals entry and waits until its AbortSignal aborts. */
+export function createAbortWaitProvider(
+	entered: PromiseWithResolvers<void>,
+	aborted: { value: boolean },
+): ProviderInterface {
+	return {
+		id: 'child-wait',
+		name: 'child-wait',
+		model: 'child-model',
+		generate: async (_messages, signal) => {
+			entered.resolve()
+			if (signal.aborted) {
+				aborted.value = true
+				throw signal.reason
+			}
+			return await new Promise<ProviderResult>((_resolve, reject) => {
+				signal.addEventListener(
+					'abort',
+					() => {
+						aborted.value = true
+						reject(signal.reason)
+					},
+					{ once: true },
+				)
+			})
+		},
+		stream: async function* (_messages, signal) {
+			entered.resolve()
+			if (signal.aborted) {
+				aborted.value = true
+				throw signal.reason
+			}
+			yield await new Promise<ProviderDelta>((_resolve, reject) => {
+				signal.addEventListener(
+					'abort',
+					() => {
+						aborted.value = true
+						reject(signal.reason)
+					},
+					{ once: true },
+				)
+			})
+			return { content: '' }
+		},
+	}
+}
+
+/** Creates a tool manager facade whose `execute` waits on `gate` and then throws `error`. */
+export function createThrowingToolManager(
+	base: ToolManagerInterface,
+	gate: Promise<void>,
+	error: Error,
+): ToolManagerInterface {
+	return {
+		get count() {
+			return base.count
+		},
+		get emitter() {
+			return base.emitter
+		},
+		tool: base.tool.bind(base),
+		tools: base.tools.bind(base),
+		definitions: base.definitions.bind(base),
+		add: base.add.bind(base),
+		remove: base.remove.bind(base),
+		clear: base.clear.bind(base),
+		destroy: base.destroy.bind(base),
+		execute: async () => {
+			await gate
+			throw error
+		},
+	}
+}
+
+/** Creates an async generator that yields one content delta and rejects with `error` on `return()`. */
+export async function* createReturnFailingStream(
+	error: Error,
+): AsyncGenerator<ProviderDelta, ProviderResult> {
+	const state = { completed: false }
+	try {
+		yield { channel: 'content', text: 'first' }
+		state.completed = true
+		return { content: 'unused' }
+	} finally {
+		if (!state.completed) await Promise.reject(error)
+	}
+}

@@ -641,4 +641,92 @@ describe('JudgmentManager — frozen records', () => {
 		expect(records[2]).toBe(manager.judgment('severity'))
 		expect(records.every((record) => Object.isFrozen(record))).toBe(true)
 	})
+
+	it('drops resolved answers when remove or clear runs while ask is in flight', async () => {
+		const removeGate = Promise.withResolvers<void>()
+		const removeEntered = Promise.withResolvers<void>()
+		const manager = new JudgmentManager()
+		const removePending = manager.resolve(
+			{
+				id: 'judge',
+				name: 'judge',
+				model: 'judge',
+				ask: async () => {
+					removeEntered.resolve()
+					await removeGate.promise
+					return {
+						model: 'judge',
+						answers: { refund: { form: 'noul', noul: 0.9 } },
+					}
+				},
+			},
+			{ state: 'text', questions: { refund: { form: 'noul' } } },
+			['m1'],
+			new AbortController().signal,
+		)
+		await removeEntered.promise
+		manager.remove('refund')
+		removeGate.resolve()
+		await removePending
+		expect(manager.judgment('refund')).toBeUndefined()
+
+		const clearGate = Promise.withResolvers<void>()
+		const clearEntered = Promise.withResolvers<void>()
+		const clearPending = manager.resolve(
+			{
+				id: 'judge',
+				name: 'judge',
+				model: 'judge',
+				ask: async () => {
+					clearEntered.resolve()
+					await clearGate.promise
+					return {
+						model: 'judge',
+						answers: { refund: { form: 'noul', noul: 0.9 } },
+					}
+				},
+			},
+			{ state: 'text', questions: { refund: { form: 'noul' } } },
+			['m1'],
+			new AbortController().signal,
+		)
+		await clearEntered.promise
+		manager.clear()
+		clearGate.resolve()
+		await clearPending
+		expect(manager.judgment('refund')).toBeUndefined()
+	})
+
+	it('preserves a newer add written while resolve is in flight', async () => {
+		const gate = Promise.withResolvers<void>()
+		const entered = Promise.withResolvers<void>()
+		const manager = new JudgmentManager()
+		const pending = manager.resolve(
+			{
+				id: 'judge',
+				name: 'judge',
+				model: 'judge',
+				ask: async () => {
+					entered.resolve()
+					await gate.promise
+					return {
+						model: 'judge',
+						answers: { refund: { form: 'noul', noul: 0.9 } },
+					}
+				},
+			},
+			{ state: 'text', questions: { refund: { form: 'noul' } } },
+			['m1'],
+			new AbortController().signal,
+		)
+		await entered.promise
+		manager.add({
+			...JUDGMENT_INPUT,
+			id: 'refund',
+			answer: { form: 'noul', noul: 0.1 },
+		})
+		gate.resolve()
+		await pending
+		expect(manager.judgment('refund')?.answer).toEqual({ form: 'noul', noul: 0.1 })
+	})
 })

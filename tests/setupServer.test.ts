@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cpus } from 'node:os'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
@@ -11,7 +11,9 @@ import { describe, expect, it } from 'vitest'
 import { seedLedgerPrefix } from './setup.js'
 import {
 	AGENT_FORBIDDEN_DEPENDENCIES,
-	AGENT_TLA_CASES,
+	PACKAGE_ROOT,
+	TLA_CASES,
+	TLA_DIRECTORY,
 	addBusyWait,
 	addLedgerHeartbeat,
 	checkLedgerSample,
@@ -31,7 +33,6 @@ import {
 	readLedgerCell,
 	readLedgerHeartbeat,
 	resolveAgentMatrixDirectory,
-	resolveAgentTLADirectory,
 	runLedgerCell,
 	stopTimed,
 	takeLedgerSample,
@@ -578,20 +579,27 @@ describe('resolveAgentMatrixDirectory', () => {
 	})
 })
 
-describe('resolveAgentTLADirectory', () => {
-	it('resolves the tracked TLA-ts fixtures matching AGENT_TLA_CASES in sorted order', () => {
-		const directory = resolveAgentTLADirectory()
-		const names = AGENT_TLA_CASES.map((entry) => entry.name)
-		expect(names).toEqual([
-			'agentRunLease',
-			'approverGate',
-			'providerStreamLease',
-			'relayStreamTeardown',
-		])
-		for (const entry of AGENT_TLA_CASES) {
-			expect(readFileSync(join(directory, `${entry.name}.tla.ts`), 'utf8')).toContain('// Traces:')
+describe('TLA_CASES', () => {
+	it('resolves the tracked TLA-ts directory and deeply freezes sorted case definitions', () => {
+		expect(existsSync(PACKAGE_ROOT)).toBe(true)
+		expect(existsSync(TLA_DIRECTORY)).toBe(true)
+		const names = TLA_CASES.map((entry) => entry.name)
+		expect(names).toEqual(names.toSorted((left, right) => left.localeCompare(right, 'en')))
+		expect(Object.isFrozen(TLA_CASES)).toBe(true)
+		for (const entry of TLA_CASES) {
+			expect(existsSync(join(TLA_DIRECTORY, `${entry.name}.tla.ts`))).toBe(true)
+			expect(readFileSync(join(TLA_DIRECTORY, `${entry.name}.tla.ts`), 'utf8')).toContain(
+				'// Traces:',
+			)
+			expect(Object.isFrozen(entry)).toBe(true)
+			expect(Object.isFrozen(entry.subjects)).toBe(true)
+			expect(Object.isFrozen(entry.invariants)).toBe(true)
+			expect(Object.isFrozen(entry.controls)).toBe(true)
 			expect(entry.invariants.length).toBeGreaterThan(0)
 			expect(entry.controls.length).toBeGreaterThan(0)
+			for (const control of entry.controls) {
+				expect(Object.isFrozen(control)).toBe(true)
+			}
 		}
 	})
 })

@@ -1853,6 +1853,28 @@ describe('Classifier', () => {
 		expect(result.attempts).toEqual([])
 		expect(judge.requests).toEqual([])
 	})
+
+	it('skips storing a QUESTION refusal when its source message is removed while ask is in flight', async () => {
+		const conversation = createConversation()
+		const message = conversation.add({ role: 'user', content: 'Refund AB-12 is 20.' })
+		const classifier = new Classifier(
+			buildClassifierOptions({
+				conversation,
+				judge: {
+					id: 'judge',
+					name: 'judge',
+					model: 'judge',
+					ask: async () => {
+						conversation.remove(message.id)
+						throw new JudgeError('QUESTION', 'unsupported question')
+					},
+				},
+			}),
+		)
+		const result = await classifier.classify(new Set(), new AbortController().signal)
+		expect(conversation.judgments.count).toBe(0)
+		expect(result.holds).toEqual([])
+	})
 })
 
 describe('Classifier — the census door refuses a member its type does not declare', () => {

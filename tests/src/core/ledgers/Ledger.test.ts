@@ -16040,4 +16040,50 @@ describe('Ledger — Tier A recollect and share enforcement', () => {
 		expect(overriddenCalls.calls).toHaveLength(0)
 		expect(rawEntryProvider.calls.at(-1)?.messages[1]?.content).toContain('Entry-bound fact.')
 	})
+
+	it('restores a host scope narrowing applied before planning rather than the stale entry scope', async () => {
+		const narrowed = { applied: false }
+		const entryScope = createScope({ name: 'entry' })
+		const narrowedScope = createScope({ name: 'narrowed', tools: ['recall'] })
+		const provider = createScriptedProvider(
+			[
+				// Calibration (with, without) + Pass 1 answer
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				{ content: 'Done.', usage: { prompt: 12, completion: 2, total: 14 } },
+			],
+			{ recorded: true },
+		)
+		const { gauge: _gauge, ...uncalibrated } = buildLedgerOptions({
+			capacity: 4_000,
+			predict: 100,
+		})
+		const ledger = createLedger(
+			{
+				id: provider.id,
+				name: provider.name,
+				model: provider.model,
+				generate: async (...args) => {
+					if (!narrowed.applied) {
+						narrowed.applied = true
+						ledger.agent.context.apply(narrowedScope)
+					}
+					return provider.generate(...args)
+				},
+				stream: async function* (...args) {
+					if (!narrowed.applied) {
+						narrowed.applied = true
+						ledger.agent.context.apply(narrowedScope)
+					}
+					return yield* provider.stream(...args)
+				},
+			},
+			uncalibrated,
+		)
+		ledger.agent.context.apply(entryScope)
+		const result = await ledger.respond('Check status.')
+		expect(result.content).toBe('Done.')
+		expect(narrowed.applied).toBe(true)
+		expect(ledger.agent.context.scope?.name).toBe('narrowed')
+	})
 })
