@@ -304,18 +304,44 @@ describe('RelayStream', () => {
 			reader.releaseLock()
 		}
 	})
-	it('links an already-aborted inbound signal before the upstream turn starts', async () => {
+	it('links an already-aborted inbound signal without attaching an abort listener before the upstream turn starts', async () => {
 		const abort = new AbortController()
 		abort.abort(new Error('cancelled'))
 		const provider = createScriptedProvider([{ content: 'unread' }], { recorded: true })
-		const response = new RelayStream({ provider, request: { messages: [] }, signal: abort.signal })
-			.response
-		expect(parseJSONAs(await response.text(), relayFrameContract.is)).toEqual({
+		const relay = new RelayStream({ provider, request: { messages: [] }, signal: abort.signal })
+		expect(getEventListeners(abort.signal, 'abort')).toEqual([])
+		expect(parseJSONAs(await relay.response.text(), relayFrameContract.is)).toEqual({
 			channel: 'abort',
 			partial: { content: '' },
 		})
 		expect(requireValue(provider.calls[0]).signal.aborted).toBe(true)
 		expect(getEventListeners(abort.signal, 'abort')).toEqual([])
+	})
+	it('aborts upstream without attaching a listener when provider.stream aborts the inbound signal synchronously', async () => {
+		const abort = new AbortController()
+		const seen: boolean[] = []
+		const base = createScriptedProvider([{ content: 'unread' }])
+		const relay = new RelayStream({
+			provider: {
+				id: base.id,
+				name: base.name,
+				model: base.model,
+				generate: base.generate.bind(base),
+				stream: (messages, signal, tools, options) => {
+					abort.abort(new Error('during-stream-start'))
+					seen.push(signal.aborted)
+					return base.stream(messages, signal, tools, options)
+				},
+			},
+			request: { messages: [] },
+			signal: abort.signal,
+		})
+		expect(seen).toEqual([false])
+		expect(getEventListeners(abort.signal, 'abort')).toEqual([])
+		expect(parseJSONAs(await relay.response.text(), relayFrameContract.is)).toEqual({
+			channel: 'abort',
+			partial: { content: '' },
+		})
 	})
 })
 

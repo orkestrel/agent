@@ -2,7 +2,7 @@ import type { LedgerBenchArm, LedgerBenchShape, LedgerTextSize } from './setup.j
 import type { JudgeInterface, LedgerSnapshot, Selection } from '@src/core'
 import type { RouteInput } from '@orkestrel/router'
 import type { ServerInterface } from '@orkestrel/server'
-import type { RecorderInterface } from '@orkestrel/test'
+import type { RecorderInterface, TLACase } from '@orkestrel/test'
 import type { FlowPacerInterface } from '@orkestrel/workflow'
 import type { ToolResult } from '@orkestrel/tool'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -970,3 +970,179 @@ export function scanAgentReasonImports(
 	}
 	return findings
 }
+
+/** Resolves the tracked directory holding TLA-ts concurrency specifications. */
+export function resolveAgentTLADirectory(): string {
+	return join(fileURLToPath(resolveRoot(import.meta)), 'tests', 'fixtures', 'tla')
+}
+
+/** Declares the tracked TLA-ts specifications, state budgets, and planted red controls. */
+export const AGENT_TLA_CASES: readonly TLACase[] = Object.freeze([
+	{
+		name: 'agentRunLease',
+		subjects: ['src/core/agents/Agent.ts', 'src/core/agents/Channel.ts'],
+		contract: 'src/core/agents/Channel.ts:22-23',
+		deadlock: false,
+		states: 5000,
+		invariants: [
+			'conversationAndBudgetExclusive',
+			'activeRunsMatchesLiveSlots',
+			'timeoutClearedWhenSettled',
+			'channelConservationAndNoLostWakeup',
+			'earlyBreakAbortsRun',
+		],
+		controls: [
+			{
+				target: 'conversationAndBudgetExclusive',
+				from: "export function startRun1(conv: 'c0' | 'c1', budget: 'b0' | 'b1'): void {\n\tif (state.r1Phase !== 'idle') return\n\tif (conflictsWith(state.r0Phase, state.r0Conv, state.r0Budget, conv, budget)) return",
+				to: "export function startRun1(conv: 'c0' | 'c1', budget: 'b0' | 'b1'): void {\n\tif (state.r1Phase !== 'idle') return",
+			},
+			{
+				target: 'activeRunsMatchesLiveSlots',
+				from: 'state.r0Timeout = false\n\tstate.activeRuns -= 1',
+				to: 'state.r0Timeout = false',
+			},
+			{
+				target: 'timeoutClearedWhenSettled',
+				from: 'state.r1Timeout = false\n\tstate.activeRuns -= 1',
+				to: 'state.activeRuns -= 1',
+			},
+			{
+				target: 'channelConservationAndNoLostWakeup',
+				from: 'state.chanBuffered += 1\n\tstate.chanParked = false',
+				to: 'state.chanBuffered += 1',
+			},
+			{
+				target: 'earlyBreakAbortsRun',
+				from: 'state.consumerBroken = true\n\tstate.r0Aborted = true',
+				to: 'state.consumerBroken = true',
+			},
+		],
+	},
+	{
+		name: 'approverGate',
+		subjects: ['src/core/agents/Approver.ts', 'src/core/agents/Agent.ts'],
+		deadlock: true,
+		states: 5000,
+		invariants: [
+			'noLeakedListenerOrTimerWhenSettled',
+			'noWaitingWhenSignalAborted',
+			'noAnswerWhileGating',
+			'deferredFrameResolvesOnExit',
+			'missedNeverWaits',
+		],
+		controls: [
+			{
+				target: 'noLeakedListenerOrTimerWhenSettled',
+				from: "state.timeoutArmed = false\n\tstate.terminalReason = 'expired'",
+				to: "state.terminalReason = 'expired'",
+			},
+			{
+				target: 'noWaitingWhenSignalAborted',
+				from: "if (state.signalAborted) {\n\t\tstate.phase = 'settled'\n\t\tstate.terminalReason = 'aborted'\n\t\tif (state.deferredFrameState === 'pending') state.deferredFrameState = 'resolvedUndefined'\n\t\treturn\n\t}",
+				to: '// mutant: miss signal.aborted recheck in openWaiting',
+			},
+			{
+				target: 'noAnswerWhileGating',
+				from: "export function answerHost(): void {\n\tif (state.phase !== 'waiting') return",
+				to: "export function answerHost(): void {\n\tif (state.phase !== 'waiting' && state.phase !== 'gating') return",
+			},
+			{
+				target: 'deferredFrameResolvesOnExit',
+				from: "state.terminalReason = 'allow'\n\t\tstate.deferredFrameState = 'resolvedUndefined'",
+				to: "state.terminalReason = 'allow'",
+			},
+			{
+				target: 'missedNeverWaits',
+				from: "export function enterDirect(hasTimeout: boolean, abortInPrepare: boolean): void {\n\tif (state.phase !== 'idle') return\n\tif (state.missed) {",
+				to: "export function enterDirect(hasTimeout: boolean, abortInPrepare: boolean): void {\n\tif (state.phase !== 'idle') return\n\tif (false && state.missed) {",
+			},
+			{
+				target: 'deadlock',
+				from: 'state.idleFlip = !state.idleFlip',
+				to: '// mutant: remove terminal stuttering',
+			},
+		],
+	},
+	{
+		name: 'providerStreamLease',
+		subjects: ['src/core/providers/AgentProvider.ts', 'src/core/providers/helpers.ts'],
+		contract: 'src/core/agents/Agent.ts:1503-1536',
+		deadlock: false,
+		states: 5000,
+		invariants: [
+			'resourcesReleasedOnExit',
+			'resourceBoundsRespected',
+			'noSuccessAfterAbort',
+			'partialMatchesReadOnAbort',
+		],
+		controls: [
+			{
+				target: 'resourcesReleasedOnExit',
+				from: 'state.parserActive = false\n\tstate.timeoutActive = false',
+				to: 'state.timeoutActive = false',
+			},
+			{
+				target: 'resourceBoundsRespected',
+				from: "state.readerLocks += 1\n\tstate.phase = 'arming'",
+				to: "state.readerLocks += 2\n\tstate.phase = 'arming'",
+			},
+			{
+				target: 'noSuccessAfterAbort',
+				from: "export function eofSettle(): void {\n\tif (state.phase !== 'reading') return\n\tif (state.combinedAborted) {\n\t\tfinishCleanup('aborted')\n\t\treturn\n\t}",
+				to: "export function eofSettle(): void {\n\tif (state.phase !== 'reading') return",
+			},
+			{
+				target: 'partialMatchesReadOnAbort',
+				from: "if (outcome === 'aborted') state.partialObserved = state.chunksRead > 0",
+				to: "if (outcome === 'aborted') state.partialObserved = false",
+			},
+		],
+	},
+	{
+		name: 'relayStreamTeardown',
+		subjects: ['src/core/providers/RelayStream.ts'],
+		contract: 'src/core/providers/RelayStream.ts:21-23',
+		deadlock: true,
+		states: 5000,
+		invariants: [
+			'noEnqueueAfterSettled',
+			'singleClose',
+			'listenerReleasedWhenSettled',
+			'upstreamReturnedAtMostOnce',
+			'upstreamReturnedOnAbortOrError',
+		],
+		controls: [
+			{
+				target: 'noEnqueueAfterSettled',
+				from: 'if (state.closedCount > 0) {\n\t\tstate.enqueuedAfterSettled = true\n\t}',
+				to: 'if (state.closedCount >= 0) {\n\t\tstate.enqueuedAfterSettled = true\n\t}',
+			},
+			{
+				target: 'singleClose',
+				from: "export function pullFinishDone(): void {\n\tif (state.pullState !== 'inNext') return\n\tif (state.settled) {\n\t\tstate.pullState = 'idle'\n\t\treturn\n\t}",
+				to: "export function pullFinishDone(): void {\n\tif (state.pullState !== 'inNext') return",
+			},
+			{
+				target: 'listenerReleasedWhenSettled',
+				from: 'state.listenerAttached = !preAborted',
+				to: 'state.listenerAttached = true',
+			},
+			{
+				target: 'upstreamReturnedAtMostOnce',
+				from: "export function cancelBody(): void {\n\tif (!state.constructed || state.settled || state.abortState !== 'idle') return",
+				to: "export function cancelBody(): void {\n\tif (!state.constructed || state.abortState !== 'idle') return",
+			},
+			{
+				target: 'upstreamReturnedOnAbortOrError',
+				from: "export function abortFinishReturn(): void {\n\tif (state.abortState !== 'returning') return\n\tstate.upstreamReturns += 1",
+				to: "export function abortFinishReturn(): void {\n\tif (state.abortState !== 'returning') return",
+			},
+			{
+				target: 'deadlock',
+				from: 'state.idleFlip = !state.idleFlip',
+				to: '// mutant: remove terminal stuttering',
+			},
+		],
+	},
+])

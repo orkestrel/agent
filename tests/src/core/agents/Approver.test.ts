@@ -467,6 +467,77 @@ describe('Approver', () => {
 		expect(isAgentError(missedError) ? missedError.code : undefined).toBe('APPROVER')
 		expect(entered.count).toBe(0)
 	})
+
+	it('resolves false without waiting or leaking listeners when call arguments abort synchronously', async () => {
+		const approver = createApprover()
+		const controller = new AbortController()
+		const call = createToolCall({
+			name: 'write',
+			arguments: {
+				get path() {
+					controller.abort('mid-prepare')
+					return 'a.txt'
+				},
+			},
+		})
+
+		const pending = approver.ask({ call }, decision, controller.signal)
+		const frame = approver.frame(call)
+		// Bound the race so a regression that leaks the waiting ask fails fast instead of timing out.
+		const outcome = await Promise.race([pending, waitForDelay(50).then(() => 'hung')])
+
+		expect(frame).toBeUndefined()
+		expect(outcome).toBe(false)
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+	})
+
+	it('resolves false without registering or invoking the handler when call arguments abort synchronously during a gate', async () => {
+		const approver = createApprover()
+		const controller = new AbortController()
+		const entered = createRecorder<[]>()
+		const call = createToolCall({
+			name: 'write',
+			arguments: {
+				get path() {
+					controller.abort('mid-prepare')
+					return 'a.txt'
+				},
+			},
+		})
+		const gated = approver.gate(async () => {
+			entered.handler()
+			return { verdict: 'ask' }
+		})
+
+		const pending = gated({ call }, decision, controller.signal)
+		const frame = approver.frame(call)
+
+		expect(frame).toBeUndefined()
+		expect(await pending).toBe(false)
+		expect(entered.count).toBe(0)
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+	})
+
+	it('resolves false and an undefined frame without waiting or leaking listeners when a gate result getter aborts synchronously', async () => {
+		const approver = createApprover()
+		const controller = new AbortController()
+		const call = createToolCall({ name: 'write', arguments: { path: 'a.txt' } })
+		const gated = approver.gate(async () => ({
+			get verdict(): 'ask' {
+				controller.abort('mid-parse')
+				return 'ask'
+			},
+		}))
+
+		const pending = gated({ call }, decision, controller.signal)
+		const frame = await approver.frame(call)
+		// Bound the race so a regression that leaks the waiting ask fails fast instead of timing out.
+		const outcome = await Promise.race([pending, waitForDelay(50).then(() => 'hung')])
+
+		expect(frame).toBeUndefined()
+		expect(outcome).toBe(false)
+		expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+	})
 })
 
 describe('Approver — the census door refuses a member its type does not declare', () => {

@@ -54,7 +54,11 @@ export class RelayStream implements RelayStreamInterface {
 			options.request.tools,
 			options.request.options,
 		)
-		this.#signal.addEventListener('abort', this.#listener, { once: true })
+		if (this.#signal.aborted) {
+			if (!this.#upstream.signal.aborted) this.#abortProvider()
+		} else {
+			this.#signal.addEventListener('abort', this.#listener, { once: true })
+		}
 		this.#response = new Response(
 			new ReadableStream<Uint8Array>({
 				pull: this.#pull.bind(this),

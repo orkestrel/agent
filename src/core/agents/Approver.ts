@@ -181,13 +181,15 @@ export class Approver implements ApproverInterface {
 	}
 
 	// Opens a waiting ask, wiring run-signal cancellation and the optional per-ask timeout so every
-	// settlement path deletes the entry and clears every listener and timer.
+	// settlement path deletes the entry and clears every listener and timer. A signal already aborted
+	// on entry settles immediately without registering.
 	#openWaiting(
 		call: ToolCall,
 		id: string,
 		askFrame: AgentFrame,
 		signal: AbortSignal,
 	): Promise<AuthorityOutcome> {
+		if (signal.aborted) return Promise.resolve(false)
 		const settled = new AbortController()
 		const pending = Promise.withResolvers<AuthorityOutcome>()
 		this.#asks.set(call, {
@@ -257,7 +259,7 @@ export class Approver implements ApproverInterface {
 	): Promise<AuthorityOutcome> {
 		const call = context.call
 		const prepared = this.#prepare(call, signal)
-		if (prepared === undefined) return false
+		if (prepared === undefined || signal.aborted) return false
 		const { id, rendered } = prepared
 		const askFrame: AgentFrame = {
 			category: 'ask',
@@ -275,6 +277,7 @@ export class Approver implements ApproverInterface {
 			)
 			if (signal.aborted) return false
 			const parsed = this.#parseGateResult(gated)
+			if (signal.aborted) return false
 			if (parsed === undefined) {
 				throw new AgentError(
 					'APPROVER',

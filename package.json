@@ -1,6 +1,6 @@
 {
 	"name": "@orkestrel/agent",
-	"version": "0.0.63",
+	"version": "0.0.64",
 	"description": "A typed conversation runtime for the @orkestrel line — providers, conversations, prompt assembly, authority, and the bounded agent loop. Part of the @orkestrel line.",
 	"keywords": [
 		"agent",
@@ -101,10 +101,11 @@
 		"@orkestrel/scaffold": "^0.0.170",
 		"@orkestrel/server": "^0.0.36",
 		"@orkestrel/study": "^0.0.43",
-		"@orkestrel/test": "^0.0.61",
+		"@orkestrel/test": "^0.0.62",
 		"@types/node": "^26.6.12",
 		"oxfmt": "^0.83.0",
 		"oxlint": "1.96.0",
+		"tla": "0.0.22",
 		"typescript": "^7.1.2",
 		"vite": "^8.4.4",
 		"vitest": "^5.1.2"

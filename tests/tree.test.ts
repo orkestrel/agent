@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+import * as tla from 'tla'
 import { createLogicalReasoner, createReason } from '@orkestrel/reason'
 import {
 	appendMatrixConflict,
@@ -7,9 +9,11 @@ import {
 	filterMatrixRows,
 	renderMatrixFindings,
 	renderMatrixOwed,
+	renderTLAFindings,
 	replaceMatrixOutcome,
 	replaceMatrixRow,
 	replaceMatrixWhy,
+	resolveRoot,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixIdle,
@@ -18,8 +22,17 @@ import {
 	scanMatrixSpoken,
 	scanMatrixTransitions,
 	scanMatrixUnlisted,
+	scanTLASource,
 } from '@orkestrel/test'
-import { listMatrices, readMatrices, readMatrix } from '@orkestrel/test/server'
+import {
+	listMatrices,
+	listTLASpecs,
+	readMatrices,
+	readMatrix,
+	readTLASpec,
+	scanTLA,
+	scanTLACitations,
+} from '@orkestrel/test/server'
 import { describe, expect, it } from 'vitest'
 import {
 	AGENT_LIFECYCLE_EVENTS,
@@ -39,13 +52,17 @@ import {
 } from './setup.js'
 import {
 	AGENT_FORBIDDEN_DEPENDENCIES,
+	AGENT_TLA_CASES,
 	collectForbiddenDependencies,
 	readAgentRuntimeDependencies,
 	resolveAgentMatrixDirectory,
+	resolveAgentTLADirectory,
 	scanAgentReasonImports,
 } from './setupServer.js'
 
+const AGENT_ROOT = fileURLToPath(resolveRoot(import.meta))
 const MATRIX_DIRECTORY = resolveAgentMatrixDirectory()
+const TLA_DIRECTORY = resolveAgentTLADirectory()
 
 describe('agent matrix inventory', () => {
 	it('discovers and parses every tracked matrix with zero static or owed findings', () => {
@@ -384,4 +401,24 @@ describe('agent runtime dependency boundary', () => {
 		]
 		expect(scanAgentReasonImports(plantedBypasses).length).toBe(10)
 	})
+})
+
+describe('agent TLA-ts concurrency specifications', () => {
+	it('matches the tracked fixture directory 1:1 against AGENT_TLA_CASES', () => {
+		expect(listTLASpecs(TLA_DIRECTORY)).toStrictEqual(AGENT_TLA_CASES.map((entry) => entry.name))
+	})
+
+	it.each(AGENT_TLA_CASES)(
+		'passes static, citation, model-check, and mutant-control gates for $name',
+		async (entry) => {
+			const source = readTLASpec(TLA_DIRECTORY, entry.name)
+			expect(renderTLAFindings(scanTLASource(entry.name, source))).toBe('')
+			expect(renderTLAFindings(scanTLACitations(AGENT_ROOT, entry, source))).toBe('')
+			const result = await scanTLA(tla, entry, source)
+			expect(renderTLAFindings(result.findings)).toBe('')
+			expect(result.distinct).toBeGreaterThan(0)
+			expect(result.distinct).toBeLessThanOrEqual(entry.states)
+		},
+		30_000,
+	)
 })

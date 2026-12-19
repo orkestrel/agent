@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { seedLedgerPrefix } from './setup.js'
 import {
 	AGENT_FORBIDDEN_DEPENDENCIES,
+	AGENT_TLA_CASES,
 	addBusyWait,
 	addLedgerHeartbeat,
 	checkLedgerSample,
@@ -30,6 +31,7 @@ import {
 	readLedgerCell,
 	readLedgerHeartbeat,
 	resolveAgentMatrixDirectory,
+	resolveAgentTLADirectory,
 	runLedgerCell,
 	stopTimed,
 	takeLedgerSample,
@@ -573,6 +575,24 @@ describe('resolveAgentMatrixDirectory', () => {
 		const directory = resolveAgentMatrixDirectory()
 		expect(readFileSync(join(directory, 'agent.md'), 'utf8')).toContain('# Agent')
 		expect(readFileSync(join(directory, 'authority.md'), 'utf8')).toContain('# Authority')
+	})
+})
+
+describe('resolveAgentTLADirectory', () => {
+	it('resolves the tracked TLA-ts fixtures matching AGENT_TLA_CASES in sorted order', () => {
+		const directory = resolveAgentTLADirectory()
+		const names = AGENT_TLA_CASES.map((entry) => entry.name)
+		expect(names).toEqual([
+			'agentRunLease',
+			'approverGate',
+			'providerStreamLease',
+			'relayStreamTeardown',
+		])
+		for (const entry of AGENT_TLA_CASES) {
+			expect(readFileSync(join(directory, `${entry.name}.tla.ts`), 'utf8')).toContain('// Traces:')
+			expect(entry.invariants.length).toBeGreaterThan(0)
+			expect(entry.controls.length).toBeGreaterThan(0)
+		}
 	})
 })
 
