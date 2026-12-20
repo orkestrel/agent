@@ -148,6 +148,7 @@ await new GuideCommand({
 		buildMatrixSubjects,
 		captureError,
 		createRecorder,
+		createStreamingFetch,
 		dropMatrixRow,
 		parseMatrix,
 		renderMatrixFindings,
@@ -227,7 +228,6 @@ await new GuideCommand({
 		AGENT_WIRE_CASES,
 		RELAY_INVALID_RECORDS,
 		RELAY_RESULT_FRAME,
-		createStreamingTransport,
 		createLedgerJudge,
 		LEDGER_THINKING_CASES,
 		LEDGER_REFUND_AMOUNTS,
@@ -5285,7 +5285,7 @@ await new GuideCommand({
 			const fragmented = createRelayProvider({
 				url: 'https://relay.test',
 				model: SCRIPTED_MODEL,
-				fetch: createStreamingTransport([
+				fetch: createStreamingFetch([
 					'{"channel":"content",',
 					'"text":"hello"}\r',
 					'\n\n',
@@ -5321,7 +5321,7 @@ await new GuideCommand({
 			const trimmed = createRelayProvider({
 				url: 'https://relay.test',
 				model: SCRIPTED_MODEL,
-				fetch: createStreamingTransport([
+				fetch: createStreamingFetch([
 					'{"channel":"content","text":"hello"}\n',
 					`\u{FEFF}${settled}\u{A0}\n`,
 				]),

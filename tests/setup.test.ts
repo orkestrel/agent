@@ -421,11 +421,9 @@ import {
 	createRecordedJudge,
 	SilentJudge,
 	buildProviderPartial,
-	createRefusingTransport,
 	createRelayRequest,
 	createScriptedProvider,
 	createSeededToolManager,
-	createStreamingTransport,
 	createTokenUsage,
 	createToolCall,
 	drainProvider,
@@ -2352,25 +2350,6 @@ describe('provider fixture tables and splitter driver', () => {
 })
 
 describe('provider wire fixtures', () => {
-	it('records rejecting transport signals and preserves its rejection message', async () => {
-		const transport = createRefusingTransport()
-		const signal = new AbortController().signal
-		await expect(transport.fetch('https://provider.test', { signal })).rejects.toThrow(
-			'fetch failed',
-		)
-		expect(transport.signals).toEqual([signal])
-		await expect(transport.fetch('https://provider.test')).rejects.toThrow('fetch failed')
-		expect(transport.signals).toEqual([signal])
-	})
-	it('enqueues streaming transport chunks verbatim with its content type', async () => {
-		const response = await createStreamingTransport(['c:one', 'c:two'])('https://provider.test')
-		expect(response.headers.get('content-type')).toBe('application/x-ndjson')
-		const reader = requireValue(response.body).getReader()
-		expect(new TextDecoder().decode((await reader.read()).value)).toBe('c:one')
-		expect(new TextDecoder().decode((await reader.read()).value)).toBe('c:two')
-		expect((await reader.read()).done).toBe(true)
-		reader.releaseLock()
-	})
 	it('frames direct chunks and flushes buffered chunks before clear', () => {
 		const direct = new ScriptedFrame()
 		expect(direct.parse('record')).toEqual(['record'])

@@ -12,6 +12,8 @@ import {
 	captureError,
 	captureProduction,
 	createRecorder,
+	createRefusingFetch,
+	createStreamingFetch,
 	feedChunks,
 	partitionChunks,
 	requireValue,
@@ -29,8 +31,6 @@ import {
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import {
 	createHostileSerializer,
-	createRefusingTransport,
-	createStreamingTransport,
 	createToolCall,
 	drainProvider,
 	RecordedTransport,
@@ -172,7 +172,7 @@ describe('RelayProvider', () => {
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport([RELAY_RESULT_FRAME]),
+			fetch: createStreamingFetch([RELAY_RESULT_FRAME]),
 		})
 		expect(provider.name).toBe('relay')
 		expect(provider.replay).toBe('none')
@@ -305,7 +305,7 @@ describe('RelayProvider', () => {
 		)
 	})
 	it('rejects non-JSON arguments before fetching', async () => {
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
@@ -350,7 +350,7 @@ describe('RelayProvider', () => {
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(frames.map((frame) => `${JSON.stringify(frame)}\n`)),
+			fetch: createStreamingFetch(frames.map((frame) => `${JSON.stringify(frame)}\n`)),
 		})
 		expect(await drainProvider(provider.stream([], new AbortController().signal))).toEqual({
 			deltas: frames.slice(0, 2),
@@ -367,7 +367,7 @@ describe('RelayProvider', () => {
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport([JSON.stringify({ channel: 'abort', partial }) + '\n']),
+			fetch: createStreamingFetch([JSON.stringify({ channel: 'abort', partial }) + '\n']),
 		})
 		const signal = new AbortController().signal
 		await expect(provider.generate([], signal)).rejects.toEqual(new ProviderAbortError(partial))
@@ -377,7 +377,7 @@ describe('RelayProvider', () => {
 		const provider = new RelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['{"channel":"content","text":"prefix"}\n']),
+			fetch: createStreamingFetch(['{"channel":"content","text":"prefix"}\n']),
 		})
 		expect(() => provider.read({ channel: 'content', text: 4 })).toThrow('invalid relay frame')
 		expect(() => provider.read({ channel: 'error', code: 'HTTP', message: 'secret' })).toThrow(
@@ -391,7 +391,7 @@ describe('RelayProvider', () => {
 		const provider = new RelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['{"channel":"res', 'ult","result":{"content":"answer"}}']),
+			fetch: createStreamingFetch(['{"channel":"res', 'ult","result":{"content":"answer"}}']),
 		})
 		expect(provider.name).toBe('relay')
 		expect(provider.frame()).not.toBe(provider.frame())
@@ -421,7 +421,7 @@ describe('RelayProvider', () => {
 				recorder.handler()
 				return createNDJSONParser({ strict: true })
 			},
-			fetch: createStreamingTransport([RELAY_RESULT_FRAME]),
+			fetch: createStreamingFetch([RELAY_RESULT_FRAME]),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toEqual({ content: 'answer' })
 		expect(await provider.generate([], new AbortController().signal)).toEqual({ content: 'answer' })
@@ -432,7 +432,7 @@ describe('RelayProvider', () => {
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
 			parser: () => createNDJSONParser({ strict: false }),
-			fetch: createStreamingTransport(['invalid\n', RELAY_RESULT_FRAME]),
+			fetch: createStreamingFetch(['invalid\n', RELAY_RESULT_FRAME]),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toEqual({ content: 'answer' })
 	})
@@ -440,7 +440,7 @@ describe('RelayProvider', () => {
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['[]\n']),
+			fetch: createStreamingFetch(['[]\n']),
 		})
 		const settled = await captureProduction(() =>
 			provider.generate([], new AbortController().signal),
@@ -457,7 +457,7 @@ describe('RelayProvider', () => {
 		const provider = createRelayProvider({
 			url: 'http://relay.test/',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['{"channel":']),
+			fetch: createStreamingFetch(['{"channel":']),
 		})
 		const settled = await captureProduction(() =>
 			provider.generate([], new AbortController().signal),

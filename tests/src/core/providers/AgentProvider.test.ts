@@ -19,11 +19,15 @@ import {
 	isProviderError,
 } from '@src/core'
 import { createNDJSONParser, isNDJSONError } from '@orkestrel/ndjson'
-import { captureProduction, requireValue, waitForDelay } from '@orkestrel/test'
+import {
+	captureProduction,
+	createRefusingFetch,
+	createStreamingFetch,
+	requireValue,
+	waitForDelay,
+} from '@orkestrel/test'
 import { describe, expect, it, vi, expectTypeOf } from 'vitest'
 import {
-	createRefusingTransport,
-	createStreamingTransport,
 	drainProvider,
 	RecordedBody,
 	RecordedTransport,
@@ -149,7 +153,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			strict: false,
 			url: 'https://provider.test',
 			records,
-			fetch: createStreamingTransport([
+			fetch: createStreamingFetch([
 				'c:<think>hidden</think>answer',
 				't:native',
 				'u:first',
@@ -185,7 +189,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			records: new Map<string, ProviderIncrement>([
 				['sparse', { content: '', thinking: '', tools: sparse }],
 			]),
-			fetch: createStreamingTransport(['sparse']),
+			fetch: createStreamingFetch(['sparse']),
 		})
 		const result = await provider.generate([], new AbortController().signal)
 		expect(result.tools).toHaveLength(2)
@@ -196,7 +200,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:reason', 'c:</think>answer']),
+			fetch: createStreamingFetch(['c:reason', 'c:</think>answer']),
 		})
 		const actual = await drainProvider(provider.stream([], new AbortController().signal))
 		expect(actual.deltas).toEqual([
@@ -210,7 +214,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:answer<thi']),
+			fetch: createStreamingFetch(['c:answer<thi']),
 		})
 		const actual = await drainProvider(provider.stream([], new AbortController().signal))
 		expect(actual.deltas).toEqual([
@@ -225,7 +229,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			strict: false,
 			url: 'https://provider.test',
 			split: false,
-			fetch: createStreamingTransport(['c:<think>raw</think>answer<thi']),
+			fetch: createStreamingFetch(['c:<think>raw</think>answer<thi']),
 		})
 		const actual = await drainProvider(provider.stream([], new AbortController().signal))
 		expect(actual).toEqual({
@@ -239,7 +243,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			strict: false,
 			url: 'https://provider.test',
 			buffered: true,
-			fetch: createStreamingTransport(['c:an', 'swer']),
+			fetch: createStreamingFetch(['c:an', 'swer']),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toEqual({ content: 'answer' })
 		expect(requireValue(provider.parsers[0]).cleared).toBe(true)
@@ -267,7 +271,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			url: 'https://provider.test',
 			records,
 			strict: true,
-			fetch: createStreamingTransport(['c:prior', 'r:done']),
+			fetch: createStreamingFetch(['c:prior', 'r:done']),
 		})
 		const actual = await drainProvider(provider.stream([], new AbortController().signal))
 		expect(actual.result).toBe(result)
@@ -284,7 +288,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			records,
 			buffered: true,
 			strict: true,
-			fetch: createStreamingTransport(['r:', 'done']),
+			fetch: createStreamingFetch(['r:', 'done']),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toBe(result)
 		expect(requireValue(provider.parsers[0]).cleared).toBe(true)
@@ -307,7 +311,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 					strict: false,
 					url: 'https://provider.test',
 					records,
-					fetch: createStreamingTransport(script),
+					fetch: createStreamingFetch(script),
 				}).generate([], new AbortController().signal),
 			),
 		)
@@ -326,7 +330,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			records: new Map<string, ProviderIncrement>([
 				['cut', { content: 'cut off', thinking: '', tools: [], truncated: true }],
 			]),
-			fetch: createStreamingTransport(['cut']),
+			fetch: createStreamingFetch(['cut']),
 		})
 		const stream = provider.stream([], abort.signal)
 		await stream.next()
@@ -344,7 +348,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			records: new Map<string, ProviderIncrement>([
 				['done', { content: '', thinking: '', tools: [], truncated: true, result }],
 			]),
-			fetch: createStreamingTransport(['done']),
+			fetch: createStreamingFetch(['done']),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toBe(result)
 	})
@@ -368,7 +372,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 			strict: false,
 			url: 'https://provider.test',
 			records,
-			fetch: createStreamingTransport(keys),
+			fetch: createStreamingFetch(keys),
 		})
 		const result = await provider.generate([], new AbortController().signal)
 		expect(result.tools?.map((call) => call.id)).toEqual(keys)
@@ -378,7 +382,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 	it('rejects a cut stream by default, because it ended with no settled result and no terminal record', async () => {
 		const provider = new ScriptedWire({
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:partial']),
+			fetch: createStreamingFetch(['c:partial']),
 		})
 		await expect(provider.generate([], new AbortController().signal)).rejects.toMatchObject({
 			code: 'PROTOCOL',
@@ -390,7 +394,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 	it('rejects an empty stream by default', async () => {
 		const provider = new ScriptedWire({
 			url: 'https://provider.test',
-			fetch: createStreamingTransport([]),
+			fetch: createStreamingFetch([]),
 		})
 		await expect(provider.generate([], new AbortController().signal)).rejects.toMatchObject({
 			code: 'PROTOCOL',
@@ -414,7 +418,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 		const provider = new ScriptedWire({
 			url: 'https://provider.test',
 			records,
-			fetch: createStreamingTransport(['c:one ', 'c:two', 'done']),
+			fetch: createStreamingFetch(['c:one ', 'c:two', 'done']),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toEqual({
 			content: 'one two!',
@@ -430,7 +434,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 		const provider = new ScriptedWire({
 			url: 'https://provider.test',
 			records,
-			fetch: createStreamingTransport(['c:one', 'done', 'c:two']),
+			fetch: createStreamingFetch(['c:one', 'done', 'c:two']),
 		})
 		await expect(provider.generate([], new AbortController().signal)).rejects.toMatchObject({
 			code: 'PROTOCOL',
@@ -441,7 +445,7 @@ describe('AgentProvider — stream assembly and settled results', () => {
 		const provider = new ScriptedWire({
 			url: 'https://provider.test',
 			strict: false,
-			fetch: createStreamingTransport(['c:partial']),
+			fetch: createStreamingFetch(['c:partial']),
 		})
 		expect(await provider.generate([], new AbortController().signal)).toEqual({
 			content: 'partial',
@@ -613,7 +617,7 @@ describe('AgentProvider — failures that reach the caller unchanged', () => {
 			strict: false,
 			url: 'https://provider.test',
 			records: new Map([['bad', error]]),
-			fetch: createStreamingTransport(['bad']),
+			fetch: createStreamingFetch(['bad']),
 		})
 		await expect(provider.generate([], new AbortController().signal)).rejects.toBe(error)
 		expect(requireValue(provider.parsers[0]).cleared).toBe(true)
@@ -625,7 +629,7 @@ describe('AgentProvider — failures that reach the caller unchanged', () => {
 			strict: false,
 			url: 'https://provider.test',
 			records: new Map([['abort', error]]),
-			fetch: createStreamingTransport(['abort']),
+			fetch: createStreamingFetch(['abort']),
 		})
 		await expect(provider.generate([], new AbortController().signal)).rejects.toBe(error)
 	})
@@ -652,7 +656,7 @@ describe('AgentProvider — failures that reach the caller unchanged', () => {
 
 describe('AgentProvider — the header hook inside the cancellation bound', () => {
 	it('races a never-resolving header hook against the deadline', async () => {
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
@@ -669,7 +673,7 @@ describe('AgentProvider — the header hook inside the cancellation bound', () =
 
 	it('preserves a rejected header hook and issues no request', async () => {
 		const error = new Error('header rejected')
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
@@ -798,7 +802,7 @@ describe('AgentProvider — abort listener removal after the header hook', () =>
 
 describe('AgentProvider — cancellation and partial results', () => {
 	it('rejects an already-aborted call before framing or issuing a request', async () => {
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
@@ -816,7 +820,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:answer<thi']),
+			fetch: createStreamingFetch(['c:answer<thi']),
 		})
 		const stream = provider.stream([], abort.signal)
 		expect(await stream.next()).toEqual({
@@ -845,7 +849,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 			strict: false,
 			url: 'https://provider.test',
 			records,
-			fetch: createStreamingTransport(['mixed']),
+			fetch: createStreamingFetch(['mixed']),
 		})
 		const stream = provider.stream([], abort.signal)
 		await stream.next()
@@ -964,7 +968,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 			url: 'https://provider.test',
 			abort,
 			records: new Map([['poison', failure]]),
-			fetch: createStreamingTransport(['poison']),
+			fetch: createStreamingFetch(['poison']),
 		})
 		const caught = await provider.generate([], abort.signal).then(
 			() => undefined,
@@ -998,7 +1002,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['answer']),
+			fetch: createStreamingFetch(['answer']),
 			parser: () => ({
 				parse: (chunk) => [{ channel: 'content', text: chunk }],
 				clear() {
@@ -1018,7 +1022,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 	it('turns a framing failure that raced the cancel into the empty partial', async () => {
 		const abort = new AbortController()
 		const failure = new Error('frame failed')
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
@@ -1039,7 +1043,7 @@ describe('AgentProvider — cancellation and partial results', () => {
 
 	it('rethrows a framing failure unchanged when nothing cancelled', async () => {
 		const failure = new Error('frame failed')
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
@@ -1069,7 +1073,7 @@ describe('AgentProvider — deadline clearing and reader release on every exit',
 	})
 
 	it('clears the deadline after a transport rejection', async () => {
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
@@ -1157,7 +1161,7 @@ describe('AgentProvider — isolation between concurrent calls on one instance',
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:<thi', 'c:nk>reason</think>answer']),
+			fetch: createStreamingFetch(['c:<thi', 'c:nk>reason</think>answer']),
 		})
 		const [generated, streamed] = await Promise.all([
 			provider.generate([], new AbortController().signal),
@@ -1262,7 +1266,7 @@ describe('AgentProvider — isolation between concurrent calls on one instance',
 		const provider = new ScriptedWire({
 			strict: false,
 			url: 'https://provider.test',
-			fetch: createStreamingTransport(['c:answer', 'c:tail']),
+			fetch: createStreamingFetch(['c:answer', 'c:tail']),
 		})
 		const cancelled = provider.stream([], abort.signal)
 		const running = provider.stream([], new AbortController().signal)
@@ -1280,7 +1284,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse() {
 					throw failure
@@ -1304,7 +1308,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse(chunk: string) {
 					if (chunk === '\n') throw failure
@@ -1329,7 +1333,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse() {
 					throw failure
@@ -1345,7 +1349,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse() {
 					throw failure
@@ -1362,7 +1366,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['[]\n']),
+			fetch: createStreamingFetch(['[]\n']),
 			parser: () => ({
 				parse(chunk: string) {
 					abort.abort()
@@ -1385,7 +1389,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse(chunk: string) {
 					if (chunk === '\n') throw failure
@@ -1402,7 +1406,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse(chunk: string) {
 					if (chunk === '\n') throw failure
@@ -1420,7 +1424,7 @@ describe('AgentProvider — a throw from the framing seam', () => {
 		const provider = new RelayProvider({
 			url: 'https://provider.test',
 			model: SCRIPTED_MODEL,
-			fetch: createStreamingTransport(['body']),
+			fetch: createStreamingFetch(['body']),
 			parser: () => ({
 				parse(chunk: string) {
 					if (chunk !== '\n') return []

@@ -11,10 +11,9 @@ import {
 	MAX_ERROR_BODY_LENGTH,
 	SystemOneJudge,
 } from '@src/core'
-import { requireValue } from '@orkestrel/test'
+import { createRefusingFetch, requireValue } from '@orkestrel/test'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import {
-	createRefusingTransport,
 	JUDGE_ENVELOPE,
 	JUDGE_PROTOCOL_CASES,
 	RecordedBody,
@@ -356,7 +355,7 @@ describe('AgentJudge — HTTP and protocol failures', () => {
 			code: 'PROTOCOL',
 			message: 'judge error: answer label is missing',
 		})
-		const refusal = createRefusingTransport()
+		const refusal = createRefusingFetch()
 		const offline = new ScriptedJudge({
 			url: 'http://judge.test',
 			model: 'm',
@@ -550,7 +549,7 @@ describe('AgentJudge — cancellation and partial results', () => {
 	})
 
 	it('cancels an unresolved header hook through the caller signal', async () => {
-		const transport = createRefusingTransport()
+		const transport = createRefusingFetch()
 		const hook = new RecordedHeader(new Promise(() => {}))
 		const abort = new AbortController()
 		const judge = new ScriptedJudge({

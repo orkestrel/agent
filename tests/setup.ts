@@ -4773,53 +4773,6 @@ export function seedConversation(
 	return conversation
 }
 
-/** Holds signals recorded by a transport that rejects every request. */
-export interface RefusingTransportInterface {
-	readonly signals: readonly AbortSignal[]
-	readonly fetch: typeof globalThis.fetch
-}
-
-/**
- * Builds a transport that records the request signal and rejects without network access.
- *
- * @returns The transport with the signals it recorded
- */
-export function createRefusingTransport(): RefusingTransportInterface {
-	const recorded = createRecorder<readonly [signal: AbortSignal]>()
-	return {
-		get signals() {
-			return recorded.calls.map(([signal]) => signal)
-		},
-		fetch(_input, init) {
-			const signal = init?.signal
-			if (signal !== null && signal !== undefined) recorded.handler(signal)
-			return Promise.reject(new Error('fetch failed'))
-		},
-	}
-}
-
-/**
- * Builds a transport that enqueues each supplied UTF-8 chunk verbatim and closes.
- *
- * @param chunks - The text chunks the response body delivers, in order
- * @returns A fetch function that answers every request with an NDJSON stream of the chunks
- */
-export function createStreamingTransport(chunks: readonly string[]): typeof globalThis.fetch {
-	return () =>
-		Promise.resolve(
-			new Response(
-				new ReadableStream<Uint8Array>({
-					start(controller) {
-						const encoder = new TextEncoder()
-						for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
-						controller.close()
-					},
-				}),
-				{ headers: { 'Content-Type': 'application/x-ndjson' } },
-			),
-		)
-}
-
 /** Frames chunks directly or retains them for an explicit end-of-input fixture. */
 export class ScriptedFrame implements ProviderParserInterface<string> {
 	readonly #buffered: boolean

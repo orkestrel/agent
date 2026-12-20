@@ -101,7 +101,7 @@
 		"@orkestrel/scaffold": "^0.0.173",
 		"@orkestrel/server": "^0.0.37",
 		"@orkestrel/study": "^0.0.45",
-		"@orkestrel/test": "^0.0.63",
+		"@orkestrel/test": "^0.0.64",
 		"@types/node": "^26.6.12",
 		"oxfmt": "^0.83.0",
 		"oxlint": "1.96.0",
