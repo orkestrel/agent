@@ -10,6 +10,7 @@ import type {
 	AgentFrame,
 	AgentResult,
 	AgentStreamInterface,
+	AgentTurn,
 	AuthorityContext,
 	AuthorityDecision,
 	Message,
@@ -19,6 +20,7 @@ import type {
 	Selection,
 	ThinkContext,
 	ThinkingReplay,
+	AdapterContext,
 } from '@src/core'
 import { getEventListeners } from 'node:events'
 import {
@@ -10759,7 +10761,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, pacer, signal, authority, conversations, strict, select, recollect, builtins, delegates, workspace, think',
+			'Agent: unknown option "sytem"; the options are on, error, system, tools, instructions, skills, memos, workspaces, scope, limit, timeout, budget, allowance, pacer, signal, authority, conversations, strict, select, recollect, builtins, delegates, workspace, think, adapter',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['sytem'],
@@ -10782,7 +10784,7 @@ describe('Agent — the option doors refuse a member their type does not declare
 
 		expect(isContractError(streamed) && streamed.code).toBe('structure')
 		expect(isContractError(streamed) ? streamed.message : '').toBe(
-			'Agent: unknown option "temperature"; the options are think, schema, contract, check, limit, timeout, budget, allowance, signal, conversation, prompt, scope, workspace',
+			'Agent: unknown option "temperature"; the options are think, adapter, schema, contract, check, limit, timeout, budget, allowance, signal, conversation, prompt, scope, workspace',
 		)
 		expect(isContractError(streamed) ? streamed.context : undefined).toEqual({
 			path: ['temperature'],
@@ -13751,5 +13753,167 @@ describe('Agent — delegate failure teardown', () => {
 		})
 		await expect(agent.generate({ prompt: { content: 'Run both' } })).rejects.toBe(siblingBoom)
 		expect(delegateAborted.value).toBe(true)
+	})
+})
+
+describe('Agent — per-turn AdapterHandler and Skill.adapter routing', () => {
+	it('omits Skill.adapter without an explicit adapter option, surfaces loaded Skill.adapter labels via AdapterContext.adapters, and validates returned labels', async () => {
+		const skills = createSkillManager()
+		skills.add({
+			name: 'coding',
+			description: 'TypeScript.',
+			content: 'Fix types.',
+			adapter: 'ts-fix',
+		})
+		skills.add({
+			name: 'dom',
+			description: 'DOM APIs.',
+			content: 'Use standard DOM.',
+			adapter: 'dom-api',
+		})
+		skills.add({
+			name: 'plain',
+			description: 'No adapter.',
+			content: 'Plain notes.',
+		})
+		const provider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'c1', name: 'load', arguments: { skill: 'coding' } }],
+				},
+				{
+					content: '',
+					tools: [{ id: 'c2', name: 'load', arguments: { skill: 'dom' } }],
+				},
+				{ content: 'Done.' },
+			],
+			{ recorded: true },
+		)
+		const contexts: AdapterContext[] = []
+		const agent = createAgent(provider, {
+			skills,
+			builtins: ['load'],
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+		})
+		// Without an explicit adapter option, Skill.adapter is never silently forwarded.
+		await agent.generate({ prompt: { content: 'Start' } })
+		for (const call of provider.calls) {
+			expect(call.options?.adapter).toBeUndefined()
+		}
+
+		// With an explicit AdapterHandler, loaded Skill.adapter labels appear in load order.
+		const secondProvider = createScriptedProvider(
+			[
+				{
+					content: '',
+					tools: [{ id: 'c1', name: 'load', arguments: { skill: 'coding' } }],
+				},
+				{
+					content: '',
+					tools: [{ id: 'c2', name: 'load', arguments: { skill: 'dom' } }],
+				},
+				{ content: 'Done.' },
+			],
+			{ recorded: true },
+		)
+		const secondAgent = createAgent(secondProvider, {
+			skills,
+			builtins: ['load'],
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			adapter: (context) => {
+				contexts.push(context)
+				return context.adapters.at(-1)
+			},
+		})
+		await secondAgent.generate({ prompt: { content: 'Load both' } })
+		expect(contexts.map((entry) => entry.adapters)).toEqual([[], ['ts-fix'], ['ts-fix', 'dom-api']])
+		expect(secondProvider.calls.map((call) => call.options?.adapter)).toEqual([
+			undefined,
+			'ts-fix',
+			'dom-api',
+		])
+
+		for (const bad of ['', '   ', 'a>b', 'a#b', 'a@b', ['ok', 'bad#x']]) {
+			const error = captureError(() => createAgent(provider, { adapter: bad }))
+			expect(isContractError(error) ? error.code : error).toBe('placement')
+			await expect(
+				secondAgent.generate({
+					prompt: { content: 'Bad return' },
+					adapter: () => bad,
+				}),
+			).rejects.toSatisfy((err: unknown) => isContractError(err) && err.code === 'placement')
+		}
+	})
+
+	it('flattens multi-adapter skills in load order, canonicalizes handler and provider adapter arrays, and preserves explicit [] base', async () => {
+		const skills = createSkillManager()
+		skills.add({
+			name: 'pair',
+			description: 'Pair.',
+			content: 'Use pair.',
+			adapter: ['beta', 'alpha', 'beta'],
+		})
+		skills.add({
+			name: 'base',
+			description: 'Base.',
+			content: 'Explicit base.',
+			adapter: [],
+		})
+		skills.add({
+			name: 'single',
+			description: 'Single.',
+			content: 'Single adapter.',
+			adapter: 'gamma',
+		})
+		const provider = createScriptedProvider(
+			[
+				{ content: '', tools: [{ id: 'c1', name: 'load', arguments: { skill: 'pair' } }] },
+				{ content: '', tools: [{ id: 'c2', name: 'load', arguments: { skill: 'base' } }] },
+				{ content: '', tools: [{ id: 'c3', name: 'load', arguments: { skill: 'single' } }] },
+				{ content: 'Finished.', adapter: ['z', 'a', 'z'] },
+			],
+			{ recorded: true },
+		)
+		const contexts: AdapterContext[] = []
+		const seenDispatched: Array<string | readonly string[] | undefined> = []
+		const agent = createAgent(provider, {
+			skills,
+			builtins: ['load'],
+			authority: createAuthority({ fallback: { zone: 'default', verdict: 'allow' } }),
+			on: {
+				request: (_index, request) => {
+					seenDispatched.push(request.options?.adapter)
+				},
+			},
+			adapter: (context) => {
+				contexts.push(context)
+				return context.adapters.length === 0 ? [] : [...context.adapters].reverse()
+			},
+		})
+		const result = await agent.generate({ prompt: { content: 'Run multi' } })
+		expect(result.content).toBe('Finished.')
+		expect(result.partial).toBe(false)
+		expect(contexts.map((entry) => entry.adapters)).toEqual([
+			[],
+			['alpha', 'beta'],
+			['alpha', 'beta'],
+			['alpha', 'beta', 'gamma'],
+		])
+		expect(seenDispatched).toEqual([
+			[],
+			['alpha', 'beta'],
+			['alpha', 'beta'],
+			['alpha', 'beta', 'gamma'],
+		])
+		expect(provider.calls.map((call) => call.options?.adapter)).toEqual([
+			[],
+			['alpha', 'beta'],
+			['alpha', 'beta'],
+			['alpha', 'beta', 'gamma'],
+		])
+		expect(Object.isFrozen(provider.calls[0]?.options?.adapter)).toBe(true)
+		expect(Object.isFrozen(provider.calls[1]?.options?.adapter)).toBe(true)
+		expectTypeOf<AgentTurn['adapter']>().toEqualTypeOf<string | readonly string[] | undefined>()
 	})
 })

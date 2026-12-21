@@ -199,6 +199,7 @@ export const AGENT_OPTION_KEYS = Object.freeze([
 	'delegates',
 	'workspace',
 	'think',
+	'adapter',
 ] as const) satisfies ReadonlyArray<keyof AgentOptions>
 
 /** Lists the members `AgentDelegate` declares, frozen — the keys `Agent` admits on each delegate. */
@@ -225,6 +226,7 @@ export const AGENT_DELEGATE_KEYS = Object.freeze([
  */
 export const AGENT_RUN_KEYS = Object.freeze([
 	'think',
+	'adapter',
 	'schema',
 	'contract',
 	'check',

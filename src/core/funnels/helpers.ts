@@ -526,6 +526,7 @@ export function buildFunnelStageEvent(event: FunnelStageEvent): FunnelStageEvent
 		call: event.call,
 		index: event.index,
 		model: event.model,
+		...(event.adapter === undefined ? {} : { adapter: event.adapter }),
 		...(event.outcome === undefined ? {} : { outcome: event.outcome }),
 		action: event.action,
 		...(event.cause === undefined ? {} : { cause: event.cause }),

@@ -418,3 +418,50 @@ describe('SkillManager — each input is an exact record (claims F-R1 and F-R5)'
 		expect(roundTripJSON(stored)).toStrictEqual(stored)
 	})
 })
+
+describe('SkillManager — opaque adapter label', () => {
+	it('stores a valid adapter label, omits it when absent, and rejects invalid labels with placement', () => {
+		const manager = new SkillManager()
+		const plain = manager.add({ name: 'plain', description: 'Base.', content: 'Follow base.' })
+		expect('adapter' in plain).toBe(false)
+
+		const adapted = manager.add({
+			name: 'coding',
+			description: 'TypeScript.',
+			content: 'Fix types.',
+			adapter: 'ts-fix',
+		})
+		expect(adapted.adapter).toBe('ts-fix')
+
+		const baseSkill = manager.add({
+			name: 'base',
+			description: 'Explicit base.',
+			content: 'Base only.',
+			adapter: [],
+		})
+		expect(baseSkill.adapter).toStrictEqual([])
+		expect(Object.isFrozen(baseSkill.adapter)).toBe(true)
+
+		const multiSkill = manager.add({
+			name: 'multi',
+			description: 'Multiple adapters.',
+			content: 'Combine.',
+			adapter: ['dom-api', 'ts-fix', 'dom-api'],
+		})
+		expect(multiSkill.adapter).toStrictEqual(['dom-api', 'ts-fix'])
+		expect(Object.isFrozen(multiSkill.adapter)).toBe(true)
+
+		for (const bad of ['', '   ', 'a>b', 'a#b', 'a@b', 42, ['ok', 'bad#x'], ['ok', '  ']]) {
+			const error = captureError(() =>
+				invokeUnchecked(manager, manager.add, [
+					{ name: 'bad', description: 'Bad.', content: 'X', adapter: bad },
+				]),
+			)
+			expect(isContractError(error) ? [error.code, error.context] : error).toEqual([
+				'placement',
+				expect.objectContaining({ path: ['input', 'adapter'] }),
+			])
+		}
+		expect(manager.count).toBe(4)
+	})
+})

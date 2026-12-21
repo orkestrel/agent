@@ -1,4 +1,5 @@
 import type {
+	AdapterHandler,
 	AgentChunk,
 	AgentInterface,
 	AgentOptions,
@@ -479,6 +480,13 @@ export interface LedgerOptions {
 	 * think to the generation cap, and the answer pass exists to produce the reply.
 	 */
 	readonly think?: boolean | ThinkHandler
+	/**
+	 * Selects an opaque adapter label or label array for ledger request passes (`[]` selects the
+	 * explicit unadapted base; arrays are deduplicated, sorted lexicographically by UTF-16 code unit,
+	 * and frozen); calibration omits it so prompt scaling measures the shared base tokenizer and
+	 * template.
+	 */
+	readonly adapter?: string | readonly string[] | AdapterHandler
 	readonly gauge?: LedgerGauge
 	readonly lookups?: readonly LedgerLookup[]
 	readonly writes?: readonly LedgerWrite[]

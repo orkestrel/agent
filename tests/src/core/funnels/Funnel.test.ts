@@ -1163,3 +1163,174 @@ describe('Funnel', () => {
 		expect(faults).toEqual([])
 	})
 })
+
+describe('Funnel — multi-adapter routing on a shared base provider', () => {
+	it('hashes stage adapter into model digest, preserves unadapted digest, validates labels, and forwards/emits adapters', async () => {
+		const seenOptions: Array<ProviderStreamOptions | undefined> = []
+		const stageEvents: FunnelStageEvent[] = []
+		const faultEvents: FunnelFaultEvent[] = []
+		const replies: readonly ProviderResult[] = [
+			{ content: 'draft', adapter: 'triage-digest' },
+			{ content: 'final', adapter: 'code-digest' },
+		]
+		const cursorState = { value: 0 }
+		const sharedBase = createRecordingFunnelProvider({
+			id: 'shared-1b',
+			model: 'sovereign-1b',
+			onCall: (_messages, options) => {
+				seenOptions.push(options)
+			},
+			generate: async () => {
+				const next = replies[cursorState.value] ?? { content: 'overflow' }
+				cursorState.value += 1
+				return next
+			},
+		})
+		const gate = createRecordingFunnelGate(async ({ stage }) => ({
+			verdict: stage === 0 ? 'refuse' : 'accept',
+		}))
+		const unadapted = new Funnel({
+			stages: [{ provider: sharedBase }, { provider: sharedBase }],
+			fallback: 'none',
+			gate,
+		})
+		const adapted = new Funnel({
+			stages: [
+				{ provider: sharedBase, adapter: 'triage' },
+				{ provider: sharedBase, adapter: 'code' },
+			],
+			fallback: 'none',
+			gate,
+			on: {
+				stage: (event) => stageEvents.push(event),
+				fault: (event) => faultEvents.push(event),
+			},
+		})
+		expect(unadapted.model.startsWith('sovereign-1b>sovereign-1b#')).toBe(true)
+		expect(adapted.model.startsWith('sovereign-1b>sovereign-1b#')).toBe(true)
+		expect(adapted.model).not.toBe(unadapted.model)
+
+		const same = new Funnel({
+			stages: [
+				{ provider: sharedBase, adapter: 'triage' },
+				{ provider: sharedBase, adapter: 'code' },
+			],
+			fallback: 'none',
+			gate,
+		})
+		expect(adapted.model).toBe(same.model)
+
+		const result = await adapted.generate(BASE_MESSAGES, new AbortController().signal, undefined, {
+			adapter: 'caller-default',
+		})
+		expect(result.content).toBe('final')
+		expect(result.adapter).toBe('code-digest')
+		expect(seenOptions).toEqual([
+			{ think: false, adapter: 'triage' },
+			{ think: false, adapter: 'code' },
+		])
+		expect(stageEvents.map((event) => event.adapter)).toEqual(['triage', 'code'])
+		expect(faultEvents).toEqual([])
+
+		for (const bad of ['', '   ', 'a>b', 'a#b', 'a@b']) {
+			const stageError = captureError(
+				() => new Funnel({ stages: [{ provider: sharedBase, adapter: bad }], fallback: 'none' }),
+			)
+			expect(isContractError(stageError) ? stageError.code : stageError).toBe('placement')
+			const callError = await adapted
+				.generate(BASE_MESSAGES, new AbortController().signal, undefined, { adapter: bad })
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				)
+			expect(isContractError(callError) ? callError.code : callError).toBe('placement')
+		}
+
+		// Funnel stays TOOLS-free even when stage adapters are configured.
+		const toolError = await adapted
+			.generate(BASE_MESSAGES, new AbortController().signal, [{ name: 'lookup' }])
+			.then(
+				() => undefined,
+				(error: unknown) => error,
+			)
+		expect(isFunnelError(toolError) ? toolError.code : toolError).toBe('TOOLS')
+	})
+
+	it('canonicalizes one-or-many adapter lists order-independently in digests, overrides caller defaults with [], and rejects invalid arrays', async () => {
+		const seenOptions: Array<ProviderStreamOptions | undefined> = []
+		const stageEvents: FunnelStageEvent[] = []
+		const sharedBase = createRecordingFunnelProvider({
+			id: 'shared-multi',
+			model: 'sovereign-1b',
+			onCall: (_messages, options) => {
+				seenOptions.push(options)
+			},
+			generate: async () => ({ content: 'ok', adapter: ['z', 'a', 'z'] }),
+		})
+		const gate = createRecordingFunnelGate(async ({ stage }) => ({
+			verdict: stage === 0 ? 'refuse' : 'accept',
+		}))
+		const omitted = new Funnel({ stages: [{ provider: sharedBase }], fallback: 'none' })
+		const explicitBase = new Funnel({
+			stages: [{ provider: sharedBase, adapter: [] }],
+			fallback: 'none',
+		})
+		expect(explicitBase.model).not.toBe(omitted.model)
+
+		const single = new Funnel({
+			stages: [{ provider: sharedBase, adapter: 'a' }],
+			fallback: 'none',
+		})
+		const singleton = new Funnel({
+			stages: [{ provider: sharedBase, adapter: ['a'] }],
+			fallback: 'none',
+		})
+		expect(singleton.model).toBe(single.model)
+
+		const ab = new Funnel({
+			stages: [{ provider: sharedBase, adapter: ['a', 'b'] }],
+			fallback: 'none',
+		})
+		const baDup = new Funnel({
+			stages: [{ provider: sharedBase, adapter: ['b', 'a', 'a'] }],
+			fallback: 'none',
+		})
+		expect(baDup.model).toBe(ab.model)
+
+		const mixed = new Funnel({
+			stages: [{ provider: sharedBase, adapter: [] }, { provider: sharedBase }],
+			fallback: 'none',
+			gate,
+			on: { stage: (event) => stageEvents.push(event) },
+		})
+		const result = await mixed.generate(BASE_MESSAGES, new AbortController().signal, undefined, {
+			adapter: ['b', 'a', 'a'],
+		})
+		expect(result.adapter).toEqual(['a', 'z'])
+		expect(Object.isFrozen(result.adapter)).toBe(true)
+		expect(seenOptions).toEqual([
+			{ think: false, adapter: [] },
+			{ think: false, adapter: ['a', 'b'] },
+		])
+		expect(stageEvents.map((event) => event.adapter)).toEqual([[], ['a', 'b']])
+
+		for (const bad of [
+			['ok', ''],
+			['ok', 'a>b'],
+			['ok', 'a#b'],
+			['ok', 'a@b'],
+		]) {
+			const stageError = captureError(
+				() => new Funnel({ stages: [{ provider: sharedBase, adapter: bad }], fallback: 'none' }),
+			)
+			expect(isContractError(stageError) ? stageError.code : stageError).toBe('placement')
+			const callError = await mixed
+				.generate(BASE_MESSAGES, new AbortController().signal, undefined, { adapter: bad })
+				.then(
+					() => undefined,
+					(error: unknown) => error,
+				)
+			expect(isContractError(callError) ? callError.code : callError).toBe('placement')
+		}
+	})
+})

@@ -210,6 +210,11 @@ export interface FunnelDraft {
 	readonly stage: number
 	/** Holds the model identifier of the refusing upstream stage. */
 	readonly model: string
+	/**
+	 * Holds the opaque adapter label or canonical sorted-unique label array of the refusing
+	 * upstream stage when configured (`[]` denotes the explicit unadapted base).
+	 */
+	readonly adapter?: string | readonly string[]
 	/** Holds the upstream draft text without reasoning chains or tool calls. */
 	readonly content: string
 	/** Names why the upstream draft entered refinement. */
@@ -251,6 +256,13 @@ export type FunnelBandHandler = (question: JudgeQuestion, answer: JudgeAnswer) =
 export interface FunnelStage {
 	/** Supplies the stage provider, whose `model` must contain neither `>` nor `#`. */
 	readonly provider: ProviderInterface
+	/**
+	 * Selects an optional opaque adapter label or label array forwarded as
+	 * {@link ProviderStreamOptions.adapter} when invoking this stage (`[]` selects the explicit
+	 * unadapted base; arrays are deduplicated, sorted lexicographically by UTF-16 code unit, and
+	 * frozen), allowing multiple stages to share one base provider instance.
+	 */
+	readonly adapter?: string | readonly string[]
 	/** Caps request tokens in this stage's scale; requires `measure` when set. */
 	readonly window?: number
 	/** Measures prompt tokens before running this stage; required when `window` is set. */
@@ -297,6 +309,11 @@ export interface FunnelStageEvent {
 	readonly index: number
 	/** Holds the stage provider or judge model identifier. */
 	readonly model: string
+	/**
+	 * Holds the opaque stage adapter label or canonical sorted-unique label array when configured
+	 * (`[]` denotes the explicit unadapted base).
+	 */
+	readonly adapter?: string | readonly string[]
 	/** Names the recorded outcome when the stage executed. */
 	readonly outcome?: FunnelOutcome
 	/** Names the transition action concluded for this step. */
@@ -317,6 +334,11 @@ export interface FunnelFaultEvent {
 	readonly index: number
 	/** Holds the stage provider or judge model identifier. */
 	readonly model: string
+	/**
+	 * Holds the opaque stage adapter label or canonical sorted-unique label array when configured
+	 * (`[]` denotes the explicit unadapted base).
+	 */
+	readonly adapter?: string | readonly string[]
 	/** Identifies which component raised the contained failure. */
 	readonly source: FunnelFaultSource
 	/** Carries the raw thrown value or violation error. */

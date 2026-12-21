@@ -17,7 +17,7 @@ import {
 } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import { createFile } from '@orkestrel/workspace'
-import { removeEntries } from '../../helpers.js'
+import { removeEntries, requireAdapterLabels } from '../../helpers.js'
 import { SKILL_MANAGER_KEYS, SKILL_SECTION_HEADER } from '../constants.js'
 import { skillInputContract } from '../contracts.js'
 import { renderIndexEntry, requireRecordInput } from '../helpers.js'
@@ -138,6 +138,11 @@ export class SkillManager implements SkillManagerInterface {
 				context: { path: ['input', 'tools'], limit: 'readonly string[]', received: preview(given) },
 			})
 		}
+		const givenAdapter: unknown = isRecord(input) ? input.adapter : undefined
+		const adapter =
+			givenAdapter === undefined
+				? undefined
+				: requireAdapterLabels(givenAdapter, 'SkillManager', ['input', 'adapter'])
 		requireRecordInput(input, skillInputContract, 'SkillManager', 'SkillInput')
 		return {
 			id: crypto.randomUUID(),
@@ -146,6 +151,7 @@ export class SkillManager implements SkillManagerInterface {
 			content: input.content,
 			files: (input.files ?? []).map((file) => createFile(file)),
 			tools: tools === undefined ? [] : tools,
+			...(adapter === undefined ? {} : { adapter }),
 		}
 	}
 

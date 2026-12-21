@@ -6,7 +6,9 @@ import {
 	optionalShape,
 	rawShape,
 	stringShape,
+	unionShape,
 } from '@orkestrel/contract'
+import { ADAPTER_LABEL_PATTERN } from '../constants.js'
 
 /** Describes a stored memo revision exactly. */
 export const memoShape = objectShape({
@@ -79,4 +81,10 @@ export const skillInputShape = objectShape({
 	content: stringShape(),
 	tools: optionalShape(arrayShape(stringShape())),
 	files: optionalShape(arrayShape(rawShape({}))),
+	adapter: optionalShape(
+		unionShape(
+			stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN }),
+			arrayShape(stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN })),
+		),
+	),
 }) satisfies ContractShape

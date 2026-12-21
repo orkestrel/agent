@@ -162,4 +162,5 @@ export const SYSTEM_ONE_OPTION_KEYS = Object.freeze([
 export const STREAM_OPTION_KEYS = Object.freeze([
 	'think',
 	'schema',
+	'adapter',
 ] as const) satisfies ReadonlyArray<keyof ProviderStreamOptions>

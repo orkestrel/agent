@@ -32,3 +32,9 @@ export const LITERAL_ID = /\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+\b/g
  * shared instance keeps no position between reads.
  */
 export const LITERAL_NUMBER = /(?<![\w.])\d[\d,]*(?:\.\d+)?/g
+
+/**
+ * Matches a non-empty, non-whitespace-only opaque adapter label free of `>`, `#`, and `@`, the
+ * separators reserved by composite funnel and judge model strings.
+ */
+export const ADAPTER_LABEL_PATTERN = /^(?!.*[>#@])(?=.*\S)[\s\S]+$/

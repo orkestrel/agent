@@ -512,3 +512,91 @@ describe('RelayProvider — the census door refuses a member its type does not d
 		>().toEqualTypeOf<never>()
 	})
 })
+
+describe('RelayProvider — adapter wire round-trip and validation', () => {
+	it('forwards options.adapter on the wire and admits result.adapter without changing unadapted payloads', () => {
+		const relay = new RelayProvider({ url: 'https://relay.example/relay', model: SCRIPTED_MODEL })
+		const plain = JSON.stringify(relay.encode({ messages: [], options: { think: false } }))
+		expect(plain).toBe('{"messages":[],"options":{"think":false}}')
+
+		const adapted = JSON.stringify(
+			relay.encode({ messages: [], options: { think: true, adapter: 'ts-fix' } }),
+		)
+		expect(adapted).toBe('{"messages":[],"options":{"think":true,"adapter":"ts-fix"}}')
+		expect(parseJSONAs(adapted, providerRequestContract.is)).toEqual({
+			messages: [],
+			options: { think: true, adapter: 'ts-fix' },
+		})
+
+		const badRequest = captureError(() =>
+			relay.encode({ messages: [], options: { adapter: 'bad#label' } }),
+		)
+		expect(isProviderError(badRequest) ? badRequest.code : badRequest).toBe('PROTOCOL')
+
+		const frame = relay.read({
+			channel: 'result',
+			result: { content: 'ok', adapter: 'digest01' },
+		})
+		expect(frame.result).toEqual({ content: 'ok', adapter: 'digest01' })
+
+		const badFrame = captureError(() =>
+			relay.read({
+				channel: 'result',
+				result: { content: 'ok', adapter: '   ' },
+			}),
+		)
+		expect(isProviderError(badFrame) ? badFrame.code : badFrame).toBe('PROTOCOL')
+
+		const baseEncoded = JSON.stringify(relay.encode({ messages: [], options: { adapter: [] } }))
+		expect(baseEncoded).toBe('{"messages":[],"options":{"adapter":[]}}')
+		expect(parseJSONAs(baseEncoded, providerRequestContract.is)).toEqual({
+			messages: [],
+			options: { adapter: [] },
+		})
+
+		const multiEncoded = JSON.stringify(
+			relay.encode({ messages: [], options: { adapter: ['b', 'a', 'a'] } }),
+		)
+		expect(multiEncoded).toBe('{"messages":[],"options":{"adapter":["a","b"]}}')
+		expect(parseJSONAs(multiEncoded, providerRequestContract.is)).toEqual({
+			messages: [],
+			options: { adapter: ['a', 'b'] },
+		})
+
+		const badArrayRequest = captureError(() =>
+			relay.encode({ messages: [], options: { adapter: ['ok', 'bad#label'] } }),
+		)
+		expect(isProviderError(badArrayRequest) ? badArrayRequest.code : badArrayRequest).toBe(
+			'PROTOCOL',
+		)
+
+		const multiFrame = relay.read({
+			channel: 'result',
+			result: { content: 'ok', adapter: ['z', 'a', 'z'] },
+		})
+		expect(multiFrame.result).toEqual({ content: 'ok', adapter: ['a', 'z'] })
+		expect(Object.isFrozen(multiFrame.result?.adapter)).toBe(true)
+
+		const abortErr = captureError(() =>
+			relay.read({
+				channel: 'abort',
+				partial: { content: 'cut', adapter: ['b', 'a', 'a'] },
+			}),
+		)
+		expect(abortErr instanceof ProviderAbortError ? abortErr.partial.adapter : abortErr).toEqual([
+			'a',
+			'b',
+		])
+		expect(
+			abortErr instanceof ProviderAbortError ? Object.isFrozen(abortErr.partial.adapter) : false,
+		).toBe(true)
+
+		const badArrayFrame = captureError(() =>
+			relay.read({
+				channel: 'result',
+				result: { content: 'ok', adapter: ['ok', '   '] },
+			}),
+		)
+		expect(isProviderError(badArrayFrame) ? badArrayFrame.code : badArrayFrame).toBe('PROTOCOL')
+	})
+})

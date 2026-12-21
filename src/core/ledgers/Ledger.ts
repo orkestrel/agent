@@ -1,4 +1,5 @@
 import type {
+	AdapterHandler,
 	AgentBuiltin,
 	AgentChunk,
 	AgentDelegate,
@@ -80,6 +81,7 @@ import {
 	filterAdvertisedTools,
 	filterBuiltinCandidates,
 	renderToolValue,
+	requireAdapter,
 	requireBuiltins,
 	requireDelegates,
 	requireScope,
@@ -196,6 +198,7 @@ export class Ledger implements LedgerInterface {
 	// The provider's model, read once at construction; a stored gauge holds only under it.
 	readonly #model: string
 	readonly #options: LedgerOptions
+	readonly #adapter: string | readonly string[] | AdapterHandler | undefined
 	readonly #replay: ThinkingReplay
 	readonly #predict: number
 	readonly #share: LedgerShare
@@ -250,6 +253,7 @@ export class Ledger implements LedgerInterface {
 		refuseOptionKeys(options.agent, LEDGER_AGENT_KEYS, 'Ledger agent', 'LedgerAgentOptions')
 		refuseOptionKeys(options.share, LEDGER_SHARE_KEYS, 'Ledger share', 'LedgerShare')
 		requireThink(options.think)
+		this.#adapter = requireAdapter(options.adapter)
 		this.#model = requireProviderModel(provider, 'Ledger')
 		for (const key of ['category', 'topic', 'correction', 'amends', 'supersedes'] as const) {
 			const value = options.thresholds[key]
@@ -736,6 +740,7 @@ export class Ledger implements LedgerInterface {
 					request,
 					caller,
 					this.#options.think,
+					this.#adapter,
 					passScope,
 					sink?.channel,
 				).catch((error: unknown): AgentResult => {
@@ -787,7 +792,7 @@ export class Ledger implements LedgerInterface {
 				passes.push(
 					this.#dropStrayCalls(
 						request,
-						await this.#generatePass(request, caller, false, answer, sink?.channel),
+						await this.#generatePass(request, caller, false, this.#adapter, answer, sink?.channel),
 					),
 				)
 				// An answer pass the gate stopped at its request rejects, unless the caller aborted.
@@ -939,6 +944,7 @@ export class Ledger implements LedgerInterface {
 		request: LedgerRequest,
 		signal: AbortSignal,
 		think: boolean | ThinkHandler | undefined,
+		adapter: string | readonly string[] | AdapterHandler | undefined,
 		scope: ScopeInterface | undefined,
 		sink: ChannelInterface<AgentChunk> | undefined,
 	): Promise<AgentResult> {
@@ -949,6 +955,7 @@ export class Ledger implements LedgerInterface {
 			signal: stop === undefined ? signal : linkSignal(signal, stop),
 			conversation: this.#conversation,
 			...(think === undefined ? {} : { think }),
+			...(adapter === undefined ? {} : { adapter }),
 			...(scope === undefined ? {} : { scope }),
 		}
 		try {

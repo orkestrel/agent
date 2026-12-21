@@ -157,3 +157,44 @@ export function isPositiveSafeInteger(value: unknown): value is number {
 export function isNonNegativeSafeInteger(value: unknown): value is number {
 	return isFiniteNumber(value) && Number.isSafeInteger(value) && value >= 0
 }
+
+/**
+ * Checks whether a value is a valid opaque adapter label: a non-empty, non-whitespace-only string
+ * free of `>`, `#`, and `@`.
+ *
+ * @param value - The unknown adapter label candidate
+ * @returns True if `value` is a valid opaque adapter label; false otherwise
+ * @example
+ * ```ts
+ * isAdapterLabel('ts-fix') // true
+ * isAdapterLabel('  ') // false
+ * isAdapterLabel('a#b') // false
+ * ```
+ */
+export function isAdapterLabel(value: unknown): value is string {
+	return (
+		isString(value) &&
+		value.trim().length > 0 &&
+		!value.includes('>') &&
+		!value.includes('#') &&
+		!value.includes('@')
+	)
+}
+
+/**
+ * Checks whether a value is one valid opaque adapter label or a dense array of valid opaque
+ * adapter labels (including `[]`, which selects the explicit unadapted base).
+ *
+ * @param value - The unknown adapter label or label-list candidate
+ * @returns True if `value` is a valid label or dense array of valid labels; false otherwise
+ * @example
+ * ```ts
+ * isAdapterLabels('ts-fix') // true
+ * isAdapterLabels([]) // true
+ * isAdapterLabels(['dom-api', 'ts-fix']) // true
+ * isAdapterLabels(['ts-fix', 'bad#x']) // false
+ * ```
+ */
+export function isAdapterLabels(value: unknown): value is string | readonly string[] {
+	return isAdapterLabel(value) || arrayOf(isAdapterLabel)(value)
+}

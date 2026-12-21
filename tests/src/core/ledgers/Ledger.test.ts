@@ -10564,7 +10564,7 @@ describe('Ledger — the option doors refuse a member their type does not declar
 
 		expect(isContractError(error) && error.code).toBe('structure')
 		expect(isContractError(error) ? error.message : '').toBe(
-			'Ledger: unknown option "gaug"; the options are judge, system, topics, questions, thresholds, capacity, predict, think, gauge, lookups, writes, share, agent, snapshot',
+			'Ledger: unknown option "gaug"; the options are judge, system, topics, questions, thresholds, capacity, predict, think, adapter, gauge, lookups, writes, share, agent, snapshot',
 		)
 		expect(isContractError(error) ? error.context : undefined).toEqual({
 			path: ['gaug'],
@@ -16085,5 +16085,79 @@ describe('Ledger — Tier A recollect and share enforcement', () => {
 		expect(result.content).toBe('Done.')
 		expect(narrowed.applied).toBe(true)
 		expect(ledger.agent.context.scope?.name).toBe('narrowed')
+	})
+})
+
+describe('Ledger — adapter routing keeps gauge calibration base-pinned', () => {
+	it('omits options.adapter on calibration calls, forwards it on request passes, and validates invalid labels', async () => {
+		for (const bad of ['', '   ', 'a>b', 'a#b', 'a@b']) {
+			const error = captureError(() =>
+				createLedger(createScriptedProvider([]), buildLedgerOptions({ adapter: bad })),
+			)
+			expect(isContractError(error) ? error.code : error).toBe('placement')
+		}
+		const provider = createScriptedProvider(
+			[
+				// Calibration calls (with, without)
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				// Pass 1 empty -> triggers Pass 2 answer pass
+				{ content: '', usage: { prompt: 20, completion: 0, total: 20 } },
+				// Pass 2 answers cleanly
+				{ content: 'Routed answer.', usage: { prompt: 30, completion: 5, total: 35 } },
+			],
+			{ recorded: true },
+		)
+		const { gauge: _gauge, ...uncalibrated } = buildLedgerOptions({
+			capacity: 4_000,
+			predict: 100,
+		})
+		const ledger = createLedger(provider, {
+			...uncalibrated,
+			adapter: (context) => (context.tools > 0 ? 'tool-adapter' : 'synth-adapter'),
+		})
+		const result = await ledger.respond('Check routing.')
+		expect(result.content).toBe('Routed answer.')
+		expect(result.passes).toHaveLength(2)
+		expect(provider.calls[0]?.options).toEqual({ think: false })
+		expect(provider.calls[1]?.options).toEqual({ think: false })
+		expect(provider.calls[2]?.options?.adapter).toBe('tool-adapter')
+		expect(provider.calls[3]?.options?.adapter).toBe('synth-adapter')
+
+		const badListError = captureError(() =>
+			createLedger(createScriptedProvider([]), buildLedgerOptions({ adapter: ['ok', 'bad@x'] })),
+		)
+		expect(isContractError(badListError) ? badListError.code : badListError).toBe('placement')
+
+		const mutable = ['b', 'a', 'a']
+		const multiProvider = createScriptedProvider(
+			[
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				{ content: 'Canonical multi.', usage: { prompt: 30, completion: 5, total: 35 } },
+			],
+			{ recorded: true },
+		)
+		const multiLedger = createLedger(multiProvider, { ...uncalibrated, adapter: mutable })
+		mutable.push('c')
+		const multiResult = await multiLedger.respond('Check frozen list.')
+		expect(multiResult.content).toBe('Canonical multi.')
+		expect(multiProvider.calls[0]?.options).toEqual({ think: false })
+		expect(multiProvider.calls[1]?.options).toEqual({ think: false })
+		expect(multiProvider.calls[2]?.options?.adapter).toEqual(['a', 'b'])
+
+		const baseProvider = createScriptedProvider(
+			[
+				{ content: '', usage: { prompt: 25, completion: 1, total: 26 } },
+				{ content: '', usage: { prompt: 20, completion: 1, total: 21 } },
+				{ content: 'Explicit base.', usage: { prompt: 30, completion: 5, total: 35 } },
+			],
+			{ recorded: true },
+		)
+		const baseLedger = createLedger(baseProvider, { ...uncalibrated, adapter: [] })
+		await baseLedger.respond('Check empty array.')
+		expect(baseProvider.calls[0]?.options).toEqual({ think: false })
+		expect(baseProvider.calls[1]?.options).toEqual({ think: false })
+		expect(baseProvider.calls[2]?.options?.adapter).toEqual([])
 	})
 })

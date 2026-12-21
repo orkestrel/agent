@@ -125,6 +125,7 @@ export const FUNNEL_TABLE_KEYS = Object.freeze([
 /** Lists the members `FunnelStage` declares, frozen. */
 export const FUNNEL_STAGE_KEYS = Object.freeze([
 	'provider',
+	'adapter',
 	'window',
 	'measure',
 	'handoff',

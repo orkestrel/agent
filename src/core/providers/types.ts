@@ -43,6 +43,12 @@ export interface ProviderResult {
 	 * is not the request's prompt `truncate` setting.
 	 */
 	readonly truncated?: boolean
+	/**
+	 * Holds the opaque adapter label or canonical sorted-unique label array that served this turn
+	 * when reported by the provider (`[]` denotes the explicit unadapted base), keeping
+	 * {@link ProviderInterface.model} base-pinned for gauge caching and funnel naming.
+	 */
+	readonly adapter?: string | readonly string[]
 }
 
 /**
@@ -84,6 +90,13 @@ export interface ProviderStreamOptions {
 	readonly think?: boolean
 	/** Constrains the response to this JSON-Schema shape (the same open record {@link ToolDefinition.parameters} uses). Default: no constraint. */
 	readonly schema?: Readonly<Record<string, unknown>>
+	/**
+	 * Selects one opaque adapter label or an array of opaque adapter labels for this call on a
+	 * shared base provider (`[]` selects the explicit unadapted base). Arrays are deduplicated and
+	 * sorted lexicographically by UTF-16 code unit so order never matters. Default: provider base or
+	 * active default.
+	 */
+	readonly adapter?: string | readonly string[]
 }
 
 /**

@@ -15,6 +15,7 @@ import {
 	optionalOf,
 } from '@orkestrel/contract'
 import { isToolCall } from '@orkestrel/tool'
+import { isAdapterLabels } from '../validators.js'
 
 /**
  * Checks whether a value carries the members {@link ProviderResult} publishes: a string `content`, and
@@ -43,8 +44,9 @@ export const isProviderResult: Guard<ProviderResult> = objectOf(
 		tools: arrayOf(isToolCall),
 		usage: objectOf({ prompt: isBudgetAmount, completion: isBudgetAmount, total: isBudgetAmount }),
 		truncated: isBoolean,
+		adapter: isAdapterLabels,
 	},
-	['thinking', 'tools', 'usage', 'truncated'],
+	['thinking', 'tools', 'usage', 'truncated', 'adapter'],
 )
 
 /**

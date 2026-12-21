@@ -24,7 +24,7 @@ import {
 } from './errors.js'
 import { ThinkSplitter } from './ThinkSplitter.js'
 import { buildProviderResult, readChunks, buildProviderHeaders, readFailure } from './helpers.js'
-import { joinThinking } from '../helpers.js'
+import { joinThinking, requireAdapterLabels } from '../helpers.js'
 
 /**
  * Implements bounded HTTP streaming and result assembly behind concrete wire seams.
@@ -183,6 +183,13 @@ export abstract class AgentProvider<
 		options?: ProviderStreamOptions,
 	): AsyncGenerator<ProviderDelta, ProviderResult> {
 		refuseOptionKeys(options, STREAM_OPTION_KEYS, 'AgentProvider', 'ProviderStreamOptions')
+		const streamOptions: ProviderStreamOptions | undefined =
+			options?.adapter === undefined
+				? options
+				: {
+						...options,
+						adapter: requireAdapterLabels(options.adapter, 'AgentProvider', ['options', 'adapter']),
+					}
 		if (signal.aborted) throw new ProviderAbortError({ content: '' })
 		const timeout = new Timeout({ ms: this.#timeout })
 		timeout.start()
@@ -190,7 +197,7 @@ export abstract class AgentProvider<
 		try {
 			const parser = this.#frame(combined)
 			try {
-				return yield* this.#read(parser, messages, tools, options, combined)
+				return yield* this.#read(parser, messages, tools, streamOptions, combined)
 			} finally {
 				parser.clear()
 			}

@@ -17824,6 +17824,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 		delegates: [{ name: 'researcher', description: 'Check facts.', scope: {} }],
 		workspace: 'north',
 		think: false,
+		adapter: 'ts-fix',
 	}
 }
 
@@ -17836,6 +17837,7 @@ export function buildRequiredAgentOptions(): Required<AgentOptions> {
 export function buildRequiredRunOptions(): Required<AgentRunOptions> {
 	return {
 		think: false,
+		adapter: 'ts-fix',
 		schema: { type: 'object' },
 		contract: createContract(objectShape({ ok: booleanShape() })),
 		check: () => true,
@@ -17891,6 +17893,7 @@ export function buildRequiredLedgerOptions(): Required<LedgerOptions> {
 		capacity: base.capacity,
 		predict: 1,
 		think: false,
+		adapter: 'ts-fix',
 		gauge: { scale: 1, overhead: 0 },
 		lookups: base.lookups ?? [],
 		writes: [createGuideContactWrite()],

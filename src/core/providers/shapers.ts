@@ -10,6 +10,7 @@ import {
 	stringShape,
 	unionShape,
 } from '@orkestrel/contract'
+import { ADAPTER_LABEL_PATTERN } from '../constants.js'
 import { messageShape, tokenUsageShape, toolCallShape } from '../shapers.js'
 
 /**
@@ -35,6 +36,12 @@ export const providerRequestShape = objectShape({
 		objectShape({
 			think: optionalShape(booleanShape()),
 			schema: optionalShape(recordShape(jsonShape())),
+			adapter: optionalShape(
+				unionShape(
+					stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN }),
+					arrayShape(stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN })),
+				),
+			),
 		}),
 	),
 }) satisfies ContractShape
@@ -52,6 +59,12 @@ export const providerResultShape = objectShape({
 	tools: optionalShape(arrayShape(toolCallShape)),
 	usage: optionalShape(tokenUsageShape),
 	truncated: optionalShape(booleanShape()),
+	adapter: optionalShape(
+		unionShape(
+			stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN }),
+			arrayShape(stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN })),
+		),
+	),
 }) satisfies ContractShape
 
 /**

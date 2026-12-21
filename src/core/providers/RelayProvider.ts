@@ -6,6 +6,7 @@ import type {
 } from './types.js'
 import { attempt, cloneJSONValue, refuseOptionKeys } from '@orkestrel/contract'
 import { createNDJSONParser } from '@orkestrel/ndjson'
+import { requireAdapterLabels } from '../helpers.js'
 import { AgentProvider } from './AgentProvider.js'
 import { RELAY_PROVIDER_KEYS } from './constants.js'
 import { ProviderAbortError, ProviderError } from './errors.js'
@@ -119,9 +120,33 @@ export class RelayProvider extends AgentProvider {
 			case 'thinking':
 				return { content: '', thinking: record.text, tools: [] }
 			case 'result':
-				return { content: '', thinking: '', tools: [], result: record.result }
+				return {
+					content: '',
+					thinking: '',
+					tools: [],
+					result:
+						record.result.adapter === undefined
+							? record.result
+							: {
+									...record.result,
+									adapter: requireAdapterLabels(record.result.adapter, 'RelayProvider', [
+										'result',
+										'adapter',
+									]),
+								},
+				}
 			case 'abort':
-				throw new ProviderAbortError(record.partial)
+				throw new ProviderAbortError(
+					record.partial.adapter === undefined
+						? record.partial
+						: {
+								...record.partial,
+								adapter: requireAdapterLabels(record.partial.adapter, 'RelayProvider', [
+									'partial',
+									'adapter',
+								]),
+							},
+				)
 			case 'error':
 				throw new ProviderError('PROVIDER', record.message)
 		}

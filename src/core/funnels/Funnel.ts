@@ -41,11 +41,11 @@ import {
 } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import { Timeout } from '@orkestrel/timeout'
-import { sanitizeUsage, sumUsage } from '../helpers.js'
+import { requireAdapterLabels, sanitizeUsage, sumUsage } from '../helpers.js'
 import { STREAM_OPTION_KEYS } from '../providers/constants.js'
 import { isProviderAbortError, ProviderAbortError } from '../providers/errors.js'
 import { requireProviderModel, requireProviderResult } from '../providers/helpers.js'
-import { isPositiveSafeInteger } from '../validators.js'
+import { isAdapterLabels, isPositiveSafeInteger } from '../validators.js'
 import { compileFunnel } from './compilers.js'
 import { FUNNEL_NAME, FUNNEL_ROWS } from './constants.js'
 import { FunnelError } from './errors.js'
@@ -92,6 +92,7 @@ export class Funnel implements ProviderInterface {
 		Readonly<{
 			provider: ProviderInterface
 			model: string
+			adapter: string | readonly string[] | undefined
 			window: number | undefined
 			measure: FunnelMeasureHandler | undefined
 			handoff: FunnelHandoffHandler | undefined
@@ -154,6 +155,11 @@ export class Funnel implements ProviderInterface {
 		const sharedTable = resolved.table ?? defaultTable
 
 		const resolvedStages = resolved.stages.map((entry, index) => {
+			const givenAdapter: unknown = isRecord(entry) ? entry.adapter : undefined
+			const checkedAdapter =
+				givenAdapter === undefined
+					? undefined
+					: requireAdapterLabels(givenAdapter, 'Funnel', ['stages', String(index), 'adapter'])
 			const stage = resolveOptions(
 				entry,
 				{
@@ -164,6 +170,9 @@ export class Funnel implements ProviderInterface {
 							isFunction(Reflect.get(value, 'stream')),
 						{ limit: 'a ProviderInterface' },
 					),
+					adapter: optionalOption(isAdapterLabels, {
+						limit: "a non-empty string without '>', '#', or '@' or an array of such strings",
+					}),
 					window: optionalOption(isPositiveSafeInteger, { limit: 'a positive safe integer' }),
 					measure: optionalOption(
 						(value: unknown): value is FunnelMeasureHandler => isFunction(value),
@@ -202,6 +211,7 @@ export class Funnel implements ProviderInterface {
 			return Object.freeze({
 				provider: stage.provider,
 				model,
+				adapter: checkedAdapter,
 				window: stage.window,
 				measure: stage.measure,
 				handoff: stage.handoff,
@@ -235,6 +245,9 @@ export class Funnel implements ProviderInterface {
 			gated,
 			stages: resolvedStages.map((stage) => ({
 				model: stage.model,
+				...(stage.adapter === undefined
+					? {}
+					: { adapter: isArray(stage.adapter) ? stage.adapter : [stage.adapter] }),
 				table: stage.table.digest,
 				window: stage.window ?? null,
 				handoff: stage.handoff !== undefined,
@@ -302,6 +315,10 @@ export class Funnel implements ProviderInterface {
 		options?: ProviderStreamOptions,
 	): AsyncGenerator<ProviderDelta, ProviderResult> {
 		refuseOptionKeys(options, STREAM_OPTION_KEYS, 'Funnel', 'ProviderStreamOptions')
+		const callerAdapter =
+			options?.adapter === undefined
+				? undefined
+				: requireAdapterLabels(options.adapter, 'Funnel', ['options', 'adapter'])
 		if (!isArray(messages)) {
 			throw new ContractError(`Funnel: messages must be an array; received ${preview(messages)}`, {
 				code: 'placement',
@@ -331,7 +348,17 @@ export class Funnel implements ProviderInterface {
 		const timeout = this.#timeout === undefined ? undefined : new Timeout({ ms: this.#timeout })
 		const call = crypto.randomUUID()
 		const callOptions: ProviderStreamOptions | undefined =
-			this.#gate === undefined ? options : { ...(options ?? {}), think: false }
+			this.#gate === undefined
+				? options === undefined
+					? undefined
+					: callerAdapter === undefined
+						? options
+						: { ...options, adapter: callerAdapter }
+				: {
+						...(options ?? {}),
+						...(callerAdapter === undefined ? {} : { adapter: callerAdapter }),
+						think: false,
+					}
 		const state: {
 			pendingDraft: FunnelDraft | undefined
 			abortUsage: TokenUsage | undefined
@@ -374,16 +401,25 @@ export class Funnel implements ProviderInterface {
 					state.pendingDraft,
 					call,
 					index,
+					callerAdapter,
 				)
 				state.pendingDraft = undefined
 
+				const stageAdapter = stage.adapter ?? callerAdapter
+				const stageOptions: ProviderStreamOptions | undefined =
+					callOptions === undefined && stageAdapter === undefined
+						? undefined
+						: {
+								...(callOptions ?? {}),
+								...(stageAdapter === undefined ? {} : { adapter: stageAdapter }),
+							}
 				const { measure } = stage
 				const fit =
 					stage.window === undefined || measure === undefined
 						? { fits: true }
 						: computeStageFit(() => measure(stageMessages), stage.window)
 				if (fit.error !== undefined) {
-					this.#emitFault(call, index, stage.model, 'measure', fit.error)
+					this.#emitFault(call, index, stage.model, 'measure', fit.error, stageAdapter)
 				}
 				const spare =
 					stage.budget === undefined
@@ -398,6 +434,7 @@ export class Funnel implements ProviderInterface {
 				})
 				if (beforeStep.decision.action === 'skip') {
 					this.#emitStage(call, index, stage.model, beforeStep.decision.action, {
+						adapter: stageAdapter,
 						cause: beforeStep.decision.cause,
 						duration: performance.now() - started,
 					})
@@ -405,6 +442,7 @@ export class Funnel implements ProviderInterface {
 				}
 				if (beforeStep.decision.action === 'abstain') {
 					this.#emitStage(call, index, stage.model, beforeStep.decision.action, {
+						adapter: stageAdapter,
 						cause: beforeStep.decision.cause,
 						duration: performance.now() - started,
 					})
@@ -450,7 +488,7 @@ export class Funnel implements ProviderInterface {
 								stageMessages,
 								combined,
 								undefined,
-								callOptions,
+								stageOptions,
 							)
 						} catch (error) {
 							stageFailure.caught = true
@@ -515,7 +553,14 @@ export class Funnel implements ProviderInterface {
 									? sanitizeUsage(partial.usage)
 									: undefined
 							if (partialUsage !== undefined) {
-								this.#chargeBudget(stage.budget, partialUsage, call, index, stage.model)
+								this.#chargeBudget(
+									stage.budget,
+									partialUsage,
+									call,
+									index,
+									stage.model,
+									stageAdapter,
+								)
 							}
 							const mergedAbortUsage =
 								partialUsage === undefined
@@ -527,6 +572,14 @@ export class Funnel implements ProviderInterface {
 									...(partial.thinking === undefined ? {} : { thinking: partial.thinking }),
 									...(partial.tools === undefined ? {} : { tools: partial.tools }),
 									...(partial.truncated === undefined ? {} : { truncated: partial.truncated }),
+									...(isAdapterLabels(partial.adapter)
+										? {
+												adapter: requireAdapterLabels(partial.adapter, 'Funnel', [
+													'partial',
+													'adapter',
+												]),
+											}
+										: {}),
 									...(mergedAbortUsage === undefined ? {} : { usage: mergedAbortUsage }),
 								},
 								error === combined.reason ? undefined : { cause: error },
@@ -542,11 +595,18 @@ export class Funnel implements ProviderInterface {
 						if (innerPartialUsage !== undefined) {
 							state.totalUsage = sumUsage(state.totalUsage, innerPartialUsage)
 							state.abortUsage = sumUsage(state.abortUsage, innerPartialUsage)
-							this.#chargeBudget(stage.budget, innerPartialUsage, call, index, stage.model)
+							this.#chargeBudget(
+								stage.budget,
+								innerPartialUsage,
+								call,
+								index,
+								stage.model,
+								stageAdapter,
+							)
 						} else {
 							state.allUsageKnown = false
 						}
-						this.#emitFault(call, index, stage.model, 'stage', error)
+						this.#emitFault(call, index, stage.model, 'stage', error, stageAdapter)
 						const afterError = computeFunnelStep(stage.table, {
 							phase: 'after',
 							last,
@@ -554,6 +614,7 @@ export class Funnel implements ProviderInterface {
 							outcome: 'error',
 						})
 						this.#emitStage(call, index, stage.model, afterError.decision.action, {
+							adapter: stageAdapter,
 							outcome: 'error',
 							cause: afterError.decision.cause,
 							usage: innerPartialUsage,
@@ -586,7 +647,7 @@ export class Funnel implements ProviderInterface {
 								? sanitizeUsage(rawResult.usage)
 								: undefined
 						if (rawUsage !== undefined) {
-							this.#chargeBudget(stage.budget, rawUsage, call, index, stage.model)
+							this.#chargeBudget(stage.budget, rawUsage, call, index, stage.model, stageAdapter)
 						}
 						const mergedAbortUsage =
 							rawUsage === undefined ? state.abortUsage : sumUsage(state.abortUsage, rawUsage)
@@ -609,7 +670,7 @@ export class Funnel implements ProviderInterface {
 					else {
 						state.totalUsage = sumUsage(state.totalUsage, liveUsage)
 						state.abortUsage = sumUsage(state.abortUsage, liveUsage)
-						this.#chargeBudget(stage.budget, liveUsage, call, index, stage.model)
+						this.#chargeBudget(stage.budget, liveUsage, call, index, stage.model, stageAdapter)
 					}
 
 					const liveOutcome: FunnelOutcome = 'accept'
@@ -620,6 +681,7 @@ export class Funnel implements ProviderInterface {
 						outcome: liveOutcome,
 					})
 					this.#emitStage(call, index, stage.model, afterLive.decision.action, {
+						adapter: stageAdapter,
 						outcome: liveOutcome,
 						cause: afterLive.decision.cause,
 						usage: liveUsage,
@@ -647,6 +709,7 @@ export class Funnel implements ProviderInterface {
 						content: liveResult.content,
 						...(liveResult.thinking === undefined ? {} : { thinking: liveResult.thinking }),
 						...(liveResult.truncated === undefined ? {} : { truncated: liveResult.truncated }),
+						...(liveResult.adapter === undefined ? {} : { adapter: liveResult.adapter }),
 						...(usage === undefined ? {} : { usage }),
 					}
 				}
@@ -671,7 +734,7 @@ export class Funnel implements ProviderInterface {
 						stageMessages,
 						combined,
 						undefined,
-						callOptions,
+						stageOptions,
 					)
 					rawState.settled = true
 				} catch (error) {
@@ -683,7 +746,7 @@ export class Funnel implements ProviderInterface {
 								? sanitizeUsage(error.partial.usage)
 								: undefined
 						if (partialUsage !== undefined) {
-							this.#chargeBudget(stage.budget, partialUsage, call, index, stage.model)
+							this.#chargeBudget(stage.budget, partialUsage, call, index, stage.model, stageAdapter)
 						}
 						const mergedAbortUsage =
 							partialUsage === undefined
@@ -708,13 +771,20 @@ export class Funnel implements ProviderInterface {
 						attemptState.usage = innerPartialUsage
 						state.totalUsage = sumUsage(state.totalUsage, innerPartialUsage)
 						state.abortUsage = sumUsage(state.abortUsage, innerPartialUsage)
-						this.#chargeBudget(stage.budget, innerPartialUsage, call, index, stage.model)
+						this.#chargeBudget(
+							stage.budget,
+							innerPartialUsage,
+							call,
+							index,
+							stage.model,
+							stageAdapter,
+						)
 					} else {
 						state.allUsageKnown = false
 					}
 					attemptState.stageError = error
 					attemptState.outcome = 'error'
-					this.#emitFault(call, index, stage.model, 'stage', error)
+					this.#emitFault(call, index, stage.model, 'stage', error, stageAdapter)
 				}
 
 				if (rawState.settled) {
@@ -725,7 +795,7 @@ export class Funnel implements ProviderInterface {
 								? sanitizeUsage(rawValue.usage)
 								: undefined
 						if (lateUsage !== undefined) {
-							this.#chargeBudget(stage.budget, lateUsage, call, index, stage.model)
+							this.#chargeBudget(stage.budget, lateUsage, call, index, stage.model, stageAdapter)
 						}
 						const mergedAbortUsage =
 							lateUsage === undefined ? state.abortUsage : sumUsage(state.abortUsage, lateUsage)
@@ -743,7 +813,7 @@ export class Funnel implements ProviderInterface {
 						state.allUsageKnown = false
 						attemptState.stageError = validatedAttempt.error
 						attemptState.outcome = 'error'
-						this.#emitFault(call, index, stage.model, 'stage', validatedAttempt.error)
+						this.#emitFault(call, index, stage.model, 'stage', validatedAttempt.error, stageAdapter)
 					} else {
 						const validated = validatedAttempt.value
 						attemptState.result = validated
@@ -755,7 +825,7 @@ export class Funnel implements ProviderInterface {
 						else {
 							state.totalUsage = sumUsage(state.totalUsage, stageUsage)
 							state.abortUsage = sumUsage(state.abortUsage, stageUsage)
-							this.#chargeBudget(stage.budget, stageUsage, call, index, stage.model)
+							this.#chargeBudget(stage.budget, stageUsage, call, index, stage.model, stageAdapter)
 						}
 					}
 				}
@@ -783,7 +853,7 @@ export class Funnel implements ProviderInterface {
 									stage: index,
 									request: {
 										messages: stageMessages,
-										...(callOptions === undefined ? {} : { options: callOptions }),
+										...(stageOptions === undefined ? {} : { options: stageOptions }),
 									},
 									result: attemptState.result,
 								},
@@ -801,7 +871,7 @@ export class Funnel implements ProviderInterface {
 								)
 							}
 							attemptState.outcome = 'fault'
-							this.#emitFault(call, index, stage.model, 'gate', error)
+							this.#emitFault(call, index, stage.model, 'gate', error, stageAdapter)
 						}
 						if (gateState.settled) {
 							if (combined.aborted) {
@@ -825,6 +895,7 @@ export class Funnel implements ProviderInterface {
 										'FAULT',
 										`Funnel gate returned an invalid verdict at stage ${index}: ${preview(checked)}`,
 									),
+									stageAdapter,
 								)
 							} else {
 								attemptState.verdict = checked
@@ -854,11 +925,13 @@ export class Funnel implements ProviderInterface {
 						state.pendingDraft = Object.freeze({
 							stage: index,
 							model: stage.model,
+							...(stageAdapter === undefined ? {} : { adapter: stageAdapter }),
 							content: attemptState.result.content,
 							cause,
 							findings: Object.freeze([...findings]),
 						})
 						this.#emitStage(call, index, stage.model, 'refine', {
+							adapter: stageAdapter,
 							outcome: attemptState.outcome,
 							cause,
 							usage: attemptState.usage,
@@ -875,8 +948,10 @@ export class Funnel implements ProviderInterface {
 							'FAULT',
 							`Funnel stage ${index} attempted refine without non-empty gate findings`,
 						),
+						stageAdapter,
 					)
 					this.#emitStage(call, index, stage.model, 'defer', {
+						adapter: stageAdapter,
 						outcome: attemptState.outcome,
 						cause: 'unsupported',
 						usage: attemptState.usage,
@@ -886,6 +961,7 @@ export class Funnel implements ProviderInterface {
 				}
 
 				this.#emitStage(call, index, stage.model, action, {
+					adapter: stageAdapter,
 					outcome: attemptState.outcome,
 					cause,
 					usage: attemptState.usage,
@@ -935,6 +1011,7 @@ export class Funnel implements ProviderInterface {
 					content,
 					...(thinking === undefined ? {} : { thinking }),
 					...(settled?.truncated === undefined ? {} : { truncated: settled.truncated }),
+					...(settled?.adapter === undefined ? {} : { adapter: settled.adapter }),
 					...(usage === undefined ? {} : { usage }),
 				}
 			}
@@ -948,6 +1025,7 @@ export class Funnel implements ProviderInterface {
 	#prepareStageMessages(
 		original: readonly Message[],
 		stage: Readonly<{
+			adapter: string | readonly string[] | undefined
 			window: number | undefined
 			measure: FunnelMeasureHandler | undefined
 			handoff: FunnelHandoffHandler | undefined
@@ -956,12 +1034,14 @@ export class Funnel implements ProviderInterface {
 		draft: FunnelDraft | undefined,
 		call: string,
 		index: number,
+		callerAdapter: string | readonly string[] | undefined,
 	): readonly Message[] {
 		const { handoff } = stage
+		const stageAdapter = stage.adapter ?? callerAdapter
 		if (draft === undefined || handoff === undefined) return original
 		const handoffAttempt = attempt(() => handoff([...original], draft))
 		if (!handoffAttempt.success) {
-			this.#emitFault(call, index, stage.model, 'handoff', handoffAttempt.error)
+			this.#emitFault(call, index, stage.model, 'handoff', handoffAttempt.error, stageAdapter)
 			return original
 		}
 		const verified = validateFunnelHandoff(
@@ -981,6 +1061,7 @@ export class Funnel implements ProviderInterface {
 					`Funnel stage ${index} handoff broke append-only, role, or fit guardrails`,
 					{ context: { stage: index } },
 				),
+				stageAdapter,
 			)
 			return original
 		}
@@ -1003,13 +1084,14 @@ export class Funnel implements ProviderInterface {
 		call: string,
 		index: number,
 		model: string,
+		adapter: string | readonly string[] | undefined,
 	): void {
 		if (budget === undefined) return
 		const charged = attempt(() => {
 			budget.consume(usage)
 		})
 		if (!charged.success) {
-			this.#emitFault(call, index, model, 'budget', charged.error)
+			this.#emitFault(call, index, model, 'budget', charged.error, adapter)
 		}
 	}
 
@@ -1019,6 +1101,7 @@ export class Funnel implements ProviderInterface {
 		model: string,
 		action: FunnelAction,
 		details: Readonly<{
+			adapter?: string | readonly string[] | undefined
 			outcome?: FunnelOutcome | undefined
 			cause?: FunnelCause | undefined
 			usage?: TokenUsage | undefined
@@ -1031,6 +1114,7 @@ export class Funnel implements ProviderInterface {
 				call,
 				index,
 				model,
+				...(details.adapter === undefined ? {} : { adapter: details.adapter }),
 				...(details.outcome === undefined ? {} : { outcome: details.outcome }),
 				action,
 				...(details.cause === undefined ? {} : { cause: details.cause }),
@@ -1046,7 +1130,15 @@ export class Funnel implements ProviderInterface {
 		model: string,
 		source: FunnelFaultSource,
 		error: unknown,
+		adapter: string | readonly string[] | undefined,
 	): void {
-		this.#emitter.emit('fault', { call, index, model, source, error })
+		this.#emitter.emit('fault', {
+			call,
+			index,
+			model,
+			...(adapter === undefined ? {} : { adapter }),
+			source,
+			error,
+		})
 	}
 }

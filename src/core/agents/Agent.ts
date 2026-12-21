@@ -1,4 +1,5 @@
 import type {
+	AdapterHandler,
 	AgentBuiltin,
 	AgentCheckHandler,
 	AgentChunk,
@@ -44,6 +45,7 @@ import {
 	ContractError,
 	errorToMessage,
 	failure,
+	isArray,
 	isBoolean,
 	isJSONValue,
 	isObject,
@@ -86,6 +88,7 @@ import {
 	requireDelegates,
 	requireLimit,
 	requireScope,
+	requireAdapter,
 	requireThink,
 	requireWorkspace,
 	resolveDecision,
@@ -96,6 +99,7 @@ import {
 	estimateTokens,
 	filterAllowList,
 	raceSignal,
+	requireAdapterLabels,
 	sanitizeUsage,
 	stripThinking,
 	sumUsage,
@@ -107,6 +111,7 @@ import {
 	requireProviderModel,
 	requireProviderResult,
 } from '../providers/index.js'
+import { isAdapterLabels } from '../validators.js'
 
 /**
  * Composes a {@link ProviderInterface}, an {@link AgentContext}, and a
@@ -191,6 +196,8 @@ export class Agent implements AgentInterface {
 	readonly #workspace: string | undefined
 	// The default per-turn reasoning preference, checked at construction; a run's own option replaces it.
 	readonly #think: boolean | ThinkHandler | undefined
+	// The default per-turn opaque adapter selector, checked at construction; a run's own option replaces it.
+	readonly #adapter: string | readonly string[] | AdapterHandler | undefined
 	// The label the last run settled on. `status` derives the live answer from `#runs`, so an
 	// overlapping run can never report `done` while another is still in flight.
 	#settled: AgentStatus = 'idle'
@@ -252,6 +259,7 @@ export class Agent implements AgentInterface {
 		}
 		this.#workspace = requireWorkspace(options?.workspace)
 		this.#think = requireThink(options?.think)
+		this.#adapter = requireAdapter(options?.adapter)
 		this.#timeoutMs = options?.timeout
 		this.#budget = options?.budget
 		this.#allowance = options?.allowance
@@ -316,6 +324,7 @@ export class Agent implements AgentInterface {
 		// A run's `workspace` and `think` replace the agent's defaults, and refused ones start nothing.
 		const workspace = requireWorkspace(options?.workspace) ?? this.#workspace
 		const think = options?.think === undefined ? this.#think : requireThink(options.think)
+		const adapter = options?.adapter === undefined ? this.#adapter : requireAdapter(options.adapter)
 		// Resolve effective per-run bounds — a per-run override wins, else the construction
 		// default. `limit`, `budget`, and `allowance` also thread into `#execute` (the loop bound,
 		// the reconcile, and the mid-stream meter); each budget is the same instance folded into
@@ -402,6 +411,7 @@ export class Agent implements AgentInterface {
 			run,
 			channel,
 			think,
+			adapter,
 			options?.schema,
 			contract,
 			check,
@@ -484,6 +494,7 @@ export class Agent implements AgentInterface {
 		run: AgentRun,
 		channel: Channel<AgentChunk>,
 		think: boolean | ThinkHandler | undefined,
+		adapter: string | readonly string[] | AdapterHandler | undefined,
 		schema: Readonly<Record<string, unknown>> | undefined,
 		contract: ContractInterface<T> | undefined,
 		check: AgentCheckHandler<T> | undefined,
@@ -496,6 +507,7 @@ export class Agent implements AgentInterface {
 			run,
 			channel,
 			think,
+			adapter,
 			schema,
 			contract,
 			check,
@@ -543,6 +555,7 @@ export class Agent implements AgentInterface {
 		run: AgentRun,
 		channel: Channel<AgentChunk>,
 		think: boolean | ThinkHandler | undefined,
+		adapter: string | readonly string[] | AdapterHandler | undefined,
 		schema: Readonly<Record<string, unknown>> | undefined,
 		contract: ContractInterface<T> | undefined,
 		check: AgentCheckHandler<T> | undefined,
@@ -667,12 +680,41 @@ export class Agent implements AgentInterface {
 					},
 				})
 			}
+			const adapters = [
+				...new Set(
+					(run.disclosure?.skills ?? []).flatMap((name) => {
+						const skillAdapter = this.#context.skills.skill(name)?.adapter
+						return skillAdapter === undefined
+							? []
+							: isArray(skillAdapter)
+								? skillAdapter
+								: [skillAdapter]
+					}),
+				),
+			]
+			const rawAdapter =
+				typeof adapter === 'function'
+					? adapter({
+							index,
+							tools: definitions?.length ?? 0,
+							schema: effectiveSchema !== undefined,
+							failed,
+							adapters,
+						})
+					: adapter
+			const resolvedAdapter =
+				rawAdapter === undefined
+					? undefined
+					: requireAdapterLabels(rawAdapter, 'Agent', ['options', 'adapter'])
 			const options: ProviderRequest['options'] =
-				resolvedThink === undefined && effectiveSchema === undefined
+				resolvedThink === undefined &&
+				effectiveSchema === undefined &&
+				resolvedAdapter === undefined
 					? undefined
 					: {
 							...(resolvedThink === undefined ? {} : { think: resolvedThink }),
 							...(effectiveSchema === undefined ? {} : { schema: effectiveSchema }),
+							...(resolvedAdapter === undefined ? {} : { adapter: resolvedAdapter }),
 						}
 			// The request the provider receives: composed once from the replay-filtered messages and
 			// this turn's tool and option snapshot, then frozen one level deep so a `request` listener
@@ -698,7 +740,16 @@ export class Agent implements AgentInterface {
 					? undefined
 					: createTokenMeter({ budget: allowance, estimator: estimateTokens })
 			const provided = yield* this.#provide(dispatch, abort.signal, streamed, meter)
-			const settled = this.#reconcile(provided, abort, streamed, base, meter, budget, allowance)
+			const settled = this.#reconcile(
+				provided,
+				abort,
+				streamed,
+				base,
+				meter,
+				budget,
+				allowance,
+				resolvedAdapter,
+			)
 			if (!provided.success) {
 				turns.push({ ...settled, outcome: 'cancel', partial: true })
 				failures.push(false)
@@ -833,6 +884,7 @@ export class Agent implements AgentInterface {
 		meter: MeterInterface | undefined,
 		budget: BudgetInterface<TokenUsage> | undefined,
 		allowance: BudgetInterface<TokenUsage> | undefined,
+		resolvedAdapter: string | readonly string[] | undefined,
 	) {
 		// Read before any reconcile: an abort seen here landed while the call ran, and a charge that
 		// trips a bound later in this method cannot turn a genuine failure into a partial.
@@ -862,6 +914,12 @@ export class Agent implements AgentInterface {
 			(allowance === budget ? undefined : { prompt: 0, completion: estimate, total: estimate })
 		if (billed !== undefined) chargeUsage(budget, billed, charged)
 		if (!provided.success && !interrupted) throw provided.error
+		const partialAdapter = isAdapterLabels(partial?.adapter)
+			? requireAdapterLabels(partial.adapter, 'Agent', ['partial', 'adapter'])
+			: undefined
+		const adapter = provided.success
+			? (provided.value.adapter ?? resolvedAdapter)
+			: (partialAdapter ?? resolvedAdapter)
 		return {
 			content,
 			thinking,
@@ -870,6 +928,7 @@ export class Agent implements AgentInterface {
 			estimate,
 			interrupted,
 			truncated: provided.success && provided.value.truncated === true,
+			...(adapter === undefined ? {} : { adapter }),
 		}
 	}
 

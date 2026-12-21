@@ -288,6 +288,7 @@ export const LEDGER_OPTION_KEYS = Object.freeze([
 	'capacity',
 	'predict',
 	'think',
+	'adapter',
 	'gauge',
 	'lookups',
 	'writes',

@@ -31,6 +31,7 @@ import type {
 	AuthoritySubject,
 	MessageMeasure,
 	RequestMeasure,
+	AdapterHandler,
 	ThinkHandler,
 } from './types.js'
 import type { BudgetInterface, TokenUsage } from '@orkestrel/budget'
@@ -98,8 +99,9 @@ import {
 	findToolCall,
 	hasCalls,
 	renderJSON,
+	requireAdapterLabels,
 } from '../helpers.js'
-import { isPositiveSafeInteger } from '../validators.js'
+import { isAdapterLabels, isPositiveSafeInteger } from '../validators.js'
 
 /**
  * Projects an unknown value onto a fresh, exact `JSONValue` representation of an
@@ -2149,6 +2151,41 @@ export function requireThink(
 			received: preview(value),
 		},
 	})
+}
+
+/**
+ * Validates an agent or ledger `adapter` option: `undefined`, a valid opaque adapter label
+ * (non-empty, non-whitespace-only, free of `>`, `#`, and `@`), an array of such labels
+ * (canonicalized to a frozen, deduplicated, lexicographically code-unit sorted list; `[]` selects
+ * the explicit unadapted base), or an {@link AdapterHandler}.
+ *
+ * @param value - Candidate adapter option
+ * @param path - Option path recorded on the error context
+ * @returns The validated adapter option (with arrays canonicalized and frozen)
+ * @throws {ContractError} Thrown when `value` is neither `undefined`, a valid label or label array, nor a function (code `'placement'`)
+ * @example
+ * ```ts
+ * requireAdapter('ts-fix') // 'ts-fix'
+ * requireAdapter(['b', 'a', 'a']) // ['a', 'b']
+ * ```
+ */
+export function requireAdapter(
+	value: string | readonly string[] | AdapterHandler | undefined,
+	path: readonly string[] = ['options', 'adapter'],
+): string | readonly string[] | AdapterHandler | undefined {
+	if (value === undefined || typeof value === 'function') return value
+	if (isAdapterLabels(value)) return requireAdapterLabels(value, 'Agent', path)
+	throw new ContractError(
+		"Agent: adapter must be a non-empty string without '>', '#', or '@', an array of such strings, or AdapterHandler",
+		{
+			code: 'placement',
+			context: {
+				path,
+				limit: "non-empty string without '>', '#', or '@' | readonly string[] | AdapterHandler",
+				received: preview(value),
+			},
+		},
+	)
 }
 
 /**

@@ -134,6 +134,33 @@ export interface ThinkContext {
 export type ThinkHandler = (context: ThinkContext) => boolean | undefined
 
 /**
+ * Carries the turn inputs passed to an {@link AdapterHandler} before each provider call in a run.
+ *
+ * @remarks
+ * `index` is the zero-based turn number, `tools` counts the definitions the turn advertises,
+ * `schema` reports whether a response schema constrains the run, `failed` reports whether any
+ * tool call in turn `index - 1` settled with `success: false` (`false` on turn `0`), and
+ * `adapters` lists the distinct non-empty `adapter` labels declared by the loaded skills in
+ * load order (flattening multi-adapter skill lists; `[]` contributes nothing).
+ */
+export interface AdapterContext {
+	readonly index: number
+	readonly tools: number
+	readonly schema: boolean
+	readonly failed: boolean
+	readonly adapters: readonly string[]
+}
+
+/**
+ * Resolves the opaque adapter label or label array for one turn of an agent run: a non-empty
+ * string or array of labels selects adapters through {@link ProviderStreamOptions.adapter} (`[]`
+ * selects the explicit unadapted base; arrays are deduplicated, sorted lexicographically by UTF-16
+ * code unit, and frozen), and `undefined` omits the override so the provider's base or default
+ * applies.
+ */
+export type AdapterHandler = (context: AdapterContext) => string | readonly string[] | undefined
+
+/**
  * Checks a contract-admitted final answer for domain invariants: `true`, `undefined`, or an empty
  * list admits the value, while `false` or a non-empty list of messages refuses it.
  *
@@ -292,6 +319,11 @@ export interface AgentTurn<T = unknown> {
 	readonly estimate: number | undefined
 	readonly interrupted: boolean
 	readonly truncated: boolean
+	/**
+	 * Holds the opaque adapter label or canonical sorted-unique label array recorded for this turn
+	 * when reported or selected (`[]` denotes the explicit unadapted base).
+	 */
+	readonly adapter?: string | readonly string[]
 	readonly value?: T
 }
 
@@ -884,6 +916,12 @@ export interface AgentOptions {
 	readonly workspace?: string
 	/** Sets the default reasoning preference: a fixed boolean or a per-turn {@link ThinkHandler}. Omitted ⇒ provider default. */
 	readonly think?: boolean | ThinkHandler
+	/**
+	 * Sets the default opaque adapter selector: a fixed label, a label array (`[]` selects the
+	 * explicit unadapted base; arrays are deduplicated, sorted lexicographically by UTF-16 code unit,
+	 * and frozen), or a per-turn {@link AdapterHandler}. Omitted ⇒ no adapter override.
+	 */
+	readonly adapter?: string | readonly string[] | AdapterHandler
 }
 
 /**
@@ -917,6 +955,14 @@ export interface AgentRunOptions<T = unknown> {
 	 * agent's constructed `think` applies.
 	 */
 	readonly think?: boolean | ThinkHandler
+	/**
+	 * Overrides {@link AgentOptions.adapter} for this run — a non-empty label or label array fixed
+	 * for every turn (`[]` selects the explicit unadapted base; arrays are deduplicated, sorted
+	 * lexicographically by UTF-16 code unit, and frozen) or an {@link AdapterHandler} called per
+	 * turn with {@link AdapterContext}, forwarded to `provider.stream` as
+	 * {@link ProviderStreamOptions.adapter}. Omitted ⇒ the agent's constructed `adapter` applies.
+	 */
+	readonly adapter?: string | readonly string[] | AdapterHandler
 	/**
 	 * Constrains the response to this JSON-Schema shape, forwarded to the provider's `stream`
 	 * as {@link ProviderStreamOptions.schema} — a per-run structured-output request, and enforced: the

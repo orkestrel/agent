@@ -10,6 +10,7 @@ import type { TokenUsage } from '@orkestrel/budget'
 import type { AuditFault, JSONSchema } from '@orkestrel/contract'
 import type { ToolCall } from '@orkestrel/tool'
 import {
+	ContractError,
 	describeFaults,
 	attempt,
 	isArray,
@@ -19,6 +20,7 @@ import {
 	preview,
 } from '@orkestrel/contract'
 import { LITERAL_ID, LITERAL_NUMBER } from './constants.js'
+import { isAdapterLabel, isAdapterLabels } from './validators.js'
 
 /**
  * Filters a list of members by a {@link import('./contexts/index.js').ScopeInterface} allow-list of keys —
@@ -86,6 +88,84 @@ export function filterAllowList<T>(
 export function joinThinking(prior: string | undefined, next: string): string {
 	if (prior === undefined || prior.length === 0) return next
 	return next.length === 0 ? prior : `${prior}\n\n${next}`
+}
+
+/**
+ * Validates an opaque adapter label and throws a `ContractError` coded `'placement'` when empty,
+ * whitespace-only, non-string, or containing `>`, `#`, or `@`.
+ *
+ * @param value - Candidate adapter label
+ * @param owner - Constructor or door named in the error message
+ * @param path - Option or field path recorded on the error context
+ * @returns The validated adapter label
+ * @throws {ContractError} Thrown when `value` fails `isAdapterLabel` (code `'placement'`)
+ * @example
+ * ```ts
+ * requireAdapterLabel('ts-fix', 'Agent', ['options', 'adapter']) // 'ts-fix'
+ * ```
+ */
+export function requireAdapterLabel(
+	value: unknown,
+	owner: string,
+	path: readonly string[],
+): string {
+	if (isAdapterLabel(value)) return value
+	throw new ContractError(
+		`${owner}: adapter must be a non-empty string without '>', '#', or '@'; received ${preview(value)}`,
+		{
+			code: 'placement',
+			context: {
+				path,
+				limit: "non-empty string without '>', '#', or '@'",
+				received: preview(value),
+			},
+		},
+	)
+}
+
+/**
+ * Validates one opaque adapter label or an array of opaque adapter labels, canonicalizing arrays
+ * into a frozen, deduplicated, lexicographically code-unit sorted list.
+ *
+ * @remarks
+ * A valid single string is returned unchanged. An array is deduplicated and sorted by UTF-16 code
+ * unit so `['b', 'a', 'a']` and `['a', 'b']` produce the exact same frozen result. An empty array
+ * `[]` is preserved as the explicit unadapted base, distinct from `undefined`.
+ *
+ * @param value - Candidate adapter label or array of adapter labels
+ * @param owner - Constructor or door named in the error message
+ * @param path - Option or field path recorded on the error context
+ * @returns The validated single label or frozen sorted-unique label array
+ * @throws {ContractError} Thrown when `value` fails `isAdapterLabels` (code `'placement'`)
+ * @example
+ * ```ts
+ * requireAdapterLabels('ts-fix', 'Agent', ['options', 'adapter']) // 'ts-fix'
+ * requireAdapterLabels(['b', 'a', 'a'], 'Agent', ['options', 'adapter']) // ['a', 'b']
+ * requireAdapterLabels([], 'Agent', ['options', 'adapter']) // []
+ * ```
+ */
+export function requireAdapterLabels(
+	value: unknown,
+	owner: string,
+	path: readonly string[],
+): string | readonly string[] {
+	if (isAdapterLabel(value)) return value
+	if (isAdapterLabels(value)) {
+		return Object.freeze(
+			[...new Set(value)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+		)
+	}
+	throw new ContractError(
+		`${owner}: adapter must be a non-empty string without '>', '#', or '@' or an array of such strings; received ${preview(value)}`,
+		{
+			code: 'placement',
+			context: {
+				path,
+				limit: "non-empty string without '>', '#', or '@' | readonly string[]",
+				received: preview(value),
+			},
+		},
+	)
 }
 
 /**

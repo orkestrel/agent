@@ -35,7 +35,8 @@ import {
 import { JudgeError, ProviderError } from './errors.js'
 import { MAX_ERROR_BODY_LENGTH } from './constants.js'
 import { isProviderResult } from './validators.js'
-import { sanitizeUsage, sumUsage } from '../helpers.js'
+import { requireAdapterLabels, sanitizeUsage, sumUsage } from '../helpers.js'
+import { isAdapterLabels } from '../validators.js'
 
 /**
  * Assembles a provider result with only populated optional fields.
@@ -45,6 +46,7 @@ import { sanitizeUsage, sumUsage } from '../helpers.js'
  * @param tools - The accumulated calls
  * @param usage - The reported token usage
  * @param truncated - Whether the model stopped at its own limit, or undefined when the wire did not report it
+ * @param adapter - Optional opaque adapter label or label array that served the turn (`[]` selects the explicit unadapted base; arrays are deduplicated, sorted lexicographically, and frozen)
  * @returns The assembled result
  * @example
  * ```ts
@@ -57,13 +59,19 @@ export function buildProviderResult(
 	tools: readonly ToolCall[],
 	usage: TokenUsage | undefined,
 	truncated: boolean | undefined,
+	adapter?: string | readonly string[],
 ): ProviderResult {
+	const canonicalAdapter =
+		adapter === undefined
+			? undefined
+			: requireAdapterLabels(adapter, 'buildProviderResult', ['adapter'])
 	return {
 		content,
 		...(thinking.length === 0 ? {} : { thinking }),
 		...(tools.length === 0 ? {} : { tools }),
 		...(usage === undefined ? {} : { usage }),
 		...(truncated === undefined ? {} : { truncated }),
+		...(canonicalAdapter === undefined ? {} : { adapter: canonicalAdapter }),
 	}
 }
 
@@ -122,6 +130,7 @@ export function requireProviderResult(value: unknown): ProviderResult {
 		const tools = Reflect.get(value, 'tools')
 		const usage = Reflect.get(value, 'usage')
 		const truncated = Reflect.get(value, 'truncated')
+		const adapter = Reflect.get(value, 'adapter')
 		return {
 			content: Reflect.get(value, 'content'),
 			...(thinking === undefined ? {} : { thinking }),
@@ -138,12 +147,19 @@ export function requireProviderResult(value: unknown): ProviderResult {
 							: usage,
 					}),
 			...(truncated === undefined ? {} : { truncated }),
+			...(adapter === undefined ? {} : { adapter }),
 		}
 	})
-	if (owned.success && isProviderResult(owned.value)) return owned.value
+	if (owned.success && isProviderResult(owned.value)) {
+		if (owned.value.adapter === undefined) return owned.value
+		return {
+			...owned.value,
+			adapter: requireAdapterLabels(owned.value.adapter, 'requireProviderResult', ['adapter']),
+		}
+	}
 	throw new ProviderError(
 		'PROTOCOL',
-		`provider error: a provider must return string content, with thinking, tools, usage, and truncated absent or of their published types, and usage counts finite and nonnegative; received ${preview(owned.success ? owned.value : value)}`,
+		`provider error: a provider must return string content, with thinking, tools, usage, truncated, and adapter absent or of their published types, and usage counts finite and nonnegative; received ${preview(owned.success ? owned.value : value)}`,
 		owned.success ? undefined : { cause: owned.error },
 	)
 }
@@ -608,6 +624,16 @@ export function requestToRelay(request: ProviderRequest): ProviderRequest {
 					options: {
 						...(request.options.think === undefined ? {} : { think: request.options.think }),
 						...(request.options.schema === undefined ? {} : { schema: request.options.schema }),
+						...(request.options.adapter === undefined
+							? {}
+							: {
+									adapter: isAdapterLabels(request.options.adapter)
+										? requireAdapterLabels(request.options.adapter, 'requestToRelay', [
+												'options',
+												'adapter',
+											])
+										: request.options.adapter,
+								}),
 					},
 				}),
 	}

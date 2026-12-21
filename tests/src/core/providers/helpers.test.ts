@@ -19,8 +19,13 @@ import {
 	requestToRelay,
 	buildRelayRequest,
 	describeRelayRefusal,
+	isAdapterLabel,
+	isAdapterLabels,
 	readProviderDelta,
+	requireAdapterLabel,
+	requireAdapterLabels,
 	requireProviderModel,
+	requireProviderResult,
 } from '@src/core'
 import { PREVIEW_LIMIT, isContractError, preview } from '@orkestrel/contract'
 import { captureError, createHostileValues, invokeUnchecked, requireValue } from '@orkestrel/test'
@@ -144,6 +149,38 @@ describe('buildProviderResult — the assembled provider turn', () => {
 			'usage',
 			'truncated',
 		])
+	})
+	it('omits an undefined adapter and keeps a defined adapter last', () => {
+		expect(buildProviderResult('answer', '', [], undefined, undefined, undefined)).toStrictEqual({
+			content: 'answer',
+		})
+		expect(buildProviderResult('answer', '', [], undefined, true, 'ts-fix')).toStrictEqual({
+			content: 'answer',
+			truncated: true,
+			adapter: 'ts-fix',
+		})
+		expect(
+			Object.keys(
+				buildProviderResult(
+					'answer',
+					'reason',
+					[],
+					{ prompt: 1, completion: 2, total: 3 },
+					true,
+					'ts-fix',
+				),
+			),
+		).toEqual(['content', 'thinking', 'usage', 'truncated', 'adapter'])
+		const base = buildProviderResult('answer', '', [], undefined, false, [])
+		expect(base).toStrictEqual({ content: 'answer', truncated: false, adapter: [] })
+		expect(Object.isFrozen(base.adapter)).toBe(true)
+		const multi = buildProviderResult('answer', '', [], undefined, false, ['b', 'a', 'a'])
+		expect(multi).toStrictEqual({ content: 'answer', truncated: false, adapter: ['a', 'b'] })
+		expect(Object.isFrozen(multi.adapter)).toBe(true)
+		const badBuilt = captureError(() =>
+			buildProviderResult('answer', '', [], undefined, false, ['ok', 'bad@x']),
+		)
+		expect(isContractError(badBuilt) ? badBuilt.code : badBuilt).toBe('placement')
 	})
 })
 
@@ -1329,5 +1366,96 @@ describe('describeRelayRefusal — the refusal line', () => {
 		expect(encoded.startsWith('"weather\\nmessages[0]: forged \\"')).toBe(true)
 		expect(line).not.toContain('\n')
 		expect(line).not.toContain(name)
+	})
+})
+
+describe('requestToRelay — opaque adapter wire field', () => {
+	it('omits adapter when absent and preserves it when defined', () => {
+		expect(requestToRelay({ messages: [], options: { think: false } })).toEqual({
+			messages: [],
+			options: { think: false },
+		})
+		expect(requestToRelay({ messages: [], options: { think: true, adapter: 'ts-fix' } })).toEqual({
+			messages: [],
+			options: { think: true, adapter: 'ts-fix' },
+		})
+		expect(requestToRelay({ messages: [], options: { adapter: [] } })).toEqual({
+			messages: [],
+			options: { adapter: [] },
+		})
+		expect(requestToRelay({ messages: [], options: { adapter: ['b', 'a', 'a'] } })).toEqual({
+			messages: [],
+			options: { adapter: ['a', 'b'] },
+		})
+	})
+})
+
+describe('adapter label guards and requireProviderResult', () => {
+	it('accepts valid opaque labels, rejects empty/whitespace/reserved delimiters, and enforces adapter on ProviderResult', () => {
+		expect(isAdapterLabel('ts-fix')).toBe(true)
+		expect(isAdapterLabel('digest01')).toBe(true)
+		expect(isAdapterLabels('ts-fix')).toBe(true)
+		expect(isAdapterLabels([])).toBe(true)
+		expect(isAdapterLabels(['b', 'a', 'a'])).toBe(true)
+		const sparse: string[] = []
+		sparse[1] = 'a'
+		expect(isAdapterLabels(sparse)).toBe(false)
+		for (const bad of ['', '   ', 'a>b', 'a#b', 'a@b', undefined, 7]) {
+			expect(isAdapterLabel(bad)).toBe(false)
+			expect(isAdapterLabels(bad)).toBe(false)
+			const error = captureError(() => requireAdapterLabel(bad, 'Agent', ['options', 'adapter']))
+			expect(isContractError(error) ? [error.code, error.context] : error).toEqual([
+				'placement',
+				expect.objectContaining({ path: ['options', 'adapter'] }),
+			])
+			const multiError = captureError(() =>
+				requireAdapterLabels(bad, 'Agent', ['options', 'adapter']),
+			)
+			expect(
+				isContractError(multiError) ? [multiError.code, multiError.context] : multiError,
+			).toEqual(['placement', expect.objectContaining({ path: ['options', 'adapter'] })])
+		}
+		for (const badList of [
+			sparse,
+			['ok', ''],
+			['ok', '   '],
+			['ok', 'a>b'],
+			['ok', 'a#b'],
+			['ok', 'a@b'],
+			['ok', 7],
+		]) {
+			expect(isAdapterLabels(badList)).toBe(false)
+			const multiError = captureError(() =>
+				requireAdapterLabels(badList, 'Agent', ['options', 'adapter']),
+			)
+			expect(
+				isContractError(multiError) ? [multiError.code, multiError.context] : multiError,
+			).toEqual(['placement', expect.objectContaining({ path: ['options', 'adapter'] })])
+		}
+		expect(requireAdapterLabels('ts-fix', 'Agent', ['options', 'adapter'])).toBe('ts-fix')
+		const empty = requireAdapterLabels([], 'Agent', ['options', 'adapter'])
+		expect(empty).toStrictEqual([])
+		expect(Object.isFrozen(empty)).toBe(true)
+		const canonical = requireAdapterLabels(['b', 'a', 'a'], 'Agent', ['options', 'adapter'])
+		expect(canonical).toStrictEqual(['a', 'b'])
+		expect(Object.isFrozen(canonical)).toBe(true)
+		expect(requireProviderResult({ content: 'ok', adapter: 'ts-fix' })).toStrictEqual({
+			content: 'ok',
+			adapter: 'ts-fix',
+		})
+		const baseResult = requireProviderResult({ content: 'ok', adapter: [] })
+		expect(baseResult).toStrictEqual({ content: 'ok', adapter: [] })
+		expect(Object.isFrozen(baseResult.adapter)).toBe(true)
+		const multiResult = requireProviderResult({ content: 'ok', adapter: ['b', 'a', 'a'] })
+		expect(multiResult).toStrictEqual({ content: 'ok', adapter: ['a', 'b'] })
+		expect(Object.isFrozen(multiResult.adapter)).toBe(true)
+		const badResult = captureError(() => requireProviderResult({ content: 'ok', adapter: 'bad@x' }))
+		expect(badResult).toBeInstanceOf(Error)
+		expect(badResult instanceof Error ? badResult.message : '').toContain('adapter')
+		const badArrayResult = captureError(() =>
+			requireProviderResult({ content: 'ok', adapter: ['ok', 'bad@x'] }),
+		)
+		expect(badArrayResult).toBeInstanceOf(Error)
+		expect(badArrayResult instanceof Error ? badArrayResult.message : '').toContain('adapter')
 	})
 })

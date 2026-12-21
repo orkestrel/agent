@@ -2,7 +2,13 @@ import type { Infer } from '@orkestrel/contract'
 import type { ToolCall, ToolContext } from '@orkestrel/tool'
 import type { TokenUsage } from '@orkestrel/budget'
 import type { Message } from '@src/core'
-import { messageShape, providerResultShape, tokenUsageShape, toolCallShape } from '@src/core'
+import {
+	ADAPTER_LABEL_PATTERN,
+	messageShape,
+	providerResultShape,
+	tokenUsageShape,
+	toolCallShape,
+} from '@src/core'
 import {
 	arrayShape,
 	booleanShape,
@@ -11,6 +17,7 @@ import {
 	objectShape,
 	optionalShape,
 	stringShape,
+	unionShape,
 } from '@orkestrel/contract'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 
@@ -63,6 +70,12 @@ describe('wire shapes', () => {
 				}),
 			),
 			truncated: optionalShape(booleanShape()),
+			adapter: optionalShape(
+				unionShape(
+					stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN }),
+					arrayShape(stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN })),
+				),
+			),
 		})
 		expect(createContract(providerResultShape).schema).toEqual(createContract(inline).schema)
 	})

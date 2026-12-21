@@ -810,6 +810,11 @@ export interface Skill {
 	readonly tools: readonly string[]
 	/** Lists the bundled files. */
 	readonly files: readonly FileInterface[]
+	/**
+	 * Holds the optional opaque adapter label or canonical sorted-unique label array associated with
+	 * this skill (`[]` selects the explicit unadapted base).
+	 */
+	readonly adapter?: string | readonly string[]
 }
 
 /**
@@ -828,6 +833,13 @@ export interface SkillInput {
 	readonly tools?: readonly string[]
 	/** Lists the bundled files to mint with `createFile`. Default: none. */
 	readonly files?: readonly FileInput[]
+	/**
+	 * Names an optional opaque adapter label or array of labels associated with this skill (`[]`
+	 * selects the explicit unadapted base; arrays are deduplicated, sorted lexicographically by
+	 * UTF-16 code unit, and frozen). Never rendered into prompt text; hosts map labels to backend
+	 * adapters outside `@orkestrel/agent`. Default: none.
+	 */
+	readonly adapter?: string | readonly string[]
 }
 
 /**
