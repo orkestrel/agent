@@ -5366,6 +5366,12 @@ await new GuideCommand({
 				channel: 'error',
 				message: 'oops',
 			})
+			expect(
+				relayFrameContract.parse({
+					channel: 'result',
+					result: { content: 'ok', adapter: 'ts-fix' },
+				}),
+			).toEqual({ channel: 'result', result: { content: 'ok' } })
 		})
 
 		it('projects a settled turn into the frame the wire-contract fence writes back', async () => {
@@ -5399,6 +5405,9 @@ await new GuideCommand({
 			)
 			expect(guideText).toContain(
 				"relayFrameContract.parse({ channel: 'error', message: 'oops', code: 'X' }) // { channel: 'error', message: 'oops' } — parse projects the extra member away",
+			)
+			expect(guideText).toContain(
+				"relayFrameContract.parse({ channel: 'result', result: { content: 'ok', adapter: 'ts-fix' } }) // { channel: 'result', result: { content: 'ok' } } — a served adapter label stays behind",
 			)
 			expect(guideText).toContain(
 				"const frame = relayFrameContract.parse({ channel: 'result', result })",
@@ -6374,6 +6383,34 @@ await new GuideCommand({
 			expect(guideText).toContain(
 				"so a server that relies on its provider's default adapter must leave `adapters` undefined",
 			)
+		})
+
+		it('returns no served adapter label and rejects with the whole bounded refusal body', async () => {
+			const { createRelayHop } = await import('./setup.js')
+			const messages: readonly Message[] = [{ id: '1', role: 'user', content: 'Fix it.' }]
+			const provider = createScriptedProvider([{ content: 'Fixed.', adapter: 'acme-internal' }])
+			const served = await createRelayHop({ provider }).generate(messages, createAbort().signal)
+			const labels = Array.from({ length: 100 }, (_, index) => `l${String(index).padStart(3, '0')}`)
+			const refused = await createRelayHop({ provider })
+				.generate(messages, createAbort().signal, undefined, { adapter: labels })
+				.catch((error: unknown) => error)
+
+			expect(served).toStrictEqual({ content: 'Fixed.' })
+			expect(refused).toMatchObject({
+				code: 'HTTP',
+				status: 422,
+				message: `provider error: 422 - ${[
+					...labels
+						.slice(0, 20)
+						.map(
+							(label) =>
+								`options.adapter "${label}": the relay refuses an adapter label it does not list; list it in adapters`,
+						),
+					'more refused members not listed: 80',
+				].join('\n')}`,
+			})
+			expect(guideText).toContain('A label crosses only from page to server')
+			expect(guideText).toContain('`more refused members not listed: N`')
 		})
 
 		it('answers 422 for an undeclared page tool', async () => {

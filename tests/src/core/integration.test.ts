@@ -243,6 +243,29 @@ describe('in-process relay hop', () => {
 		expect(agent.context.messages.messages().map((message) => message.role)).toEqual(['user'])
 		expect(provider.entries).toBe(0)
 	})
+	it('runs a page agent on a listed adapter the reply never names', async () => {
+		const provider = createScriptedProvider([{ content: 'Fixed.', adapter: 'ts-fix' }], {
+			recorded: true,
+		})
+		const replies: Array<Promise<string>> = []
+		const agent = createAgent(
+			createRelayHop({
+				provider,
+				adapters: ['ts-fix'],
+				response: (response) => {
+					replies.push(response.clone().text())
+				},
+			}),
+			{ adapter: 'ts-fix' },
+		)
+		agent.context.messages.add({ role: 'user', content: 'Fix it.' })
+		const result = await agent.generate()
+		expect(result).toStrictEqual({ content: 'Fixed.', partial: false })
+		expect(provider.calls.map((call) => call.options)).toEqual([{ adapter: 'ts-fix' }])
+		expect(await Promise.all(replies)).toEqual([
+			'{"channel":"content","text":"Fixed."}\n{"channel":"result","result":{"content":"Fixed."}}\n',
+		])
+	})
 	it('runs a page agent under server text', async () => {
 		const provider = createScriptedProvider([{ content: 'BW-5512 is in Lyon.' }], {
 			recorded: true,

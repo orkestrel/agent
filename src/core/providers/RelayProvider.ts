@@ -6,7 +6,6 @@ import type {
 } from './types.js'
 import { attempt, cloneJSONValue, refuseOptionKeys } from '@orkestrel/contract'
 import { createNDJSONParser } from '@orkestrel/ndjson'
-import { requireAdapterLabels } from '../helpers.js'
 import { AgentProvider } from './AgentProvider.js'
 import { RELAY_PROVIDER_KEYS } from './constants.js'
 import { ProviderAbortError, ProviderError } from './errors.js'
@@ -35,6 +34,8 @@ import { providerRequestContract, relayFrameContract } from './contracts.js'
  * The example of {@link createRelayProvider} is the browser half of that pair.
  * `model` names the model the relay's upstream provider serves; the page states it, the wire never
  * carries it, and the relay checks nothing against it.
+ * `options.adapter` crosses to the relay, which admits only the labels its `adapters` lists; no
+ * result names the adapter that served it, so the page knows only the label it requested.
  *
  * @example
  * ```ts
@@ -108,7 +109,8 @@ export class RelayProvider extends AgentProvider {
 	 * @param record - The framed wire record
 	 * @returns A delta contribution or authoritative result
 	 * @throws {ProviderAbortError} Thrown when the frame's channel is `abort`, carrying its partial result
-	 * @throws {ProviderError} Thrown when the frame fails validation or its channel is `error`
+	 * @throws {ProviderError} Thrown when the frame fails validation, one that names a served
+	 * `adapter` included, or its channel is `error`
 	 */
 	read(record: Readonly<Record<string, unknown>>): ProviderIncrement {
 		if (!relayFrameContract.is(record)) {
@@ -124,29 +126,10 @@ export class RelayProvider extends AgentProvider {
 					content: '',
 					thinking: '',
 					tools: [],
-					result:
-						record.result.adapter === undefined
-							? record.result
-							: {
-									...record.result,
-									adapter: requireAdapterLabels(record.result.adapter, 'RelayProvider', [
-										'result',
-										'adapter',
-									]),
-								},
+					result: record.result,
 				}
 			case 'abort':
-				throw new ProviderAbortError(
-					record.partial.adapter === undefined
-						? record.partial
-						: {
-								...record.partial,
-								adapter: requireAdapterLabels(record.partial.adapter, 'RelayProvider', [
-									'partial',
-									'adapter',
-								]),
-							},
-				)
+				throw new ProviderAbortError(record.partial)
 			case 'error':
 				throw new ProviderError('PROVIDER', record.message)
 		}

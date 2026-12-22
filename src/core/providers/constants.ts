@@ -33,7 +33,8 @@ export const DEFAULT_PROVIDER_TIMEOUT = 120_000
 /**
  * Bounds the decoded error excerpt's input in bytes — `2048`, the leading bytes of a non-OK
  * response body handed to the decoder before the read cancels the remainder, so a `ProviderError`
- * message never carries a longer excerpt.
+ * message never carries a longer excerpt. It also bounds the `422` body a relay writes, so a page
+ * reads that body whole.
  */
 export const MAX_ERROR_BODY_LENGTH = 2048
 
@@ -85,7 +86,8 @@ export const OVERSIZED_RELAY_STATUS = 413
 /**
  * Names the status a relay answers for a page system message, tool definition, or adapter label
  * its policy refuses — `422`, carrying one {@link REFUSED_RELAY_CONTENT_TYPE} line per refused
- * member and reaching the browser as a `ProviderError` with the `HTTP` code.
+ * member, bounded to {@link MAX_ERROR_BODY_LENGTH} bytes, and reaching the browser as a
+ * `ProviderError` with the `HTTP` code.
  */
 export const REFUSED_RELAY_STATUS = 422
 

@@ -54,6 +54,19 @@ describe('wire contracts', () => {
 			expect.arrayContaining([expect.objectContaining({ path: ['truncated'] })]),
 		)
 	})
+	it('refuses a served adapter label in a result and in both terminal frames', () => {
+		const served = { content: 'ok', adapter: 'ts-fix' }
+		expect(providerResultContract.is(served)).toBe(false)
+		expect(relayFrameContract.is({ channel: 'result', result: served })).toBe(false)
+		expect(relayFrameContract.is({ channel: 'abort', partial: served })).toBe(false)
+		expect(relayFrameContract.parse({ channel: 'result', result: served })).toEqual({
+			channel: 'result',
+			result: { content: 'ok' },
+		})
+		expect(
+			providerRequestContract.is({ messages: [], options: { adapter: ['dom-api', 'ts-fix'] } }),
+		).toBe(true)
+	})
 	it('round-trips every relay channel and reports a malformed terminal field', () => {
 		for (const frame of RELAY_WIRE_FRAMES) {
 			expect(relayFrameContract.is(frame)).toBe(true)

@@ -46,7 +46,8 @@ export interface ProviderResult {
 	/**
 	 * Holds the opaque adapter label or canonical sorted-unique label array that served this turn
 	 * when reported by the provider (`[]` denotes the explicit unadapted base), keeping
-	 * {@link ProviderInterface.model} base-pinned for gauge caching and funnel naming.
+	 * {@link ProviderInterface.model} base-pinned for gauge caching and funnel naming. A relay
+	 * writes no label back, so a result that crossed a relay carries none.
 	 */
 	readonly adapter?: string | readonly string[]
 }
@@ -322,7 +323,13 @@ export interface ProviderErrorOptions {
 	readonly context?: Readonly<Record<string, unknown>>
 }
 
-/** Carries a relay delta, settled result, remote abort, or remote failure. */
+/**
+ * Carries a relay delta, settled result, remote abort, or remote failure.
+ *
+ * @remarks
+ * No frame on the wire names the adapter that served the turn: `result` and `partial` cross
+ * without the `adapter` member their domain type declares.
+ */
 export type RelayFrame =
 	| ProviderDelta
 	| { readonly channel: 'result'; readonly result: ProviderResult }
@@ -364,8 +371,8 @@ export interface RelayToolOptions {
  * @remarks
  * By default the handler refuses a page `system` message, every page tool definition
  * `tools.definitions` does not declare, and a page `options.adapter` value, answering the `422`
- * status with one line per refused member; `system.accept`, `tools.accept`, and `adapters` admit
- * them.
+ * status with one line per refused member, bounded to `MAX_ERROR_BODY_LENGTH` bytes;
+ * `system.accept`, `tools.accept`, and `adapters` admit them.
  */
 export interface RelayOptions {
 	readonly provider: ProviderInterface
@@ -394,7 +401,8 @@ export interface RelayOptions {
 	 *
 	 * @remarks
 	 * Defining the list, even empty, lets a page select the unadapted base with `[]`, so a server
-	 * that relies on its provider's default adapter must leave `adapters` undefined.
+	 * that relies on its provider's default adapter must leave `adapters` undefined. The relay
+	 * writes no label back, listed or not, so a page never learns which adapter served its turn.
 	 */
 	readonly adapters?: readonly string[]
 }

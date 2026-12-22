@@ -1,7 +1,7 @@
 // Model: RelayStream inbound abort, body abort, pull, and pre-aborted teardown
-// Traces: src/core/providers/RelayStream.ts:45-136
-// Contract boundary: src/core/providers/RelayStream.ts:21-23 (tests/src/core/providers/RelayStream.test.ts:126-145)
-// Contract boundary: src/core/providers/RelayStream.ts:50-61 (tests/src/core/providers/RelayStream.test.ts:307-319)
+// Traces: src/core/providers/RelayStream.ts:52-147
+// Contract boundary: src/core/providers/RelayStream.ts:28-30 (tests/src/core/providers/RelayStream.test.ts:133-152)
+// Contract boundary: src/core/providers/RelayStream.ts:57-68 (tests/src/core/providers/RelayStream.test.ts:544-556)
 //
 // Bounds:
 // - MAX_FRAMES = 2

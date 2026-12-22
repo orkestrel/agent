@@ -51,7 +51,8 @@ export const providerRequestShape = objectShape({
  *
  * @remarks
  * The wire is strictly narrower than `ProviderResult`: non-JSON call arguments are
- * refused. Execution context stays local; the guard refuses extra members, and the parser drops them.
+ * refused, and the `adapter` label that served the turn is no wire member. Execution context stays
+ * local; the guard refuses extra members, `adapter` included, and the parser drops them.
  */
 export const providerResultShape = objectShape({
 	content: stringShape(),
@@ -59,12 +60,6 @@ export const providerResultShape = objectShape({
 	tools: optionalShape(arrayShape(toolCallShape)),
 	usage: optionalShape(tokenUsageShape),
 	truncated: optionalShape(booleanShape()),
-	adapter: optionalShape(
-		unionShape(
-			stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN }),
-			arrayShape(stringShape({ min: 1, pattern: ADAPTER_LABEL_PATTERN })),
-		),
-	),
 }) satisfies ContractShape
 
 /**
@@ -72,8 +67,8 @@ export const providerResultShape = objectShape({
  *
  * @remarks
  * The wire is strictly narrower than `RelayFrame` through its `result` and `partial`
- * fields: non-JSON arguments are refused. Execution context stays local; the guard
- * refuses extra members, and the parser drops them.
+ * fields: non-JSON arguments are refused, and neither field carries a served `adapter` label.
+ * Execution context stays local; the guard refuses extra members, and the parser drops them.
  */
 export const relayFrameShape = unionShape(
 	objectShape({ channel: literalShape(['content', 'thinking']), text: stringShape() }),

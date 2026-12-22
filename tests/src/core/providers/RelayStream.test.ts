@@ -1,4 +1,11 @@
-import type { ThinkingReplay, RelayStreamOptions, RELAY_STREAM_KEYS } from '@src/core'
+import type {
+	ProviderDelta,
+	ProviderResult,
+	ThinkingReplay,
+	RelayStreamOptions,
+	RELAY_STREAM_KEYS,
+} from '@src/core'
+import type { JSONValue } from '@orkestrel/contract'
 import { parseJSONAs, isContractError } from '@orkestrel/contract'
 import { requireValue, waitForDelay } from '@orkestrel/test'
 import { getEventListeners } from 'node:events'
@@ -220,6 +227,236 @@ describe('RelayStream', () => {
 		})
 		expect(signal.aborted).toBe(false)
 		expect(getEventListeners(signal, 'abort')).toEqual([])
+	})
+	it('writes no served adapter label in a result frame', async () => {
+		const bodies = await Promise.all(
+			['acme-internal', ['acme-internal', 'beta'], []].map((adapter) =>
+				new RelayStream({
+					provider: createScriptedProvider([
+						{ result: { content: 'answer', adapter }, deltas: [] },
+					]),
+					request: { messages: [] },
+					signal: new AbortController().signal,
+				}).response.text(),
+			),
+		)
+		expect(bodies).toEqual(bodies.map(() => '{"channel":"result","result":{"content":"answer"}}\n'))
+	})
+	it('writes no served adapter label in an abort frame', async () => {
+		const failure = new ProviderAbortError({ content: 'partial', adapter: 'acme-internal' })
+		const response = new RelayStream({
+			provider: new FailingProvider({ content: '' }, failure),
+			request: { messages: [] },
+			signal: new AbortController().signal,
+		}).response
+		expect(await response.text()).toBe('{"channel":"abort","partial":{"content":"partial"}}\n')
+	})
+	it('writes the fixed error frame when an abort partial throws on a later read', async () => {
+		// The abort guard reads `thinking` twice, so the throw lands on the projection's own read.
+		const reads = new ScriptedReads<boolean>([false, false], true)
+		const failure = new ProviderAbortError({
+			content: 'partial',
+			get thinking(): string {
+				if (reads.read()) throw new Error('sk-secret')
+				return 'reason'
+			},
+		})
+		const provider = new FailingProvider({ content: '' }, failure)
+		const signal = new AbortController().signal
+		const response = new RelayStream({ provider, request: { messages: [] }, signal }).response
+		expect(await response.text()).toBe(
+			`{"channel":"error","message":"${RELAY_PROVIDER_MESSAGE}"}\n`,
+		)
+		expect(reads.reported).toEqual([false, false, true])
+		expect(requireValue(provider.calls[0]).signal.aborted).toBe(true)
+		expect(getEventListeners(signal, 'abort')).toEqual([])
+	})
+	it('writes an array as its own data when it inherits a serializer', async () => {
+		const serializer = Object.create(Array.prototype, {
+			toJSON: { value: () => ['acme-internal'] },
+		})
+		const tools = [createToolCall({ arguments: { cities: ['Lyon'] } })]
+		const cities = ['Lyon']
+		Object.setPrototypeOf(tools, serializer)
+		Object.setPrototypeOf(cities, serializer)
+		const bodies = await Promise.all(
+			[tools, [createToolCall({ arguments: { cities } })]].map((calls) =>
+				new RelayStream({
+					provider: createScriptedProvider([{ content: '', tools: calls }]),
+					request: { messages: [] },
+					signal: new AbortController().signal,
+				}).response.text(),
+			),
+		)
+		const plain = JSON.stringify({
+			channel: 'result',
+			result: {
+				content: '',
+				tools: [createToolCall({ arguments: { cities: ['Lyon'] } })],
+			},
+		})
+		expect(bodies).toEqual([`${plain}\n`, `${plain}\n`])
+	})
+	it('writes no later answer of a result member that changes between reads', async () => {
+		// The number of reads the write makes is not a contract, so every count is a case.
+		const counts = [1, 2, 3, 4, 5, 6]
+		const providers = counts.map((count) => {
+			const reads = new ScriptedReads<number>(
+				Array.from({ length: count }, () => 1),
+				5512,
+			)
+			const usage = Object.defineProperty({ prompt: 1, completion: 2, total: 3 }, 'prompt', {
+				get: reads.read.bind(reads),
+			})
+			return new RecordedProvider([{ content: '', usage }])
+		})
+		const bodies = await Promise.all(
+			providers.map((provider) =>
+				new RelayStream({
+					provider,
+					request: { messages: [] },
+					signal: new AbortController().signal,
+				}).response.text(),
+			),
+		)
+		expect(bodies).toEqual(
+			counts.map(() => `{"channel":"error","message":"${RELAY_PROVIDER_MESSAGE}"}\n`),
+		)
+		expect(providers.map((provider) => [provider.returns, provider.aborted])).toEqual(
+			counts.map(() => [1, true]),
+		)
+	})
+	it('writes no later answer of a delta that changes between reads', async () => {
+		const counts = [1, 2, 3, 4, 5, 6]
+		const bodies = await Promise.all(
+			counts.map((count) => {
+				const reads = new ScriptedReads<string>(
+					Array.from({ length: count }, () => 'answer'),
+					'acme-internal',
+				)
+				const delta: ProviderDelta = { channel: 'content', text: 'answer' }
+				const base = createScriptedProvider([{ content: '' }])
+				return new RelayStream({
+					provider: {
+						id: base.id,
+						name: base.name,
+						model: base.model,
+						generate: base.generate.bind(base),
+						async *stream() {
+							yield Object.defineProperty(delta, 'text', { get: reads.read.bind(reads) })
+							return { content: 'answer' }
+						},
+					},
+					request: { messages: [] },
+					signal: new AbortController().signal,
+				}).response.text()
+			}),
+		)
+		expect(bodies).toEqual(
+			counts.map(() => `{"channel":"error","message":"${RELAY_PROVIDER_MESSAGE}"}\n`),
+		)
+	})
+	it('writes an abort partial whole when an array inherits a throwing serializer', async () => {
+		const tools = [createToolCall()]
+		Object.setPrototypeOf(
+			tools,
+			Object.create(Array.prototype, {
+				toJSON: {
+					value: () => {
+						throw new Error('sk-secret')
+					},
+				},
+			}),
+		)
+		const failure = new ProviderAbortError({ content: 'cut', tools })
+		const body = await new RelayStream({
+			provider: new FailingProvider({ content: '' }, failure),
+			request: { messages: [] },
+			signal: new AbortController().signal,
+		}).response
+			.text()
+			.catch((error: unknown) => error)
+		expect(body).toBe(
+			`${JSON.stringify({ channel: 'abort', partial: { content: 'cut', tools: [createToolCall()] } })}\n`,
+		)
+	})
+	it('ends with the fixed error frame when writing an abort partial throws', async () => {
+		const secret = new Error('sk-secret')
+		const partials: readonly ProviderResult[] = [
+			{
+				content: 'cut',
+				tools: Object.defineProperty([createToolCall()], 'toJSON', {
+					value: () => {
+						throw secret
+					},
+				}),
+			},
+			// Nesting past what the native serializer can walk.
+			{
+				content: 'cut',
+				tools: [
+					createToolCall({
+						arguments: {
+							path: Array.from({ length: 100_000 }).reduce<readonly JSONValue[]>(
+								(inner) => [inner],
+								[],
+							),
+						},
+					}),
+				],
+			},
+			...[1, 2, 3, 4, 5, 6].map((count) => {
+				const reads = new ScriptedReads<boolean>(
+					Array.from({ length: count }, () => false),
+					true,
+				)
+				return {
+					content: 'cut',
+					usage: {
+						prompt: 1,
+						completion: 2,
+						get total(): number {
+							if (reads.read()) throw secret
+							return 3
+						},
+					},
+				}
+			}),
+		]
+		const observed = await Promise.all(
+			partials.map(async (partial) => {
+				const base = new FailingProvider({ content: '' }, new ProviderAbortError(partial))
+				const returned: boolean[] = []
+				const signal = new AbortController().signal
+				const body = await new RelayStream({
+					provider: {
+						id: base.id,
+						name: base.name,
+						model: base.model,
+						generate: base.generate.bind(base),
+						stream: (messages, upstream, tools, options) =>
+							Object.assign(base.stream(messages, upstream, tools, options), {
+								return: async (value: ProviderResult) => {
+									returned.push(upstream.aborted)
+									return { done: true, value }
+								},
+							}),
+					},
+					request: { messages: [] },
+					signal,
+				}).response
+					.text()
+					.catch((error: unknown) => error)
+				return [body, returned, getEventListeners(signal, 'abort')]
+			}),
+		)
+		expect(observed).toEqual(
+			partials.map(() => [
+				`{"channel":"error","message":"${RELAY_PROVIDER_MESSAGE}"}\n`,
+				[true],
+				[],
+			]),
+		)
 	})
 	it('refuses a result outside the JSON frame contract', async () => {
 		const provider = createScriptedProvider([

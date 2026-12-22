@@ -1187,7 +1187,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 	Object.freeze({
 		name: 'relayStreamTeardown',
 		subjects: Object.freeze(['src/core/providers/RelayStream.ts']),
-		contract: 'src/core/providers/RelayStream.ts:21-23',
+		contract: 'src/core/providers/RelayStream.ts:28-30',
 		deadlock: false,
 		states: 84,
 		invariants: Object.freeze([

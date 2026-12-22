@@ -6,10 +6,11 @@ import type {
 	RelayStreamOptions,
 } from './types.js'
 import type { ThinkingReplay } from '../types.js'
-import { refuseOptionKeys } from '@orkestrel/contract'
+import { attempt, cloneJSONValue, refuseOptionKeys } from '@orkestrel/contract'
 import { RELAY_CONTENT_TYPE, RELAY_PROVIDER_MESSAGE, RELAY_STREAM_KEYS } from './constants.js'
 import { ProviderError, isProviderAbortError } from './errors.js'
 import { relayFrameContract } from './contracts.js'
+import { resultToRelay } from './helpers.js'
 import { stripThinking } from '../helpers.js'
 
 /**
@@ -18,6 +19,13 @@ import { stripThinking } from '../helpers.js'
  * @remarks
  * Cancellation aborts upstream before returning its iterator. Request listeners are
  * released on settlement. Unexpected provider failures carry a fixed public message.
+ * The `result` and `abort` frames carry what {@link resultToRelay} projects, so no frame names the
+ * adapter that served the turn. Every frame is written from a JSON snapshot taken from property
+ * descriptors, so a custom serializer an upstream array inherits is ignored. A value the snapshot
+ * refuses ends the response with the fixed message: an accessor on a delta or on a nested result
+ * value included, and a frame past `CLONE_NODE_LIMIT` nodes.
+ * The stream applies no admission to `request`, `options.adapter` included; a host that mounts its
+ * own route admits the request with {@link buildRelayRequest}.
  * An inbound abort leaves the response body neither closed nor errored — a server runtime
  * cancels that body when the client disconnects — so a consumer that aborts the inbound
  * signal itself must cancel the body rather than keep reading it.
@@ -78,19 +86,20 @@ export class RelayStream implements RelayStreamInterface {
 		try {
 			const step = await this.#iterator.next()
 			if (this.#settled) return
-			this.#write(controller, step.done ? { channel: 'result', result: step.value } : step.value)
+			this.#write(
+				controller,
+				step.done ? { channel: 'result', result: resultToRelay(step.value) } : step.value,
+			)
 			if (step.done) this.#finish(controller)
 		} catch (error) {
 			if (this.#settled) return
-			const frame: RelayFrame = isProviderAbortError(error)
-				? { channel: 'abort', partial: error.partial }
-				: { channel: 'error', message: RELAY_PROVIDER_MESSAGE }
-			this.#write(
-				controller,
-				relayFrameContract.is(frame)
-					? frame
-					: { channel: 'error', message: RELAY_PROVIDER_MESSAGE },
-			)
+			// A partial the wire refuses must still end the response and the upstream turn.
+			const written =
+				isProviderAbortError(error) &&
+				attempt(() =>
+					this.#write(controller, { channel: 'abort', partial: resultToRelay(error.partial) }),
+				).success
+			if (!written) this.#write(controller, { channel: 'error', message: RELAY_PROVIDER_MESSAGE })
 			this.#finish(controller)
 			this.#abortProvider()
 			await this.#return()
@@ -116,9 +125,12 @@ export class RelayStream implements RelayStreamInterface {
 		}
 	}
 
+	// The upstream still holds the frame's nested values, so the guard and the serializer both read
+	// one owned snapshot: no accessor or `toJSON` can change the bytes the contract admitted.
 	#write(controller: ReadableStreamDefaultController<Uint8Array>, frame: RelayFrame): void {
-		if (!relayFrameContract.is(frame)) throw new ProviderError('PROTOCOL', 'invalid relay frame')
-		controller.enqueue(RelayStream.#encoder.encode(`${JSON.stringify(frame)}\n`))
+		const snapshot = cloneJSONValue(frame)
+		if (!relayFrameContract.is(snapshot)) throw new ProviderError('PROTOCOL', 'invalid relay frame')
+		controller.enqueue(RelayStream.#encoder.encode(`${JSON.stringify(snapshot)}\n`))
 	}
 
 	#finish(controller: ReadableStreamDefaultController<Uint8Array>): void {

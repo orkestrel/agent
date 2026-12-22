@@ -1,4 +1,4 @@
-import type { JudgeAnswer, JudgeQuestion, JudgeResult } from '@src/core'
+import type { JudgeAnswer, JudgeQuestion, JudgeResult, RelayRefusal } from '@src/core'
 import { getEventListeners } from 'node:events'
 import {
 	ADAPTER_LABEL_PATTERN,
@@ -22,11 +22,13 @@ import {
 	describeRelayRefusal,
 	isAdapterLabel,
 	isAdapterLabels,
+	joinRelayRefusals,
 	readProviderDelta,
 	requireAdapterLabel,
 	requireAdapterLabels,
 	requireProviderModel,
 	requireProviderResult,
+	resultToRelay,
 } from '@src/core'
 import { PREVIEW_LIMIT, isContractError, preview } from '@orkestrel/contract'
 import { captureError, createHostileValues, invokeUnchecked, requireValue } from '@orkestrel/test'
@@ -1415,6 +1417,128 @@ describe('describeRelayRefusal — the refusal line', () => {
 		expect(encoded.startsWith('"weather\\nmessages[0]: forged \\"')).toBe(true)
 		expect(line).not.toContain('\n')
 		expect(line).not.toContain(name)
+	})
+})
+
+describe('joinRelayRefusals — the bounded refusal body', () => {
+	it('joins a list that fits the bound whole', () => {
+		const refusals: readonly RelayRefusal[] = [
+			{ reason: 'head', index: 1 },
+			{ reason: 'mismatch', index: 0, name: 'lookup' },
+			{ reason: 'tool', index: 1, name: 'weather' },
+		]
+		expect(joinRelayRefusals([])).toBe('')
+		expect(joinRelayRefusals(refusals)).toBe(
+			[
+				'messages[1]: the relay admits one system message, at index 0, carrying content only',
+				'tools[0] "lookup": the definition must equal the relay\'s declared definition of that name, and a name appears once',
+				'tools[1] "weather": the relay refuses a tool it does not declare; declare it in tools.definitions, or set tools.accept to admit page tools',
+			].join('\n'),
+		)
+	})
+	it('returns the longest prefix whose closing line fits the bound', () => {
+		// An adapter line measures 92 bytes beside its label, so each list's total is known by hand.
+		const cases: ReadonlyArray<
+			readonly [labels: readonly string[], listed: number, bytes: number]
+		> = [
+			[[...Array.from({ length: 19 }, () => 'a'.repeat(9)), 'b'.repeat(18)], 20, 2048],
+			[[...Array.from({ length: 19 }, () => 'a'.repeat(9)), 'b'.repeat(19)], 19, 1972],
+			// The closing line does not fit beside the 19 lines that fit alone.
+			[Array.from({ length: 20 }, () => 'a'.repeat(14)), 18, 1960],
+			// 2048 UTF-16 units that encode past the bound.
+			[[...Array.from({ length: 19 }, () => 'é'.repeat(9)), 'b'.repeat(18)], 18, 2032],
+		]
+		const observed = cases.map(([labels]) => {
+			const body = joinRelayRefusals(
+				labels.map((name, index) => ({ reason: 'adapter', index, name })),
+			)
+			return [body, new TextEncoder().encode(body).byteLength]
+		})
+		expect(observed).toEqual(
+			cases.map(([labels, listed, bytes]) => [
+				[
+					...labels
+						.slice(0, listed)
+						.map(
+							(label) =>
+								`options.adapter "${label}": the relay refuses an adapter label it does not list; list it in adapters`,
+						),
+					...(listed === labels.length
+						? []
+						: [`more refused members not listed: ${labels.length - listed}`]),
+				].join('\n'),
+				bytes,
+			]),
+		)
+	})
+	it('keeps the order of a mixed list and counts what it leaves out', () => {
+		const refusals: readonly RelayRefusal[] = [
+			{ reason: 'system', index: 0 },
+			{ reason: 'system', index: 2 },
+			...Array.from({ length: 5 }, (_, index): RelayRefusal => ({
+				reason: 'tool',
+				index,
+				name: 'weather',
+			})),
+			...Array.from({ length: 30 }, (_, index): RelayRefusal => ({
+				reason: 'adapter',
+				index,
+				name: '𝒂'.repeat(60),
+			})),
+		]
+		const body = joinRelayRefusals(refusals)
+		const lines = body.split('\n')
+		const listed = lines.length - 1
+		expect(listed).toBeGreaterThan(7)
+		expect(lines).toEqual([
+			...refusals.slice(0, listed).map(describeRelayRefusal),
+			`more refused members not listed: ${refusals.length - listed}`,
+		])
+		expect(new TextEncoder().encode(body).byteLength).toBeLessThanOrEqual(MAX_ERROR_BODY_LENGTH)
+	})
+	it('reads no member after the first line that overflows', () => {
+		const refusals = Array.from({ length: 25 }, (_, index) => ({
+			reason: 'adapter',
+			index,
+			name: 'a',
+		}))
+		const body = invokeUnchecked(undefined, joinRelayRefusals, [[...refusals, null]])
+		expect(body).toBe(
+			[
+				...Array.from(
+					{ length: 21 },
+					() =>
+						'options.adapter "a": the relay refuses an adapter label it does not list; list it in adapters',
+				),
+				'more refused members not listed: 5',
+			].join('\n'),
+		)
+	})
+})
+
+describe('resultToRelay — the relay wire projection', () => {
+	it('keeps the declared members in order and leaves the served adapter behind', () => {
+		const tools = [createToolCall()]
+		const usage = { prompt: 3, completion: 2, total: 5 }
+		const wire = { content: 'answer', thinking: 'reason', tools, usage, truncated: true }
+		const projected = resultToRelay({
+			adapter: ['a', 'b'],
+			truncated: true,
+			usage,
+			tools,
+			thinking: 'reason',
+			content: 'answer',
+		})
+		expect(projected).toStrictEqual(wire)
+		expect(Object.keys(projected)).toEqual(Object.keys(wire))
+		expect(projected.tools).toBe(tools)
+		expect(projected.usage).toBe(usage)
+	})
+	it('omits an absent member and drops an undeclared one', () => {
+		const result = { content: '', thinking: undefined, cost: 7 }
+		const projected = invokeUnchecked(undefined, resultToRelay, [result])
+		expect(projected).toStrictEqual({ content: '' })
+		expect(projected).not.toBe(result)
 	})
 })
 

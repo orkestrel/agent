@@ -642,11 +642,41 @@ export function requestToRelay(request: ProviderRequest): ProviderRequest {
 }
 
 /**
+ * Projects a provider result onto the declared members the relay wire carries back to a page.
+ *
+ * @remarks
+ * The projection keeps `content` and any `thinking`, `tools`, `usage`, and `truncated`, in that
+ * order. The `adapter` that served the turn stays behind, so a page learns no label the server
+ * chose, and so does every undeclared member. The projection shares every nested value with the
+ * input rather than copying it, so the caller validates the result; a throwing getter propagates
+ * its failure.
+ *
+ * @param result - The settled result or the abort partial of the upstream turn
+ * @returns The result with only the members the relay wire declares
+ * @example
+ * ```ts
+ * resultToRelay({ content: 'BW-5512 is in Lyon.', adapter: 'ts-fix' })
+ * // { content: 'BW-5512 is in Lyon.' }
+ * ```
+ */
+export function resultToRelay(result: ProviderResult): ProviderResult {
+	const { content, thinking, tools, usage, truncated } = result
+	return {
+		content,
+		...(thinking === undefined ? {} : { thinking }),
+		...(tools === undefined ? {} : { tools }),
+		...(usage === undefined ? {} : { usage }),
+		...(truncated === undefined ? {} : { truncated }),
+	}
+}
+
+/**
  * Builds the request a relay forwards under its system turn, tool definition, and adapter policy,
  * or every refusal that policy finds.
  *
  * @remarks
- * One pass collects every refused member. A page `system` message is refused unless
+ * One pass collects every refused member, however many there are; {@link joinRelayRefusals} bounds
+ * the body that reports them. A page `system` message is refused unless
  * `policy.system.accept` is `true`; under it, only one content-only page message at index 0 is
  * admitted. When `policy.system.text` is defined, the forwarded request starts with one composed
  * system message whose content is that text, joined with `'\n\n'` before an admitted page head's
@@ -754,6 +784,48 @@ export function buildRelayRequest(
 		...(sent === undefined ? {} : { tools: forwarded }),
 		...(request.options === undefined ? {} : { options: request.options }),
 	})
+}
+
+/**
+ * Joins relay refusals into the bounded text a `422` response body carries.
+ *
+ * @remarks
+ * Each refusal takes one line, as {@link describeRelayRefusal} writes it, in the order given. A
+ * list whose lines measure at most `MAX_ERROR_BODY_LENGTH` UTF-8 bytes joins whole. A longer list
+ * keeps its longest prefix that fits beside a closing line, `more refused members not listed: N`,
+ * where `N` counts the refusals left out, and the helper reads no refusal after the first one that
+ * overflows. The bound is the one a page reads an error body to, so the closing line always
+ * reaches the page.
+ *
+ * @param refusals - The refusals to report, in order
+ * @returns The joined lines, or an empty string for an empty list
+ * @example
+ * ```ts
+ * joinRelayRefusals([
+ * 	{ reason: 'head', index: 1 },
+ * 	{ reason: 'adapter', index: 0, name: 'ts-fix' },
+ * ])
+ * // 'messages[1]: the relay admits one system message, at index 0, carrying content only
+ * // options.adapter "ts-fix": the relay refuses an adapter label it does not list; list it in adapters'
+ * ```
+ */
+export function joinRelayRefusals(refusals: readonly RelayRefusal[]): string {
+	const encoder = new TextEncoder()
+	const lines: string[] = []
+	for (const refusal of refusals) {
+		lines.push(describeRelayRefusal(refusal))
+		if (encoder.encode(lines.join('\n')).byteLength > MAX_ERROR_BODY_LENGTH) break
+	}
+	const whole = lines.join('\n')
+	if (encoder.encode(whole).byteLength <= MAX_ERROR_BODY_LENGTH) return whole
+	const closing = 'more refused members not listed: '
+	while (
+		encoder.encode([...lines, `${closing}${refusals.length - lines.length}`].join('\n'))
+			.byteLength > MAX_ERROR_BODY_LENGTH
+	) {
+		lines.pop()
+	}
+	return [...lines, `${closing}${refusals.length - lines.length}`].join('\n')
 }
 
 /**

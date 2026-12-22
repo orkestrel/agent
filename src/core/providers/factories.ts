@@ -28,7 +28,7 @@ import {
 	UNAUTHORIZED_RELAY_STATUS,
 	UPSTREAM_RELAY_STATUS,
 } from './constants.js'
-import { buildRelayRequest, describeRelayRefusal, readBodyText, requestToRelay } from './helpers.js'
+import { buildRelayRequest, joinRelayRefusals, readBodyText, requestToRelay } from './helpers.js'
 import { ProviderError } from './errors.js'
 import { providerRequestContract } from './contracts.js'
 import { isAdapterLabel } from '../validators.js'
@@ -47,10 +47,12 @@ import { SystemOneJudge } from './SystemOneJudge.js'
  * the request carries a page `system` message, tool definition, or adapter label that
  * `options.system`, `options.tools`, or `options.adapters` does not admit, and the `502` status
  * when the upstream provider call cannot be constructed. A `422` refusal carries one `text/plain`
- * line per refused member, as {@link describeRelayRefusal} writes it, and the page reads at most
- * `MAX_ERROR_BODY_LENGTH` bytes of that body into its error message; every other refusal carries
- * no body. An admitted request is forwarded as {@link buildRelayRequest} builds it, the server's
- * text first, and `limit` counts only the inbound bytes. The handler copies `options.system`, the tool
+ * line per refused member, as {@link joinRelayRefusals} bounds them to `MAX_ERROR_BODY_LENGTH`
+ * bytes, the bytes the page reads into its error message; past that bound a closing line counts
+ * the refused members the body leaves out. Every other refusal carries no body. An admitted
+ * request is forwarded as {@link buildRelayRequest} builds it, the server's text first, and
+ * `limit` counts only the inbound bytes. No response names the adapter that served the turn, as
+ * {@link RelayStream} states. The handler copies `options.system`, the tool
  * definitions, and `options.adapters` at construction, so a later change to any has no effect.
  *
  * @param options - The upstream provider, authorization decision, optional byte budget, and
@@ -161,7 +163,7 @@ export function createRelay(options: RelayOptions): RelayHandler {
 		if (parsed === undefined) return new Response(undefined, { status: INVALID_RELAY_STATUS })
 		const built = buildRelayRequest(parsed, policy)
 		if (!built.success) {
-			return new Response(built.error.map(describeRelayRefusal).join('\n'), {
+			return new Response(joinRelayRefusals(built.error), {
 				status: REFUSED_RELAY_STATUS,
 				headers: { 'content-type': REFUSED_RELAY_CONTENT_TYPE, 'cache-control': 'no-store' },
 			})

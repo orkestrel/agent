@@ -6,6 +6,7 @@ import {
 	createThinkSplitter,
 	DEFAULT_RELAY_LIMIT,
 	isProviderError,
+	MAX_ERROR_BODY_LENGTH,
 	REFUSED_RELAY_CONTENT_TYPE,
 	REFUSED_RELAY_STATUS,
 } from '@src/core'
@@ -466,6 +467,48 @@ describe('createRelay', () => {
 				options: row.refusals === undefined ? row.request.options : undefined,
 			})),
 		)
+	})
+	it('writes back no adapter label the upstream reports', async () => {
+		const unasked = await createRelay({
+			provider: createScriptedProvider([{ content: 'ok', adapter: 'acme-internal' }]),
+			authorize: () => true,
+		})(createRelayRequest('{"messages":[]}'))
+		const listed = await createRelay({
+			provider: createScriptedProvider([{ content: 'ok', adapter: 'ts-fix' }]),
+			authorize: () => true,
+			adapters: ['ts-fix'],
+		})(createRelayRequest('{"messages":[],"options":{"adapter":"ts-fix"}}'))
+		const frames =
+			'{"channel":"content","text":"ok"}\n{"channel":"result","result":{"content":"ok"}}\n'
+		expect([unasked.status, await unasked.text()]).toEqual([200, frames])
+		expect([listed.status, await listed.text()]).toEqual([200, frames])
+	})
+	it('bounds the 422 body and counts the members it leaves out', async () => {
+		const provider = new RecordedProvider()
+		const handler = createRelay({ provider, authorize: () => true })
+		const line =
+			'options.adapter "a": the relay refuses an adapter label it does not list; list it in adapters'
+		const overhead = '{"messages":[],"options":{"adapter":[]}}'.length
+		// Each label after the first adds 4 bytes, and the relay refuses a body at its limit.
+		const most = Math.floor((DEFAULT_RELAY_LIMIT - overhead) / 4)
+		const observed: Array<readonly [number, string, boolean]> = []
+		for (const count of [100, most]) {
+			const adapter = Array.from({ length: count }, () => 'a')
+			const response = await handler(
+				createRelayRequest(JSON.stringify({ messages: [], options: { adapter } })),
+			)
+			const body = await response.text()
+			const bytes = new TextEncoder().encode(body).byteLength
+			observed.push([response.status, body, bytes <= MAX_ERROR_BODY_LENGTH])
+		}
+		const bodies = [100, most].map((count) =>
+			[
+				...Array.from({ length: 21 }, () => line),
+				`more refused members not listed: ${count - 21}`,
+			].join('\n'),
+		)
+		expect(observed).toEqual(bodies.map((body) => [REFUSED_RELAY_STATUS, body, true]))
+		expect(provider.entries).toBe(0)
 	})
 	it('keeps 400 for a malformed adapter label', async () => {
 		const provider = new RecordedProvider()
