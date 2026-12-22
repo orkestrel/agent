@@ -71,7 +71,8 @@ import { isFunnelTable, isFunnelVerdict } from './validators.js'
  *   extra public methods.
  * - **Deterministic composite model.** Computes `model` once at construction from ordered stage
  *   models and a canonical configuration digest, staying constant across restarts and changing
- *   whenever stage models, tables, windows, handoffs, budgets, or gate presence change.
+ *   whenever stage models, stage adapters, tables, windows, handoffs, budgets, or gate presence
+ *   change; a caller's own `adapter` never changes it.
  * - **Table-derived live streaming.** Buffers any stage whose reachable `after` outcomes can
  *   conclude `defer`, `refine`, or `abstain`, forwarding `thinking` and canonical `content` deltas
  *   only when accepted; ungated final stages whose outcomes conclude `answer` or `fail` stream live.

@@ -83,9 +83,9 @@ export const INVALID_RELAY_STATUS = 400
 export const OVERSIZED_RELAY_STATUS = 413
 
 /**
- * Names the status a relay answers for a page system message or tool definition its policy
- * refuses — `422`, carrying one {@link REFUSED_RELAY_CONTENT_TYPE} line per refused member and
- * reaching the browser as a `ProviderError` with the `HTTP` code.
+ * Names the status a relay answers for a page system message, tool definition, or adapter label
+ * its policy refuses — `422`, carrying one {@link REFUSED_RELAY_CONTENT_TYPE} line per refused
+ * member and reaching the browser as a `ProviderError` with the `HTTP` code.
  */
 export const REFUSED_RELAY_STATUS = 422
 
@@ -105,6 +105,7 @@ export const RELAY_OPTION_KEYS = Object.freeze([
 	'limit',
 	'system',
 	'tools',
+	'adapters',
 ] as const) satisfies ReadonlyArray<keyof RelayOptions>
 
 /** Lists the members `RelayProviderOptions` declares, frozen — the keys the `RelayProvider` constructor admits. */

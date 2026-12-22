@@ -6333,7 +6333,46 @@ await new GuideCommand({
 			expect(guideText).toContain('createTool({ ...definition, execute: () => readSelection() })')
 			expect(guideText).toContain('tools: { definitions: PAGE_TOOLS },')
 			expect(guideText).toContain(
-				"The relay forwards the page's options (`think`, `schema`) and its history upstream under the operator's credential; the page chooses them, and Agent 0.0.35 applies no operator policy over them.",
+				"The relay forwards the page's `think` and `schema` options and its history upstream under the operator's credential; the page chooses them, and the relay applies no operator policy over them.",
+			)
+		})
+
+		it('refuses a page adapter the relay does not list and admits the unadapted base under any list', async () => {
+			const { createRelayHop } = await import('./setup.js')
+			const messages: readonly Message[] = [{ id: '1', role: 'user', content: 'Fix it.' }]
+			const upstream = createScriptedProvider([{ content: 'Fixed.' }], { recorded: true })
+			const refusals = await Promise.all(
+				['ts-fix', []].map((adapter) =>
+					createRelayHop({ provider: upstream })
+						.generate(messages, createAbort().signal, undefined, { adapter })
+						.catch((error: unknown) => error),
+				),
+			)
+			const started = upstream.started
+			await createRelayHop({ provider: upstream, adapters: ['ts-fix'] }).generate(
+				messages,
+				createAbort().signal,
+				undefined,
+				{ adapter: 'ts-fix' },
+			)
+			await createRelayHop({ provider: upstream, adapters: [] }).generate(
+				messages,
+				createAbort().signal,
+				undefined,
+				{ adapter: [] },
+			)
+
+			expect(refusals).toMatchObject([
+				{ code: 'HTTP', status: 422 },
+				{ code: 'HTTP', status: 422 },
+			])
+			expect(started).toBe(0)
+			expect(upstream.calls.map((call) => call.options)).toEqual([
+				{ adapter: 'ts-fix' },
+				{ adapter: [] },
+			])
+			expect(guideText).toContain(
+				"so a server that relies on its provider's default adapter must leave `adapters` undefined",
 			)
 		})
 

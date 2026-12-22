@@ -933,7 +933,7 @@ export interface AgentOptions {
  * holding `undefined` reads as omitted.
  * Every member is optional and resolved independently, so an omitted member leaves the
  * agent's constructed value in force and a caller that passes no options runs exactly the
- * agent it configured. `think` / `schema` ride through to the provider as
+ * agent it configured. `think` / `schema` / `adapter` ride through to the provider as
  * {@link ProviderStreamOptions}; `limit` / `timeout` / `budget` / `allowance` replace their construction
  * defaults for this run only; `signal` composes with the constructed `signal` (both fold into
  * the run's bound abort) rather than replacing it. `conversation`, `prompt`, and `scope` have no

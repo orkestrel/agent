@@ -211,8 +211,9 @@ export interface FunnelDraft {
 	/** Holds the model identifier of the refusing upstream stage. */
 	readonly model: string
 	/**
-	 * Holds the opaque adapter label or canonical sorted-unique label array of the refusing
-	 * upstream stage when configured (`[]` denotes the explicit unadapted base).
+	 * Holds the opaque adapter label or canonical sorted-unique label array the refusing upstream
+	 * stage requested: the stage's own `adapter`, or the caller's when the stage sets none (`[]`
+	 * denotes the explicit unadapted base). Absent when neither is set.
 	 */
 	readonly adapter?: string | readonly string[]
 	/** Holds the upstream draft text without reasoning chains or tool calls. */
@@ -310,8 +311,9 @@ export interface FunnelStageEvent {
 	/** Holds the stage provider or judge model identifier. */
 	readonly model: string
 	/**
-	 * Holds the opaque stage adapter label or canonical sorted-unique label array when configured
-	 * (`[]` denotes the explicit unadapted base).
+	 * Holds the opaque adapter label or canonical sorted-unique label array selected for the stage:
+	 * the stage's own `adapter`, or the caller's when the stage sets none (`[]` denotes the explicit
+	 * unadapted base). Absent when neither is set.
 	 */
 	readonly adapter?: string | readonly string[]
 	/** Names the recorded outcome when the stage executed. */
@@ -335,8 +337,9 @@ export interface FunnelFaultEvent {
 	/** Holds the stage provider or judge model identifier. */
 	readonly model: string
 	/**
-	 * Holds the opaque stage adapter label or canonical sorted-unique label array when configured
-	 * (`[]` denotes the explicit unadapted base).
+	 * Holds the opaque adapter label or canonical sorted-unique label array selected for the stage:
+	 * the stage's own `adapter`, or the caller's when the stage sets none (`[]` denotes the explicit
+	 * unadapted base). Absent when neither is set.
 	 */
 	readonly adapter?: string | readonly string[]
 	/** Identifies which component raised the contained failure. */

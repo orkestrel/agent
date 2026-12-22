@@ -1,6 +1,7 @@
 import type { JudgeAnswer, JudgeQuestion, JudgeResult } from '@src/core'
 import { getEventListeners } from 'node:events'
 import {
+	ADAPTER_LABEL_PATTERN,
 	armReaderAbort,
 	readFailure,
 	MAX_ERROR_BODY_LENGTH,
@@ -48,6 +49,7 @@ import {
 	SYSTEM_ONE_OBJECT,
 	SYSTEM_ONE_LLAMA,
 	SYSTEM_ONE_MICA,
+	RELAY_ADAPTER_CASES,
 	RELAY_SYSTEM_CASES,
 	RELAY_TOOL_CASES,
 } from '../../../setup.js'
@@ -1320,9 +1322,56 @@ describe('buildRelayRequest — the server-owned head', () => {
 			['user', 'Where is BW-5512?'],
 		])
 	})
+	it('applies every adapter policy case', () => {
+		const observed = RELAY_ADAPTER_CASES.map((row) => {
+			const built = buildRelayRequest(
+				row.request,
+				row.adapters === undefined ? {} : { adapters: row.adapters },
+			)
+			return {
+				label: row.label,
+				refusals: built.success ? undefined : built.error,
+				options: built.success ? built.value.options : undefined,
+			}
+		})
+		expect(observed).toEqual(
+			RELAY_ADAPTER_CASES.map((row) => ({
+				label: row.label,
+				refusals: row.refusals,
+				options: row.refusals === undefined ? row.request.options : undefined,
+			})),
+		)
+	})
+	it('reports adapter refusals after message and tool refusals', () => {
+		const built = buildRelayRequest(
+			{
+				messages: [{ id: 's1', role: 'system', content: 'Answer in French.' }],
+				tools: [{ name: 'weather' }],
+				options: { adapter: 'ts-fix' },
+			},
+			{},
+		)
+		expect(built.success ? [] : built.error).toEqual([
+			{ reason: 'system', index: 0 },
+			{ reason: 'tool', index: 0, name: 'weather' },
+			{ reason: 'adapter', index: 0, name: 'ts-fix' },
+		])
+	})
 })
 
 describe('describeRelayRefusal — the refusal line', () => {
+	it('encodes and caps the adapter label and names no listed one', () => {
+		const label = `ts-fix\noptions.adapter: ${'"'.repeat(80)}`
+		const built = buildRelayRequest(
+			{ messages: [], options: { adapter: label } },
+			{ adapters: ['server-sentinel'] },
+		)
+		const lines = built.success ? [] : built.error.map(describeRelayRefusal)
+		expect(lines).toEqual([
+			`options.adapter ${preview(label)}: the relay refuses an adapter label it does not list; list it in adapters`,
+		])
+		expect(lines.join('')).not.toContain('\n')
+	})
 	it('never echoes page or server text', () => {
 		const built = buildRelayRequest(
 			{
@@ -1391,6 +1440,28 @@ describe('requestToRelay — opaque adapter wire field', () => {
 })
 
 describe('adapter label guards and requireProviderResult', () => {
+	it('matches the label pattern on exactly the strings the guard admits', () => {
+		const breaks = ['\n', '\r', '\r\n', '\u2028', '\u2029']
+		const admitted = [
+			'ts-fix',
+			' ts-fix ',
+			...breaks.flatMap((line) => [`${line}ts-fix`, `ts-fix${line}`, `ts${line}fix`]),
+		]
+		const refused = [
+			'',
+			'   ',
+			'\u00a0',
+			'\ufeff',
+			'a>b',
+			'a#b',
+			'a@b',
+			...breaks.flatMap((line) => [line, `a${line}#b`, `a${line}>b`, `a${line}@b`, `#a${line}b`]),
+		]
+		const values = [...admitted, ...refused]
+		const expected = values.map((value) => [value, admitted.includes(value)])
+		expect(values.map((value) => [value, isAdapterLabel(value)])).toEqual(expected)
+		expect(values.map((value) => [value, ADAPTER_LABEL_PATTERN.test(value)])).toEqual(expected)
+	})
 	it('accepts valid opaque labels, rejects empty/whitespace/reserved delimiters, and enforces adapter on ProviderResult', () => {
 		expect(isAdapterLabel('ts-fix')).toBe(true)
 		expect(isAdapterLabel('digest01')).toBe(true)

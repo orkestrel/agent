@@ -11,11 +11,12 @@ import {
 } from '@src/core'
 import { describe, expect, it, expectTypeOf } from 'vitest'
 import { getEventListeners } from 'node:events'
-import { captureError, requireValue } from '@orkestrel/test'
+import { captureError, invokeUnchecked, requireValue } from '@orkestrel/test'
 import {
 	createRelayRequest,
 	RecordedBody,
 	RecordedProvider,
+	RELAY_ADAPTER_CASES,
 	RELAY_SYSTEM_CASES,
 	RELAY_TOOL_CASES,
 	createScriptedProvider,
@@ -408,6 +409,96 @@ describe('createRelay', () => {
 				tools: row.forwarded,
 			})),
 		])
+	})
+	it('refuses a page adapter label by default', async () => {
+		const provider = new RecordedProvider()
+		const handler = createRelay({ provider, authorize: () => true })
+		const observed: Array<readonly [number, string]> = []
+		for (const adapter of ['ts-fix', ['dom-api', 'ts-fix'], []]) {
+			const response = await handler(
+				createRelayRequest(JSON.stringify({ messages: [], options: { adapter } })),
+			)
+			observed.push([response.status, await response.text()])
+		}
+		expect(observed).toEqual([
+			[
+				REFUSED_RELAY_STATUS,
+				'options.adapter "ts-fix": the relay refuses an adapter label it does not list; list it in adapters',
+			],
+			[
+				REFUSED_RELAY_STATUS,
+				[
+					'options.adapter "dom-api": the relay refuses an adapter label it does not list; list it in adapters',
+					'options.adapter "ts-fix": the relay refuses an adapter label it does not list; list it in adapters',
+				].join('\n'),
+			],
+			[
+				REFUSED_RELAY_STATUS,
+				'options.adapter: the relay refuses the unadapted base; define adapters to admit it',
+			],
+		])
+		expect(provider.entries).toBe(0)
+	})
+	it('answers every relay adapter case', async () => {
+		const observed: Array<Readonly<Record<string, unknown>>> = []
+		for (const row of RELAY_ADAPTER_CASES) {
+			const provider = new RecordedProvider()
+			const response = await createRelay({
+				provider,
+				authorize: () => true,
+				...(row.adapters === undefined ? {} : { adapters: row.adapters }),
+			})(createRelayRequest(JSON.stringify(row.request)))
+			const body = await response.text()
+			observed.push({
+				label: row.label,
+				status: response.status,
+				entries: provider.entries,
+				lines: response.status === REFUSED_RELAY_STATUS ? body.split('\n').length : 0,
+				options: provider.calls[0]?.options,
+			})
+		}
+		expect(observed).toEqual(
+			RELAY_ADAPTER_CASES.map((row) => ({
+				label: row.label,
+				status: row.refusals === undefined ? 200 : REFUSED_RELAY_STATUS,
+				entries: row.refusals === undefined ? 1 : 0,
+				lines: row.refusals?.length ?? 0,
+				options: row.refusals === undefined ? row.request.options : undefined,
+			})),
+		)
+	})
+	it('keeps 400 for a malformed adapter label', async () => {
+		const provider = new RecordedProvider()
+		const response = await createRelay({
+			provider,
+			authorize: () => true,
+			adapters: ['ts-fix'],
+		})(createRelayRequest('{"messages":[],"options":{"adapter":["ts-fix","a#b"]}}'))
+		expect(response.status).toBe(400)
+		expect(await response.text()).toBe('')
+		expect(provider.entries).toBe(0)
+	})
+	it('ignores a later change to its adapters list', async () => {
+		const provider = new RecordedProvider()
+		const adapters = ['ts-fix']
+		const handler = createRelay({ provider, authorize: () => true, adapters })
+		adapters.push('secret')
+		const response = await handler(
+			createRelayRequest('{"messages":[],"options":{"adapter":"secret"}}'),
+		)
+		expect(response.status).toBe(REFUSED_RELAY_STATUS)
+		expect(provider.entries).toBe(0)
+	})
+	it('throws a placement refusal on a malformed adapters list', () => {
+		const provider = new RecordedProvider()
+		const errors = ['ts-fix', ['ts-fix', 'a#b'], [''], [7]].map((adapters) =>
+			captureError(() =>
+				invokeUnchecked(undefined, createRelay, [{ provider, authorize: () => true, adapters }]),
+			),
+		)
+		expect(
+			errors.map((error) => (isContractError(error) ? [error.code, error.context?.path] : error)),
+		).toEqual(errors.map(() => ['placement', ['options', 'adapters']]))
 	})
 	it('throws PROTOCOL on bad definitions', () => {
 		const provider = new RecordedProvider()

@@ -575,9 +575,11 @@ export async function buildProviderHeaders(
  * Each message keeps `id`, `role`, `content`, and any `calls`, `call`, `images`, and `thinking`;
  * each call keeps only `id`, `name`, and `arguments`, so a local execution context never reaches
  * the wire. Each tool keeps `name` and any `description` and `parameters`, and the options keep
- * any `think` and `schema`. An absent member stays absent. The projection shares every nested
- * value with the input rather than copying it, so the caller snapshots and validates the result;
- * a throwing getter propagates its failure.
+ * any `think`, `schema`, and `adapter`. A valid `adapter` list crosses as a frozen, sorted copy
+ * without repeats, and an invalid `adapter` value crosses unchanged for the caller's validation to
+ * refuse. An absent member stays absent. The projection shares every other nested value with the
+ * input rather than copying it, so the caller snapshots and validates the result; a throwing
+ * getter propagates its failure.
  *
  * @param request - The domain conversation and call configuration
  * @returns The request with only the members the relay wire declares
@@ -640,8 +642,8 @@ export function requestToRelay(request: ProviderRequest): ProviderRequest {
 }
 
 /**
- * Builds the request a relay forwards under its system turn and tool definition policy, or every
- * refusal that policy finds.
+ * Builds the request a relay forwards under its system turn, tool definition, and adapter policy,
+ * or every refusal that policy finds.
  *
  * @remarks
  * One pass collects every refused member. A page `system` message is refused unless
@@ -652,14 +654,15 @@ export function requestToRelay(request: ProviderRequest): ProviderRequest {
  * unchanged. A page tool definition of a declared name must equal the declared one after both are
  * projected as {@link requestToRelay} projects them, key order ignored, and the declared copy is
  * forwarded; a definition of an undeclared name is forwarded only when `policy.tools.accept` is
- * `true`; each occurrence of a name after its first is refused. The forwarded tools keep the
- * page's order and stay absent when the page sent none; the messages after the head and the
- * options pass unchanged. The helper is deterministic except the composed head's id, which takes
- * `crypto.randomUUID()`.
+ * `true`; each occurrence of a name after its first is refused. Each label in the page's
+ * `options.adapter` that `policy.adapters` does not list is refused, and `[]` is refused only while
+ * `policy.adapters` is undefined. The forwarded tools keep the page's order and stay absent when
+ * the page sent none; the messages after the head and the options pass unchanged. The helper is
+ * deterministic except the composed head's id, which takes `crypto.randomUUID()`.
  *
  * @param request - The page request the relay contract admitted
- * @param policy - The relay's system turn and tool definition policy
- * @returns The request to forward, or every refusal in message then tool order
+ * @param policy - The relay's system turn, tool definition, and adapter policy
+ * @returns The request to forward, or every refusal in message, tool, then adapter order
  * @throws {ContractError} Thrown when comparing a page definition with the declared one of its
  * name reads a `parameters` member that throws, such as a getter or a `Proxy` trap, which parsed
  * JSON never has
@@ -674,7 +677,7 @@ export function requestToRelay(request: ProviderRequest): ProviderRequest {
  */
 export function buildRelayRequest(
 	request: ProviderRequest,
-	policy: Pick<RelayOptions, 'system' | 'tools'>,
+	policy: Pick<RelayOptions, 'system' | 'tools' | 'adapters'>,
 ): Result<ProviderRequest, readonly RelayRefusal[]> {
 	const refusals: RelayRefusal[] = []
 	const admits = policy.system?.accept === true
@@ -719,6 +722,17 @@ export function buildRelayRequest(
 		} else refusals.push({ reason: 'tool', index, name: tool.name })
 		seen.add(tool.name)
 	}
+	const adapter = request.options?.adapter
+	if (adapter !== undefined) {
+		const admitted = new Set(policy.adapters)
+		const labels = isArray(adapter) ? adapter : [adapter]
+		if (labels.length === 0 && policy.adapters === undefined) {
+			refusals.push({ reason: 'adapter', index: 0 })
+		}
+		for (const [index, label] of labels.entries()) {
+			if (!admitted.has(label)) refusals.push({ reason: 'adapter', index, name: label })
+		}
+	}
 	if (refusals.length > 0) return failure(refusals)
 	const text = policy.system?.text
 	const first = request.messages[0]
@@ -747,11 +761,12 @@ export function buildRelayRequest(
  *
  * @remarks
  * A line holds only the member's key path, the expected shape, the option that admits the member,
- * and, for a tool, the name the page sent as `preview` renders it, so no page content or server
- * text reaches it. `preview` JSON-encodes the name; an encoding longer than 64 characters renders
- * as its opening quote, at most 63 escaped characters that split no escape or surrogate pair, and
- * `…`, so a rendered name holds at most 65 characters. A line names only the tool names the page
- * sent, so the page learns no server tool name it did not send.
+ * and, for a tool or an adapter label, the name the page sent as `preview` renders it, so no page
+ * content or server text reaches it. `preview` JSON-encodes the name; an encoding longer than 64
+ * characters renders as its opening quote, at most 63 escaped characters that split no escape or
+ * surrogate pair, and `…`, so a rendered name holds at most 65 characters. A line names only the
+ * tool names and adapter labels the page sent, so the page learns no server tool name or listed
+ * label it did not send.
  *
  * @param refusal - The refused member and where it sits
  * @returns The refusal line
@@ -771,6 +786,10 @@ export function describeRelayRefusal(refusal: RelayRefusal): string {
 			return `tools[${refusal.index}] ${preview(refusal.name)}: the relay refuses a tool it does not declare; declare it in tools.definitions, or set tools.accept to admit page tools`
 		case 'mismatch':
 			return `tools[${refusal.index}] ${preview(refusal.name)}: the definition must equal the relay's declared definition of that name, and a name appears once`
+		case 'adapter':
+			return refusal.name === undefined
+				? 'options.adapter: the relay refuses the unadapted base; define adapters to admit it'
+				: `options.adapter ${preview(refusal.name)}: the relay refuses an adapter label it does not list; list it in adapters`
 	}
 }
 

@@ -358,12 +358,14 @@ export interface RelayToolOptions {
 }
 
 /**
- * Configures the upstream provider, mandatory authorization, request byte limit, and request head policy.
+ * Configures the upstream provider, mandatory authorization, request byte limit, request head
+ * policy, and admitted adapter labels.
  *
  * @remarks
- * By default the handler refuses a page `system` message and every page tool definition
- * `tools.definitions` does not declare, answering the `422` status with one line per refused
- * member; `system.accept` and `tools.accept` admit them.
+ * By default the handler refuses a page `system` message, every page tool definition
+ * `tools.definitions` does not declare, and a page `options.adapter` value, answering the `422`
+ * status with one line per refused member; `system.accept`, `tools.accept`, and `adapters` admit
+ * them.
  */
 export interface RelayOptions {
 	readonly provider: ProviderInterface
@@ -386,6 +388,15 @@ export interface RelayOptions {
 	readonly system?: RelaySystemOptions
 	/** Configures which tool definitions are forwarded. Default: none declared, and every page definition refused. */
 	readonly tools?: RelayToolOptions
+	/**
+	 * Lists the adapter labels a page can select through `options.adapter`; every label the page
+	 * sends must be listed. Default: every page `options.adapter` value refused, `[]` included.
+	 *
+	 * @remarks
+	 * Defining the list, even empty, lets a page select the unadapted base with `[]`, so a server
+	 * that relies on its provider's default adapter must leave `adapters` undefined.
+	 */
+	readonly adapters?: readonly string[]
 }
 
 /** Names why a relay refuses a request member. */
@@ -398,14 +409,23 @@ export type RelayRefusalReason =
 	| 'tool'
 	/** Reports a page tool definition that differs from the declared one of its name, or repeats a name. */
 	| 'mismatch'
+	/** Reports a page adapter label the relay's `adapters` does not list, or `[]` when `adapters` is undefined. */
+	| 'adapter'
 
 /** Carries one refused request member and where it sits. */
 export interface RelayRefusal {
 	/** Names why the member is refused. */
 	readonly reason: RelayRefusalReason
-	/** Holds the member's position in `messages` for `'system'` and `'head'`, and in `tools` otherwise. */
+	/**
+	 * Holds the member's position in `messages` for `'system'` and `'head'`, in `tools` for `'tool'`
+	 * and `'mismatch'`, and in the `options.adapter` list for `'adapter'`, where a single label and
+	 * `[]` hold `0`.
+	 */
 	readonly index: number
-	/** Holds the tool name the page sent, present for `'tool'` and `'mismatch'`. */
+	/**
+	 * Holds the tool name the page sent for `'tool'` and `'mismatch'`, and the label it sent for
+	 * `'adapter'`, absent there for `[]`.
+	 */
 	readonly name?: string
 }
 

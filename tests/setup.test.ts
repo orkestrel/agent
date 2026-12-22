@@ -31,6 +31,7 @@ import {
 	REQUEST_HELLO,
 	REQUEST_LONG,
 	REQUEST_MEASURE_CASES,
+	RELAY_ADAPTER_CASES,
 	RELAY_SYSTEM_CASES,
 	RELAY_TOOL_CASES,
 } from './setup.js'
@@ -3561,7 +3562,9 @@ describe('createRelayHop', () => {
 
 describe('relay policy cases', () => {
 	it('labels each relay policy case once', () => {
-		const labels = [...RELAY_SYSTEM_CASES, ...RELAY_TOOL_CASES].map((row) => row.label)
+		const labels = [...RELAY_SYSTEM_CASES, ...RELAY_TOOL_CASES, ...RELAY_ADAPTER_CASES].map(
+			(row) => row.label,
+		)
 		expect(new Set(labels).size).toBe(labels.length)
 		const system = RELAY_SYSTEM_CASES.map((row) => {
 			const heads = row.request.messages.flatMap((message, index) =>
@@ -3643,8 +3646,29 @@ describe('relay policy cases', () => {
 				'definitions, accept, empty',
 			]),
 		)
+		const adapters = RELAY_ADAPTER_CASES.map((row) => {
+			const page = row.request.options?.adapter
+			const column =
+				page === undefined
+					? 'absent'
+					: typeof page === 'string'
+						? 'label'
+						: page.length === 0
+							? 'base'
+							: 'list'
+			const listed =
+				row.adapters === undefined ? 'no list' : row.adapters.length === 0 ? 'empty list' : 'list'
+			return `${listed}, ${column}`
+		})
+		expect(new Set(adapters)).toEqual(
+			new Set(
+				['no list', 'empty list', 'list'].flatMap((listed) =>
+					['absent', 'label', 'base', 'list'].map((column) => `${listed}, ${column}`),
+				),
+			),
+		)
 		expect(
-			[...RELAY_SYSTEM_CASES, ...RELAY_TOOL_CASES].flatMap((row) =>
+			[...RELAY_SYSTEM_CASES, ...RELAY_TOOL_CASES, ...RELAY_ADAPTER_CASES].flatMap((row) =>
 				providerRequestContract.is(row.request) ? [] : [row.label],
 			),
 		).toEqual([])

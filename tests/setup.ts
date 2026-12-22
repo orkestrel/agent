@@ -8456,6 +8456,7 @@ export type RelayHopRequest = (
  * - `response` - Observes the handler's response, for example to read a clone of its frames.
  * - `system` - The handler's system turn policy. Default: the handler's own.
  * - `tools` - The handler's tool definition policy. Default: the handler's own.
+ * - `adapters` - The adapter labels the handler admits. Default: the handler's own.
  */
 export interface RelayHopOptions {
 	readonly provider: ProviderInterface
@@ -8467,6 +8468,7 @@ export interface RelayHopOptions {
 	readonly response?: (response: Response) => void | Promise<void>
 	readonly system?: RelayOptions['system']
 	readonly tools?: RelayOptions['tools']
+	readonly adapters?: RelayOptions['adapters']
 }
 
 /**
@@ -8482,6 +8484,7 @@ export function createRelayHop(options: RelayHopOptions): RelayProvider {
 		...(options.limit === undefined ? {} : { limit: options.limit }),
 		...(options.system === undefined ? {} : { system: options.system }),
 		...(options.tools === undefined ? {} : { tools: options.tools }),
+		...(options.adapters === undefined ? {} : { adapters: options.adapters }),
 	})
 	return new RelayProvider({
 		url: options.url ?? 'http://relay.test/',
@@ -9152,6 +9155,96 @@ export const RELAY_TOOL_CASES: ReadonlyArray<{
 		},
 		request: { messages: [{ id: 'u1', role: 'user', content: 'Where is BW-5512?' }], tools: [] },
 		forwarded: [],
+	},
+])
+
+/**
+ * Lists the relay adapter policy cases: one row per cell of an undefined, an empty, and a filled
+ * `adapters` list by page `options.adapter` value matrix, written by hand. A row carrying
+ * `refusals` expects exactly those refusals; any other row expects the page's options forwarded
+ * unchanged.
+ */
+export const RELAY_ADAPTER_CASES: ReadonlyArray<{
+	readonly label: string
+	readonly adapters?: RelayOptions['adapters']
+	readonly request: ProviderRequest
+	readonly refusals?: readonly RelayRefusal[]
+}> = Object.freeze([
+	{
+		label: 'no adapters: forwards options with no adapter',
+		request: { messages: [], options: { think: true } },
+	},
+	{
+		label: 'no adapters: refuses one label',
+		request: { messages: [], options: { think: true, adapter: 'ts-fix' } },
+		refusals: [{ reason: 'adapter', index: 0, name: 'ts-fix' }],
+	},
+	{
+		label: 'no adapters: refuses every label of a list',
+		request: { messages: [], options: { adapter: ['dom-api', 'ts-fix'] } },
+		refusals: [
+			{ reason: 'adapter', index: 0, name: 'dom-api' },
+			{ reason: 'adapter', index: 1, name: 'ts-fix' },
+		],
+	},
+	{
+		label: 'no adapters: refuses the unadapted base',
+		request: { messages: [], options: { adapter: [] } },
+		refusals: [{ reason: 'adapter', index: 0 }],
+	},
+	{
+		label: 'empty adapters: forwards options with no adapter',
+		adapters: [],
+		request: { messages: [], options: { think: true } },
+	},
+	{
+		label: 'empty adapters: refuses one label',
+		adapters: [],
+		request: { messages: [], options: { adapter: 'ts-fix' } },
+		refusals: [{ reason: 'adapter', index: 0, name: 'ts-fix' }],
+	},
+	{
+		label: 'empty adapters: refuses every label of a list',
+		adapters: [],
+		request: { messages: [], options: { adapter: ['ts-fix'] } },
+		refusals: [{ reason: 'adapter', index: 0, name: 'ts-fix' }],
+	},
+	{
+		label: 'empty adapters: forwards the unadapted base',
+		adapters: [],
+		request: { messages: [], options: { adapter: [] } },
+	},
+	{
+		label: 'listed adapters: forwards options with no adapter',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { think: true } },
+	},
+	{
+		label: 'listed adapters: forwards one listed label',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { think: true, adapter: 'ts-fix' } },
+	},
+	{
+		label: 'listed adapters: refuses one label that extends a listed one',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { adapter: 'ts-fix ' } },
+		refusals: [{ reason: 'adapter', index: 0, name: 'ts-fix ' }],
+	},
+	{
+		label: 'listed adapters: forwards a list of listed labels',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { adapter: ['dom-api', 'ts-fix'] } },
+	},
+	{
+		label: 'listed adapters: refuses the unlisted label of a mixed list',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { adapter: ['dom-api', 'secret', 'ts-fix'] } },
+		refusals: [{ reason: 'adapter', index: 1, name: 'secret' }],
+	},
+	{
+		label: 'listed adapters: forwards the unadapted base',
+		adapters: ['dom-api', 'ts-fix'],
+		request: { messages: [], options: { adapter: [] } },
 	},
 ])
 

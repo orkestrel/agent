@@ -10,8 +10,10 @@ import type {
 } from './types.js'
 import type { JudgeInterface } from '../types.js'
 import {
+	arrayOf,
 	attempt,
 	cloneJSONValue,
+	ContractError,
 	parseJSONAs,
 	preview,
 	refuseOptionKeys,
@@ -29,6 +31,7 @@ import {
 import { buildRelayRequest, describeRelayRefusal, readBodyText, requestToRelay } from './helpers.js'
 import { ProviderError } from './errors.js'
 import { providerRequestContract } from './contracts.js'
+import { isAdapterLabel } from '../validators.js'
 import { RelayStream } from './RelayStream.js'
 import { RelayProvider } from './RelayProvider.js'
 import { ThinkSplitter } from './ThinkSplitter.js'
@@ -41,20 +44,22 @@ import { SystemOneJudge } from './SystemOneJudge.js'
  * Answers with the `401` status when authorization refuses or throws, the `400`
  * status when the body is missing, unreadable, or invalid, the `413` status when
  * the body fills its byte budget or the inbound read is aborted, the `422` status when
- * the request carries a page `system` message or tool definition that `options.system` or
- * `options.tools` does not admit, and the `502` status when the upstream provider call cannot
- * be constructed. A `422` refusal carries one `text/plain` line per refused member, as
- * {@link describeRelayRefusal} writes it, and the page reads at most `MAX_ERROR_BODY_LENGTH`
- * bytes of that body into its error message; every other refusal carries no body. An admitted
- * request is forwarded as {@link buildRelayRequest} builds it, the server's text first, and
- * `limit` counts only the inbound bytes. The handler copies `options.system` and the tool
- * definitions at construction, so a later change to either has no effect.
+ * the request carries a page `system` message, tool definition, or adapter label that
+ * `options.system`, `options.tools`, or `options.adapters` does not admit, and the `502` status
+ * when the upstream provider call cannot be constructed. A `422` refusal carries one `text/plain`
+ * line per refused member, as {@link describeRelayRefusal} writes it, and the page reads at most
+ * `MAX_ERROR_BODY_LENGTH` bytes of that body into its error message; every other refusal carries
+ * no body. An admitted request is forwarded as {@link buildRelayRequest} builds it, the server's
+ * text first, and `limit` counts only the inbound bytes. The handler copies `options.system`, the tool
+ * definitions, and `options.adapters` at construction, so a later change to any has no effect.
  *
  * @param options - The upstream provider, authorization decision, optional byte budget, and
- * system turn and tool definition policy
+ * system turn, tool definition, and adapter policy
  * @returns A fetch-standard handler suitable for a router
  * @throws {ProviderError} Thrown with the `PROTOCOL` code when `options.tools.definitions` is not
  * JSON or repeats a name
+ * @throws {ContractError} Thrown with the `'placement'` code when `options.adapters` is not an
+ * array of valid adapter labels
  * @example Mounting the relay on your server
  * ```ts
  * import type { ProviderInterface } from '@orkestrel/agent'
@@ -113,6 +118,25 @@ export function createRelay(options: RelayOptions): RelayHandler {
 		...(definitions === undefined ? {} : { definitions: owned }),
 		...(accept === undefined ? {} : { accept }),
 	}
+	const listed: unknown = options.adapters
+	if (listed !== undefined && !arrayOf(isAdapterLabel)(listed)) {
+		throw new ContractError(
+			`createRelay: adapters must be an array of non-empty strings without '>', '#', or '@'; received ${preview(listed)}`,
+			{
+				code: 'placement',
+				context: {
+					path: ['options', 'adapters'],
+					limit: "an array of non-empty strings without '>', '#', or '@'",
+					received: preview(listed),
+				},
+			},
+		)
+	}
+	const policy: Pick<RelayOptions, 'system' | 'tools' | 'adapters'> = {
+		system,
+		tools,
+		...(listed === undefined ? {} : { adapters: [...listed] }),
+	}
 	return async (request) => {
 		try {
 			if ((await authorize(request)) !== true) {
@@ -135,7 +159,7 @@ export function createRelay(options: RelayOptions): RelayHandler {
 		if (!read.complete) return new Response(undefined, { status: OVERSIZED_RELAY_STATUS })
 		const parsed = parseJSONAs(read.text, providerRequestContract.is)
 		if (parsed === undefined) return new Response(undefined, { status: INVALID_RELAY_STATUS })
-		const built = buildRelayRequest(parsed, { system, tools })
+		const built = buildRelayRequest(parsed, policy)
 		if (!built.success) {
 			return new Response(built.error.map(describeRelayRefusal).join('\n'), {
 				status: REFUSED_RELAY_STATUS,
