@@ -98,7 +98,7 @@
 		"@orkestrel/ollama": "^0.0.58",
 		"@orkestrel/probe": "^0.0.40",
 		"@orkestrel/router": "^0.0.32",
-		"@orkestrel/scaffold": "^0.0.175",
+		"@orkestrel/scaffold": "^0.0.176",
 		"@orkestrel/server": "^0.0.38",
 		"@orkestrel/study": "^0.0.46",
 		"@orkestrel/test": "^0.0.67",
